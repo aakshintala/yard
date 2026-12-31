@@ -469,6 +469,15 @@ impl State {
 }
 
 impl Shared {
+    /// Add the requests counted since the last call to today's tallies; what
+    /// cannot be written is kept for the next one.
+    pub(crate) fn save_request_tallies(&self, store: &Store) -> Result<(), StoreError> {
+        let tallies = self.requests.take_unsaved();
+        store.add_request_tallies(&tallies).inspect_err(|_| {
+            self.requests.keep_unsaved(tallies);
+        })
+    }
+
     /// Holds every role's account still for a start: take it before reading
     /// the config the start goes by.
     pub(crate) fn hold_accounts(&self) -> RwLockReadGuard<'_, ()> {

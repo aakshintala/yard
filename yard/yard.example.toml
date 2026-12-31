@@ -359,7 +359,7 @@ role_resume_max_tokens = 40000
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
-# for "claude", "fiber", "grok" and "antigravity" only: a harness of any other
+# for "claude", "fiber", "grok", "antigravity" and "pi" only: a harness of any other
 # name fails the load. A role that starts activations is refused when a
 # model of its lists is served by a tool that can't hold it (today, any but
 # claude), naming what is missing (docs/design/harness.md, "How config names
@@ -373,7 +373,7 @@ role_resume_max_tokens = 40000
 # past it only under [jobs] resume_max_tokens for a lane or
 # [jobs] role_resume_max_tokens for a role (docs/design/pipeline.md,
 # section 4, "The session-age rule"). Unset, claude is 60 minutes;
-# fiber, grok and codex are 30; antigravity is 5 until measured.
+# fiber, grok and codex are 30; antigravity and pi are 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
 # serves here: name your own.
 [harness.claude]
@@ -393,6 +393,11 @@ carries_env = false
 # [harness.codex]
 # program = "codex"
 # models = ["gpt-"]
+
+# Pi uses the host's existing login. Enable only with non-overlapping models.
+# [harness.pi]
+# program = "pi"
+# models = ["openai/"]
 
 # Antigravity telemetry is an account choice; yard cannot switch it off.
 # Enable this table only when these models do not overlap another harness.

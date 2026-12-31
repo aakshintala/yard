@@ -186,6 +186,12 @@ fn replay_as(
             let events = stdout.lines().flat_map(|l| parser.line(l)).collect();
             (parser.finish(clean_exit, stderr, launched), events)
         }
+        Driver::Pi => {
+            let mut parser = harness::pi::Parser::new();
+            let mut events: Vec<Event> = stdout.lines().flat_map(|l| parser.line(l)).collect();
+            events.extend(parser.flush());
+            (parser.finish(clean_exit, stderr, launched), events)
+        }
         Driver::Codex | Driver::Fiber => unreachable!("not in the shared suite"),
     }
 }
@@ -202,7 +208,15 @@ struct Recordings {
     cut_short: &'static str,
 }
 
-const DRIVERS: [Recordings; 3] = [
+const DRIVERS: [Recordings; 4] = [
+    Recordings {
+        driver: Driver::Pi,
+        clean_end: "pi-plain-answer",
+        resumed: "pi-resume-answer",
+        harness_error: "pi-error-bad-model",
+        limit: "pi-limit",
+        cut_short: "pi-cancelled",
+    },
     Recordings {
         driver: Driver::Antigravity,
         clean_end: "antigravity-start",

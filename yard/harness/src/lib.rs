@@ -24,6 +24,7 @@ pub mod grok;
 #[path = "../../src/testing/hermetic.rs"]
 pub(crate) mod hermetic;
 mod inbox;
+pub mod pi;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -240,6 +241,8 @@ pub enum Driver {
     Antigravity,
     /// Codex lane sessions; no role capabilities have been established.
     Codex,
+    /// Pi JSON lane sessions; role launch is not supported.
+    Pi,
 }
 
 /// How a tool reports compaction in an activation.
@@ -319,7 +322,7 @@ impl Driver {
                 rules: false,
                 hooks: false,
             },
-            Driver::Codex => RoleCapabilities {
+            Driver::Codex | Driver::Pi => RoleCapabilities {
                 reviewer: false,
                 compaction: Compaction::Unseen,
                 resume_by_id: false,
@@ -349,7 +352,7 @@ impl Driver {
             Driver::Claude => Some(&["auth", "status"]),
             Driver::Antigravity => Some(&["login", "--status"]),
             Driver::Codex => Some(&["login", "status"]),
-            Driver::Fiber | Driver::Grok => None,
+            Driver::Fiber | Driver::Grok | Driver::Pi => None,
         }
     }
 
@@ -361,11 +364,12 @@ impl Driver {
             "grok" => Some(Driver::Grok),
             "antigravity" => Some(Driver::Antigravity),
             "codex" => Some(Driver::Codex),
+            "pi" => Some(Driver::Pi),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 5] = ["claude", "fiber", "grok", "antigravity", "codex"];
+    pub const NAMES: [&str; 6] = ["claude", "fiber", "grok", "antigravity", "codex", "pi"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -374,19 +378,19 @@ impl Driver {
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Codex => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Codex | Driver::Pi => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds. Claude Code writes an hour's cache;
     /// Fiber, Grok and Codex use the existing half-hour estimate, and
-    /// Antigravity and unknown tools use five minutes until measured.
+    /// Antigravity, Pi and unknown tools use five minutes until measured.
     pub fn default_cache_ttl_secs(name: &str) -> u64 {
         match Self::named(name) {
             Some(Driver::Claude) => 60 * 60,
             Some(Driver::Fiber | Driver::Grok | Driver::Codex) => 30 * 60,
-            Some(Driver::Antigravity) | None => 5 * 60,
+            Some(Driver::Antigravity | Driver::Pi) | None => 5 * 60,
         }
     }
 
@@ -401,7 +405,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Codex => None,
+            Driver::Fiber | Driver::Grok | Driver::Antigravity | Driver::Codex | Driver::Pi => None,
         }
     }
 

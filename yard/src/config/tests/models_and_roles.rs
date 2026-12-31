@@ -312,7 +312,7 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         "{error}"
     );
     assert!(
-        error.contains("claude, fiber, grok, antigravity"),
+        error.contains("claude, fiber, grok, antigravity, codex, pi"),
         "{error}"
     );
     let via = testing::full("yard.db").replacen(
@@ -335,6 +335,10 @@ fn antigravity_harness_loads() {
     let config = testing::full("yard.db")
         + "\n[harness.antigravity]\nprogram = \"agy\"\nmodels = [\"gemini-\"]\n";
     Config::parse(&config, Path::new("")).unwrap();
+    let pi =
+        testing::full("yard.db") + "\n[harness.pi]\nprogram = \"pi\"\nmodels = [\"openai/\"]\n";
+    Config::parse(&pi, Path::new("")).unwrap();
+    assert_eq!(harness::Driver::named("pi"), Some(harness::Driver::Pi));
     assert_eq!(
         harness::Driver::named("antigravity"),
         Some(harness::Driver::Antigravity)
