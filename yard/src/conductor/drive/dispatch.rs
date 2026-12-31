@@ -407,12 +407,9 @@ impl Conductor<'_> {
                     if self.asked_again(ticket.id, head, facts, false)? {
                         return Ok(());
                     }
-                    self.store.record_review_post(
-                        ticket.id,
-                        &ticket.repo,
-                        head,
-                        facts.review_epoch,
-                    )?;
+                    if !self.record_post(ticket, head, facts)? {
+                        return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                    }
                     github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
                 }
                 // A 405 clears on its own often enough (a check still due, main
@@ -765,10 +762,12 @@ impl Conductor<'_> {
         // is the merge of main the push step made for it. A branch that
         // edited a workflow and put it back is refused for its history,
         // and parks as an ordinary refusal.
-        let merged_for_behind = self.store.events(ticket.id)?.iter().any(|row| {
-            row.name == "wait_ci.merged_main"
-                && row.payload["commit"].as_str() == Some(head.0.as_str())
-        });
+        let merges = self
+            .store
+            .events_named(ticket.id, &["wait_ci.merged_main"])?;
+        let merged_for_behind = merges
+            .iter()
+            .any(|row| row.payload["commit"].as_str() == Some(head.0.as_str()));
         let held = if remote.is_none() && (behind_now || merged_for_behind) {
             HeldFor::Behind
         } else {
@@ -935,8 +934,8 @@ impl Conductor<'_> {
         // the move, which releases the claim.
         let marked = self.store.append_held_if_then(
             self.held(ticket.id),
-            |events| {
-                *from.borrow_mut() = placed(events).map(str::to_string);
+            || {
+                *from.borrow_mut() = self.store.placed_on(ticket.id)?;
                 Ok(Some(record))
             },
             |_| {

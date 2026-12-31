@@ -399,8 +399,8 @@ These guards stay:
 | Any write in a pass | `while_held` (`store/claims.rs`) | The claim is lost or a stop has been asked for |
 | A park or an event that depends on the record | `append_held_if` (`store/events.rs`), as `append_park` uses it | The record no longer supports it |
 | **A job start** | `append_held_at_start`, `reserve_job`, `reserve_review_job` (`store/runs.rs`), then `Starts` (`service/gate/starts.rs`) and the slot gate | Ticket text changed; a blocker appeared; a job is already open; the ticket was placed since; a stop crossed the start; no slot |
-| **An approval** | `ReviewGate` shared around the post, `gated`, `record_review_post`, the review epoch | Trust was withdrawn, the epoch moved, or the head is not the one reviewed |
-| **A merge** | The merge lock; `begin_merge` (`store/merge_holds.rs`); main read again under the lock; GitHub's own check that the head is unchanged | Another merge holds the lock; a hold, blocker or placement appeared; main moved; the head moved |
+| **An approval** | `ReviewGate` shared around the post, `gated`, `record_post`, which reads the review epoch again as it records the post | Trust was withdrawn, the epoch moved, or the head is not the one reviewed |
+| **A merge** | The merge lock; `begin_merge` (`store/merge_holds.rs`); main read again under the lock; GitHub's own check that the head is unchanged | Another merge holds the lock; a hold, blocker or placement appeared; the review epoch moved; main moved; the head moved |
 | Push | The expected remote head | Someone else pushed |
 
 ### How a decision on old facts is refused
@@ -664,7 +664,7 @@ Moving a reader is worth doing if the reader survives, or if its fact is one `Kn
 |---|---|
 | Stops, commands, briefs and other named-event readers (step 4) | **t-2659, now.** These are not deciders and survive |
 | Putting facts that deciders scan events for into the kept state: retry rule and commit, open stop, last placement, saved work given up, a slot wait's start, head and base of the last merge check | **t-2659, now, and first.** `Known` cannot be built without them. This is the most useful part |
-| `append_held_at_start` and `append_held_if` taking the kept state in place of event rows (step 5) | **t-2659, now.** Section 6 builds on it |
+| `append_held_at_start` and `append_held_if` reading current state in place of event rows (step 5) | **Built (t-3391).** Section 6 builds on it |
 | Review, merge trust and graph-member lookups (step 5) | **t-2659, now**, as typed reads beside the state |
 | Rewriting each deciding helper in Drive and `dispatcher/` to read the kept state in its present shape | **Waits, and mostly falls away.** The slice deletes the helper. Exception: one with a measured cost in `history_cost.rs` moves now |
 | `admission_history.rs` and `store/admission.rs` | **Waits** for slice 4, which deletes them |

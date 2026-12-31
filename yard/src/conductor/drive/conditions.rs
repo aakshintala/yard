@@ -527,23 +527,15 @@ impl Conductor<'_> {
             .is_some_and(|park| (park.step, park.reason) == (report.step, report.reason));
         let mut written = true;
         let mut failure = None;
-        self.store.append_held_if(self.held(ticket.id), |rows| {
+        self.store.append_held_if(self.held(ticket.id), || {
             if from_findings || of_group {
-                let mut events = Vec::with_capacity(rows.len());
-                for row in rows {
-                    match Event::from_row(row) {
-                        Ok(event) => events.push(event),
-                        Err(source) => {
-                            failure = Some(ConductorError::BadEvent {
-                                seq: row.seq,
-                                name: row.name.clone(),
-                                source,
-                            });
-                            return Ok(None);
-                        }
+                let latest = match self.recorded_facts(ticket.id) {
+                    Ok(latest) => latest,
+                    Err(error) => {
+                        failure = Some(error);
+                        return Ok(None);
                     }
-                }
-                let latest = Facts::fold(&events);
+                };
                 let placed = place(self.shape(ticket), &latest, pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
@@ -653,8 +645,8 @@ impl Conductor<'_> {
         };
         let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
-        self.store.append_held_if(self.held(id), |rows| {
-            let Some(mut report) = ci_missing_report(rows, now, commit, window, step) else {
+        self.store.append_held_if(self.held(id), || {
+            let Some(mut report) = ci_missing_report(&ci_rows()?, now, commit, window, step) else {
                 return Ok(None);
             };
             report.seen = format!("{cause}; {}", report.seen);
@@ -722,18 +714,54 @@ impl Conductor<'_> {
         let now = self.store.review_epoch()?;
         if now != facts.review_epoch {
             drop(held);
-            let payload = json!({
-                "ticket": ticket.to_string(),
-                "about": act.word(),
-                "read": facts.review_epoch,
-                "now": now,
-            });
-            self.store
-                .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+            self.record_fenced(act, ticket, facts, now)?;
             return Ok(None);
         }
         gate.after_check(act);
         Ok(Some(held))
+    }
+
+    /// Record that `act` was not done: the review trust counter is `now`, not
+    /// the one this pass read with its events.
+    pub(super) fn record_fenced(
+        &self,
+        act: Act,
+        ticket: TicketId,
+        facts: &Facts,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let payload = json!({
+            "ticket": ticket.to_string(),
+            "about": act.word(),
+            "read": facts.review_epoch,
+            "now": now,
+        });
+        self.store
+            .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+        Ok(())
+    }
+
+    /// Record the review post about to go out on `head`. It asks for no
+    /// claim: a pass that lost its own still ends at its merge lock or merge.
+    /// The gate stops a `trust-on` of this process; the counter is read again
+    /// in the transaction that writes the record, so one from anywhere else
+    /// stops the post too. `false`, with the fence recorded, when it moved.
+    pub(super) fn record_post(
+        &self,
+        ticket: &Ticket,
+        head: &CommitSha,
+        facts: &Facts,
+    ) -> Result<bool, StoreError> {
+        self.store.atomically(|| {
+            let now = self.store.review_epoch()?;
+            if now != facts.review_epoch {
+                self.record_fenced(Act::Post, ticket.id, facts, now)?;
+                return Ok(false);
+            }
+            self.store
+                .record_review_post(ticket.id, &ticket.repo, head, facts.review_epoch)?;
+            Ok(true)
+        })
     }
 
     /// With review trust on, whether `head`'s newest `yard/review` was
@@ -742,7 +770,8 @@ impl Conductor<'_> {
     /// posts; or the record held the head before `trust-on` and shows a
     /// merge tried on it or no review of it since): then the reviews and verifies on it are asked for
     /// again ([`crate::store::REVIEW_ASKED_AGAIN`]), once per counter, and
-    /// the head is not merged on that status.
+    /// the head is not merged on that status. The record is read and the ask
+    /// written in one transaction.
     pub(super) fn asked_again(
         &self,
         ticket: TicketId,
@@ -753,41 +782,43 @@ impl Conductor<'_> {
         if facts.review_epoch == 0 {
             return Ok(false);
         }
-        let names = [crate::store::REVIEW_ASKED_AGAIN, "merge.refused"];
-        let rows = self.store.events_named(ticket, &names)?;
-        let already = rows.iter().any(|row| {
-            row.name == crate::store::REVIEW_ASKED_AGAIN
-                && row.payload["commit"] == head.0
-                && row.payload["epoch"] == facts.review_epoch
-        });
-        if already {
-            return Ok(false);
-        }
-        let stale = match self.store.review_post_epoch(ticket, head)? {
-            Some(posted) => posted < facts.review_epoch,
-            // No counter recorded: the status may be one posted before the
-            // upgrade, which wrote none. A head the record held before
-            // `trust-on` (an event on it, or a merge refused on it) may carry
-            // such a status; a head first seen after it cannot.
-            None => {
-                // `recorded`: the post was recorded before it went out, so
-                // none now means the record of its counter was lost.
-                recorded
-                    || self.store.head_older_than_trust(ticket, head)?
-                    || rows.iter().any(|row| {
-                        matches!(
-                            Event::from_row(row),
-                            Ok(Event::MergeRefused { commit, .. }) if commit == *head
-                        )
-                    })
+        self.store.atomically(|| {
+            let names = [crate::store::REVIEW_ASKED_AGAIN, "merge.refused"];
+            let rows = self.store.events_named(ticket, &names)?;
+            let already = rows.iter().any(|row| {
+                row.name == crate::store::REVIEW_ASKED_AGAIN
+                    && row.payload["commit"] == head.0
+                    && row.payload["epoch"] == facts.review_epoch
+            });
+            if already {
+                return Ok(false);
             }
-        };
-        if stale {
-            let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
-            self.store
-                .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
-        }
-        Ok(stale)
+            let stale = match self.store.review_post_epoch(ticket, head)? {
+                Some(posted) => posted < facts.review_epoch,
+                // No counter recorded: the status may be one posted before the
+                // upgrade, which wrote none. A head the record held before
+                // `trust-on` (an event on it, or a merge refused on it) may carry
+                // such a status; a head first seen after it cannot.
+                None => {
+                    // `recorded`: the post was recorded before it went out, so
+                    // none now means the record of its counter was lost.
+                    recorded
+                        || self.store.head_older_than_trust(ticket, head)?
+                        || rows.iter().any(|row| {
+                            matches!(
+                                Event::from_row(row),
+                                Ok(Event::MergeRefused { commit, .. }) if commit == *head
+                            )
+                        })
+                }
+            };
+            if stale {
+                let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
+                self.store
+                    .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
+            }
+            Ok(stale)
+        })
     }
 
     /// The actor a `kind` job's record carries: the review worker's, for a

@@ -308,7 +308,8 @@ impl Conductor<'_> {
     /// writes any job end the pass held, so a job left open here is one no
     /// pass is waiting on (t-1221). `false`, with nothing begun, when a role
     /// placed the ticket since `facts` was read (t-1773), or the policy no
-    /// longer permits the empty checks read by this pass.
+    /// longer permits the empty checks read by this pass. A review trust
+    /// counter other than the pass read is recorded as a fence, and is a wait.
     #[inline(never)]
     pub(super) fn begin_merge(
         &self,
@@ -317,11 +318,16 @@ impl Conductor<'_> {
         empty_checks: bool,
     ) -> Result<bool, Halt> {
         self.check_merge_hold(ticket.id)?;
-        match self
-            .store
-            .begin_merge_if(self.held(ticket.id), facts.placements, || {
-                !empty_checks || self.settings().no_ci()
-            }) {
+        match self.store.begin_merge_if(
+            self.held(ticket.id),
+            facts.placements,
+            facts.review_epoch,
+            || !empty_checks || self.settings().no_ci(),
+        ) {
+            Ok(Some(MergeStop::TrustChanged { now })) => {
+                self.record_fenced(Act::Merge, ticket.id, facts, now)?;
+                return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+            }
             Ok(Some(MergeStop::PolicyChanged)) => return Ok(false),
             Ok(Some(MergeStop::Placed)) => return Ok(false),
             Ok(Some(MergeStop::Held(hold))) => {

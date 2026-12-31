@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{Held, NewPost, Store, StoreError};
 use crate::values::constants::PASS_HISTORY_LIMIT_BYTES;
-use crate::values::ids::{RunId, TicketId, Timestamp};
+use crate::values::ids::{JobId, RunId, TicketId, Timestamp};
 
 pub use crate::values::ticket::EventRow;
 
@@ -264,22 +264,23 @@ impl Store {
         })
     }
 
-    /// A job's start, under the claim: `start` reads the ticket and its
-    /// events inside the write transaction and returns what the caller keeps
-    /// and the event to append, or `None` to append nothing. An edit of the
-    /// ticket commits wholly before it, and `start` reads the new text, or
-    /// wholly after.
+    /// A job's start, under the claim: `start` reads the ticket, and `job`'s
+    /// own starts ([`Store::job_starts`]), inside the write transaction and
+    /// returns what the caller keeps and the event to append, or `None` to
+    /// append nothing. An edit of the ticket commits wholly before it, and
+    /// `start` reads the new text, or wholly after.
     pub fn append_held_at_start<T>(
         &self,
         held: Held<'_>,
+        job: JobId,
         start: impl FnOnce(
             &super::Ticket,
             &[EventRow],
         ) -> Result<(T, Option<(String, Value)>), StoreError>,
     ) -> Result<T, StoreError> {
         self.while_held(held, || {
-            let events = self.events(held.ticket)?;
-            let (kept, event) = start(&self.ticket(held.ticket)?, &events)?;
+            let starts = self.job_starts(held.ticket, job)?;
+            let (kept, event) = start(&self.ticket(held.ticket)?, &starts)?;
             if let Some((name, payload)) = event {
                 self.append_event(held.ticket, &name, &payload)?;
             }
@@ -287,16 +288,39 @@ impl Store {
         })
     }
 
-    /// [`Store::append_held`] for an event that depends on the record. `decide`
-    /// reads the ticket's events inside the write transaction and returns the
-    /// event to append, or `None` to append nothing; the claim is renewed
-    /// either way. An event another connection commits before the transaction
-    /// starts is among the events `decide` reads; one it commits after waits
-    /// for the write lock and lands after this append.
+    /// The events of `ticket` that record a start of `job`, oldest first. It
+    /// returns those rows and none of the ticket's others.
+    pub fn job_starts(&self, ticket: TicketId, job: JobId) -> Result<Vec<EventRow>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, name, payload, at FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name IN (?2, ?3)
+             AND json_extract(payload, '$.job') = ?4 ORDER BY seq",
+        )?;
+        let [started, picked] = super::overrides::JOB_STARTS;
+        let mut rows = statement.query(params![ticket.0, started, picked, job.0])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            events.push(EventRow {
+                seq: row.get(0)?,
+                ticket,
+                name: row.get(1)?,
+                payload: serde_json::from_str(&row.get::<_, String>(2)?)?,
+                at: Timestamp(row.get(3)?),
+            });
+        }
+        Ok(events)
+    }
+
+    /// [`Store::append_held`] for an event that depends on current state.
+    /// `decide` runs inside the write transaction, reads what it needs from
+    /// the store there, and returns the event to append, or `None` to append
+    /// nothing; the claim is renewed either way. A write another connection
+    /// commits before the transaction starts is in what `decide` reads; one
+    /// it commits after waits for the write lock and lands after this append.
     pub fn append_held_if(
         &self,
         held: Held<'_>,
-        decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
+        decide: impl FnOnce() -> Result<Option<(String, Value)>, StoreError>,
     ) -> Result<(), StoreError> {
         self.append_held_if_then(held, decide, |_| Ok(()))
     }
@@ -306,36 +330,16 @@ impl Store {
     pub fn append_held_if_then(
         &self,
         held: Held<'_>,
-        decide: impl FnOnce(&[EventRow]) -> Result<Option<(String, Value)>, StoreError>,
+        decide: impl FnOnce() -> Result<Option<(String, Value)>, StoreError>,
         then: impl FnOnce(&EventRow) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         self.while_held(held, || {
-            if let Some((name, payload)) = decide(&self.events(held.ticket)?)? {
+            if let Some((name, payload)) = decide()? {
                 let row = self.append_event(held.ticket, &name, &payload)?;
                 then(&row)?;
             }
             Ok(())
         })
-    }
-
-    /// Append `events` to a ticket's record in one transaction, after `check`
-    /// reads the record inside it. When `check` refuses, nothing is written
-    /// and the call fails with [`StoreError::Refused`]. For a role's write
-    /// that depends on the record, made without the claim (`yard adopt`).
-    pub fn append_events_if(
-        &self,
-        ticket: TicketId,
-        check: impl FnOnce(&[EventRow]) -> Result<(), String>,
-        events: &[(String, Value)],
-    ) -> Result<Vec<EventRow>, StoreError> {
-        let tx = self.transaction()?;
-        check(&self.events(ticket)?).map_err(|reason| StoreError::Refused { ticket, reason })?;
-        let rows = events
-            .iter()
-            .map(|(name, payload)| self.append_event(ticket, name, payload))
-            .collect::<Result<Vec<_>, _>>()?;
-        tx.commit()?;
-        Ok(rows)
     }
 
     /// Append under a transaction after a guard reads its own kept state.
