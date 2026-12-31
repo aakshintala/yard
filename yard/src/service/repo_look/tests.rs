@@ -13,12 +13,17 @@ fn public(line: &str) -> (u16, String) {
     let path = line.strip_prefix("GET ").unwrap_or(line);
     let body = match path {
         "/repos/example/widgets/installation" => {
-            r#"{"id":42,"app_slug":"agents","account":{"login":"example"}}"#
+            r#"{"id":42,"app_id":1,"app_slug":"agents","account":{"login":"example"},
+                "permissions":{"contents":"write","pull_requests":"write",
+                    "checks":"read","statuses":"read"}}"#
         }
         "POST /app/installations/42/access_tokens" => {
             return (
                 201,
-                r#"{"token":"t","expires_at":"2099-01-01T00:00:00Z"}"#.to_string(),
+                r#"{"token":"t","expires_at":"2099-01-01T00:00:00Z",
+                    "permissions":{"contents":"write","pull_requests":"write",
+                        "checks":"read","statuses":"read"}}"#
+                    .to_string(),
             );
         }
         "/repos/example/widgets" => {
