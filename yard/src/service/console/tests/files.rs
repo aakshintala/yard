@@ -81,7 +81,7 @@ pub(super) fn write(world: &World, session: &str, path: &str, body: &Value) -> (
 }
 
 /// A new thread to `surveyor` carrying `files`: its root's id.
-fn thread(world: &World, session: &str, files: &[i64]) -> i64 {
+pub(super) fn thread(world: &World, session: &str, files: &[i64]) -> i64 {
     let (code, reply) = write(
         world,
         session,
@@ -121,7 +121,7 @@ fn topic(world: &World, session: &str, id: i64) -> Value {
     serde_json::from_slice(&body).unwrap()
 }
 
-fn topics_count(world: &World) -> usize {
+pub(super) fn topics_count(world: &World) -> usize {
     let filter = crate::store::PostFilter {
         addressee: "surveyor",
         after: 0,
@@ -800,7 +800,7 @@ type Found = Result<PathBuf, String>;
 /// (`CHROME`, `CHROME_HEADLESS_SHELL`, `NODE`) names it, then on `PATH`,
 /// then in the usual install places. An error names what is missing and
 /// where it was looked for.
-fn browser_tools() -> ([(&'static str, Found); 2], Found) {
+pub(super) fn browser_tools() -> ([(&'static str, Found); 2], Found) {
     let home = crate::testing::opt_in("HOME").map(PathBuf::from);
     let chrome = find_tool(
         "CHROME",

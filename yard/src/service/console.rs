@@ -109,6 +109,8 @@ const TEST_WRITE: &str = "/api/test/write";
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const VIEWER_JS: &str = include_str!("../../console/viewer.js");
+const LIVE_FILE_JS: &str = include_str!("../../console/live_file.js");
+const LIVE_PROBE: &str = include_str!("../../console/live_probe.html");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 
 pub struct Console {
@@ -382,7 +384,9 @@ impl Console {
             && host
                 .as_ref()
                 .is_some_and(|host| names.association.contains(host));
-        let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
+        let answer = if !association
+            && !host.as_ref().is_some_and(|host| names.hosts.contains(host))
+        {
             dropped("421: its Host names no address of the console");
             Answer::error(421, api)
         } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
@@ -442,6 +446,7 @@ impl Console {
                 fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
                 file_name: file_name.as_deref(),
                 visible: visible.as_deref(),
+                host: host.as_deref(),
                 body: &body,
             })
         };

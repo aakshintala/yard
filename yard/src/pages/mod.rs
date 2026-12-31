@@ -256,8 +256,9 @@ pub struct Refusal {
 mod fill_tests;
 
 mod fill;
+pub(crate) mod html;
 mod text;
-pub(crate) use fill::{QUERY_TIME, fill_with};
+pub(crate) use fill::{QUERY_TIME, fill_with, run_all};
 pub use fill::{fill, fill_as};
 pub use text::plain_text;
 
@@ -281,17 +282,7 @@ pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
     if page.v != 1 {
         errors.push(refusal("v", "version must be 1"));
     }
-    if page.queries.len() > 10 {
-        errors.push(refusal("queries", "at most 10 queries"));
-    }
-    for (name, query) in &page.queries {
-        if !one_select(query) {
-            errors.push(refusal(
-                &format!("queries.{name}"),
-                "query must be one SELECT",
-            ));
-        }
-    }
+    check_queries(&page.queries, &mut errors);
     let mut count = 0;
     validate_parts(
         &page.parts,
@@ -308,6 +299,19 @@ pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
         Ok(page)
     } else {
         Err(errors)
+    }
+}
+fn check_queries(queries: &BTreeMap<String, String>, errors: &mut Vec<Refusal>) {
+    if queries.len() > 10 {
+        errors.push(refusal("queries", "at most 10 queries"));
+    }
+    for (name, query) in queries {
+        if !one_select(query) {
+            errors.push(refusal(
+                &format!("queries.{name}"),
+                "query must be one SELECT",
+            ));
+        }
     }
 }
 // A semicolon in a quoted SQLite string or identifier is not a statement separator.

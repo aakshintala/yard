@@ -1,8 +1,9 @@
-//! The live pages: their list, and one page with its figures
-//! (`docs/design/pages.md`, "Filling an open page").
+//! The live pages: their list, one page with its figures, and the figures
+//! of an HTML file that names queries (`docs/design/pages.md`, "Filling an
+//! open page" and "HTML with live figures").
 //!
 //! Holds: The figures of the pages being read, in memory only, when a page is
-//! filled again, and the two reads.
+//! filled again, and the three reads.
 //!
 //! Edit it for: When a page fills, what is kept of a failed fill, or what the
 //! app is told about a page. What a page may hold is in [`crate::pages`].
@@ -11,7 +12,7 @@
 //! page nobody reads costs nothing. A fill runs on its own thread and its own
 //! read-only connections, and the lock here is never held over a query.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use super::{Answer, Console};
 use crate::config::Config;
 use crate::service::Shared;
 use crate::settings::opening::StoreConfig;
-use crate::store::{LivePage, Store, query_at};
+use crate::store::{FileRow, LivePage, QueryRows, Store, query_at};
 
 /// The shortest time between the starts of two fills of one page.
 const REFRESH: Duration = Duration::from_secs(60);
@@ -32,6 +33,20 @@ const PAGE_MAX_BYTES: usize = 512 * 1024;
 const ALL_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// Fills running at once. One more waits for a later read of its page.
 const FILLS_AT_ONCE: usize = 2;
+
+/// What a fill runs.
+enum Definition {
+    /// A page's JSON text.
+    Page(String),
+    /// The queries an HTML file names.
+    Queries(BTreeMap<String, String>),
+}
+
+/// The name an HTML file's figures are held under. No live page has it: a
+/// page's name holds no colon.
+fn file_name(id: i64) -> String {
+    format!("file:{id}")
+}
 
 /// The figures of the live pages one `yardd` holds.
 pub(crate) struct Figures {
@@ -243,7 +258,7 @@ impl Fill {
         kept.fit(now);
     }
 
-    fn run(mut self, console: &Reads, definition: &str) {
+    fn run(mut self, console: &Reads, definition: &Definition) {
         let result = self.filled(console, definition);
         let now = console.clock.monotonic();
         if console.allowed(&self.of.role) {
@@ -258,18 +273,71 @@ impl Fill {
         }
     }
 
-    fn filled(&self, console: &Reads, definition: &str) -> Result<Filled, String> {
-        let page = crate::pages::parse(definition.as_bytes())
-            .map_err(|_| "the page no longer passes yard page check".to_string())?;
+    fn filled(&self, console: &Reads, definition: &Definition) -> Result<Filled, String> {
         let database = &console.config.get().database;
-        let mut page = crate::pages::fill_with(&page, console.clock.now().0, |sql| {
+        let run = |sql: &str| {
             // Asked before each query: a page turned off part way stops.
             if !console.allowed(&self.of.role) {
                 return Err("pages are off or the page's role was removed".into());
             }
             query_at(database, &self.of.role, sql, crate::pages::QUERY_TIME)
                 .map_err(|e| e.to_string())
-        })?;
+        };
+        let now = console.clock.now().0;
+        let filled = match definition {
+            Definition::Page(text) => self.filled_page(text, now, run)?,
+            Definition::Queries(queries) => self.filled_queries(queries, now, run),
+        };
+        if filled.bytes() > PAGE_MAX_BYTES {
+            return Err("the filled page is over 512 KiB".into());
+        }
+        Ok(filled)
+    }
+
+    /// Each query's columns and rows with their time. One that failed has
+    /// its `error`, and beside it the last figures it gave, if any.
+    fn filled_queries(
+        &self,
+        queries: &BTreeMap<String, String>,
+        now: i64,
+        run: impl Fn(&str) -> Result<QueryRows, String>,
+    ) -> Filled {
+        let last = self.last.as_ref();
+        let last = last.and_then(|last| serde_json::from_str::<Value>(&last.page).ok());
+        let results: Map<String, Value> = crate::pages::run_all(queries, run)
+            .into_iter()
+            .map(|(name, result)| {
+                let result = match result {
+                    Ok(rows) => {
+                        json!({ "columns": rows.columns, "rows": rows.rows, "figures_at": now })
+                    }
+                    Err(error) => {
+                        let mut kept = match last.as_ref().map(|last| &last["queries"][&name]) {
+                            Some(Value::Object(kept)) => kept.clone(),
+                            _ => Map::new(),
+                        };
+                        kept.insert("error".into(), error.into());
+                        Value::Object(kept)
+                    }
+                };
+                (name, result)
+            })
+            .collect();
+        Filled {
+            page: json!({ "filled_at": now, "queries": results }).to_string(),
+            failures: "{}".into(),
+        }
+    }
+
+    fn filled_page(
+        &self,
+        definition: &str,
+        now: i64,
+        run: impl Fn(&str) -> Result<QueryRows, String>,
+    ) -> Result<Filled, String> {
+        let page = crate::pages::parse(definition.as_bytes())
+            .map_err(|_| "the page no longer passes yard page check".to_string())?;
+        let mut page = crate::pages::fill_with(&page, now, run)?;
         let read = |text: &str| serde_json::from_str::<Value>(text).ok();
         let last = self
             .last
@@ -284,14 +352,10 @@ impl Fill {
             });
             keep_last(parts, last, "parts", &mut failures);
         }
-        let filled = Filled {
+        Ok(Filled {
             page: page.to_string(),
             failures: Value::Object(failures).to_string(),
-        };
-        if filled.bytes() > PAGE_MAX_BYTES {
-            return Err("the filled page is over 512 KiB".into());
-        }
-        Ok(filled)
+        })
     }
 }
 
@@ -421,9 +485,73 @@ impl Console {
                 return Answer::error(500, true);
             }
         };
-        let configured = config.role_names().contains(&page.role.as_str());
+        let head = json!(page);
+        self.with_figures(head, &page, Definition::Page(definition), "page")
+    }
+
+    /// `GET /api/files/{id}/figures`: the results of the queries the HTML
+    /// file `row` names, held and filled as a live page's are, with the
+    /// rights of the role that added the file. `queries` is what it names.
+    pub(super) fn file_figures(
+        &self,
+        row: &FileRow,
+        queries: Result<BTreeMap<String, String>, String>,
+    ) -> Answer {
+        let figures = &self.shared.pages;
+        if !self.config.get().pages_on() {
+            figures.clear();
+            return super::writes::Refusal::new(404, "live pages are turned off").answer();
+        }
+        let head = json!({ "file": row.id, "role": row.by });
+        match queries {
+            Ok(queries) => {
+                // A file never changes, so its row is one definition.
+                let page = LivePage {
+                    name: file_name(row.id),
+                    role: row.by.clone(),
+                    revision: 1,
+                    created_at: crate::types::Timestamp(row.at),
+                    updated_at: crate::types::Timestamp(row.at),
+                };
+                self.with_figures(head, &page, Definition::Queries(queries), "results")
+            }
+            Err(failure) => {
+                let mut head = head;
+                head["role_configured"] = self
+                    .config
+                    .get()
+                    .role_names()
+                    .contains(&row.by.as_str())
+                    .into();
+                head["filling"] = false.into();
+                head["refresh_secs"] = 0.into();
+                head["failure"] = failure.into();
+                head["failures"] = json!({});
+                head["results"] = Value::Null;
+                Answer::json(200, &head)
+            }
+        }
+    }
+
+    /// Drop the figures of a file no longer served.
+    pub(super) fn forget_file(&self, id: i64) {
+        self.shared.pages.forget(&file_name(id));
+    }
+
+    /// `head` with the figures held of `page` under `field`, at once,
+    /// starting a fill behind the answer when one is due.
+    fn with_figures(
+        &self,
+        mut head: Value,
+        page: &LivePage,
+        definition: Definition,
+        field: &str,
+    ) -> Answer {
+        let figures = &self.shared.pages;
+        let name = &page.name;
+        let configured = self.config.get().role_names().contains(&page.role.as_str());
         let seen = if configured {
-            let (seen, fill) = Figures::open(&self.shared, &page, self.clock.monotonic());
+            let (seen, fill) = Figures::open(&self.shared, page, self.clock.monotonic());
             if let Some(fill) = fill {
                 let reads = Reads {
                     config: self.config.clone(),
@@ -451,7 +579,6 @@ impl Console {
                 refresh_secs: 0,
             }
         };
-        let mut head = json!(page);
         head["role_configured"] = configured.into();
         head["filling"] = seen.filling.into();
         head["refresh_secs"] = seen.refresh_secs.into();
@@ -464,7 +591,7 @@ impl Console {
         // and written again at every read.
         let head = head.to_string();
         let head = head.strip_suffix('}').unwrap_or(&head);
-        let body = format!("{head},\"failures\":{failures},\"page\":{filled}}}");
+        let body = format!("{head},\"failures\":{failures},\"{field}\":{filled}}}");
         Answer::new(200, "application/json", body)
     }
 }

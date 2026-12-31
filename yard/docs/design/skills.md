@@ -1,11 +1,11 @@
 # Design: skills pack
 
-Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315; skills on role runs, t-3316).
+Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315; skills on role runs, t-3316; operating settings for selections, t-3317).
 
 A role can discover a method when it needs one, without loading the pack into its session at startup.
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
-The composer's `/`, setting skills with `yard set` and an app Skills page are separate work.
+The composer's `/` and an app Skills page are separate work.
 
 ## Pack and refresh
 

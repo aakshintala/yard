@@ -73,6 +73,10 @@ impl Conductor<'_> {
         if step == Step::Build
             && spec.kind == JobKind::Build
             && build_baseline(self.store, spec.ticket)?.is_none()
+            // A reattached build owns its existing baseline despite an edit.
+            // An older unfinished job without one still needs a baseline.
+            && (self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
+                || build_job_baseline(self.store, spec.ticket)?.is_none())
         {
             let worktree = self.worktree_of(spec.ticket)?;
             let question_start = build_start_head(self.store, spec.ticket, "questions.start_head")?;
@@ -348,10 +352,11 @@ impl Conductor<'_> {
             filled.brief.push_str(note);
         }
         let spec = filled.as_ref();
-        // Write before reserving or resuming the first job.
-        self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
+                // A discarded unstarted job can expose a new ticket revision.
+                // Check again before every reservation, not only the first.
+                self.ensure_build_baseline(step, spec)?;
                 // A blocker added since the pass began: a job under way is
                 // read, and no other starts, a retry included.
                 let blockable = step != Step::AfterMerge;

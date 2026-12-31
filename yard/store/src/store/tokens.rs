@@ -491,6 +491,19 @@ impl Store {
         Ok(tokens)
     }
 
+    /// The hashes of `identity`'s tokens that are not revoked and end after
+    /// `at`, oldest first.
+    pub fn token_hashes(&self, identity: &str, at: Timestamp) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT hash FROM tokens WHERE identity = ?1 AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > ?2) ORDER BY id",
+        )?;
+        let hashes = statement
+            .query_map(params![identity, at.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hashes)
+    }
+
     /// Every live token, oldest first. A lane token is live only while its
     /// claim lives.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {
