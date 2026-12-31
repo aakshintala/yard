@@ -57,10 +57,9 @@ A lane's token gets `contents` read.
 The worker's token gets the conductor's set, for the push from its bare repository.
 No lane host holds a GitHub credential, and no clone stores one.
 This is required before a host runs a repo other than yard's own.
-- Superseded: `yardd` sending a token with each `git` call, which the worker handed to git through `GIT_ASKPASS` (`yard askpass`).
-  The helper asks for the token when git needs it, so a long call never holds a stale one.
-  yard drops `GIT_ASKPASS` from every git process it starts.
-  There is no `askpass`.
+The helper asks for the token when git needs it, so a long call never holds a stale one.
+Yard drops `GIT_ASKPASS` from every git process it starts.
+There is no `askpass`.
 - Rejected: each host's clone holds its own push credential, as yardd's host's clones do today.
   A lane can read it, and on a host whose jobs run as the worker's user it is the worker's own credential.
 
