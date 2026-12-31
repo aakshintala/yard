@@ -1,6 +1,7 @@
 //! Access-only status never presents retained main or release state as current.
 
 use super::*;
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::{Clock, fake::FakeClock};
 use crate::types::Timestamp;

@@ -13,6 +13,7 @@ use std::sync::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::StoreConfig;
 use crate::config::Live;
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};

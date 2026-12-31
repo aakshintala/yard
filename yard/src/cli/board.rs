@@ -5,6 +5,7 @@
 //! from the command line, or how a post prints.
 
 use super::*;
+use crate::StoreConfig;
 
 pub(super) fn post_command(
     command: &Command,
