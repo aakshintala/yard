@@ -96,7 +96,7 @@ pub(crate) enum Reading {
     StoppedUnasked,
     Failed,
     Lost,
-    /// The worker is there, whatever the service says.
+    /// The worker is there, and the service has not said the machine is gone.
     Late,
     Unknown,
 }
@@ -118,7 +118,7 @@ pub(crate) fn judge(seen: Seen<'_>) -> Reading {
         (true, Ok(State::Stopped), false) if seen.started => Reading::StoppedUnasked,
         (true, Ok(State::Stopped), false) => Reading::NotStarted,
         (_, Ok(State::Failed), false) => Reading::Failed,
-        (_, Err(Failure::Gone), false) => Reading::Lost,
+        (_, Err(Failure::Gone), _) => Reading::Lost,
         (_, _, true) => Reading::Late,
         (_, _, false) => Reading::Unknown,
     }

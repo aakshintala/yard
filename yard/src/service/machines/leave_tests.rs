@@ -131,6 +131,61 @@ fn a_step_that_was_only_recorded_is_done_after_a_restart() {
     }
 }
 
+/// yardd stops after finishing a step and before recording the next: it goes
+/// on from there, and no ticket is parked, no token revoked, no device removed
+/// and no machine deleted twice.
+#[test]
+fn a_finished_step_is_not_done_again_after_a_restart() {
+    // The write yardd dies at, then what is done by then: parks, revokes,
+    // removals from the network, deletes.
+    for (dies_at, done) in [
+        ("NEW.leaving_step = 'token'", (1, 0, 0, 0)),
+        ("NEW.leaving_step = 'network'", (1, 1, 0, 0)),
+        ("NEW.leaving_step = 'delete'", (1, 1, 1, 0)),
+        ("NEW.gone", (1, 1, 1, 1)),
+    ] {
+        let (mut world, ticket, _, token) = World::joined();
+        let sql = |world: &World, text: &str| {
+            testing::connection(&world.store)
+                .execute_batch(text)
+                .unwrap()
+        };
+        let did = |world: &World| {
+            let audit = world.store.audit_rows().unwrap();
+            (
+                world.store.events_named(ticket, &["parked"]).unwrap().len(),
+                audit.iter().filter(|row| row.1 == "token.revoke").count(),
+                world.network.removes(),
+                world.sent("delete"),
+            )
+        };
+        world.delete_yes();
+        sql(
+            &world,
+            &format!(
+                "CREATE TRIGGER dies BEFORE UPDATE ON rented_machines WHEN {dies_at} \
+                 BEGIN SELECT RAISE(ABORT, 'yardd died'); END"
+            ),
+        );
+        // The delete is sent at one look and read as done at the next.
+        let died = (0..2).any(|_| {
+            world.wait(MINUTE);
+            world.with(|pass| pass.look(HOST)).is_err()
+        });
+        assert!(died, "{dies_at}");
+        assert_eq!(did(&world), done, "{dies_at}");
+
+        sql(&world, "DROP TRIGGER dies");
+        world.restart();
+        world.after(MINUTE);
+        world.after(MINUTE);
+        assert!(world.row().gone, "{dies_at}");
+        assert_eq!(did(&world), (1, 1, 1, 1), "{dies_at}");
+        assert!(world.refuses(&token), "{dies_at}");
+        assert_eq!(world.jobs(), 0, "{dies_at}");
+    }
+}
+
 /// The answer to `delete` is lost: the machine is read, and what is gone is
 /// not deleted again.
 #[test]
@@ -249,22 +304,22 @@ fn deleting_a_second_machine_leaves_the_hosts_own_on_the_network() {
 }
 
 /// The disk is lost with the machine, so its tickets park; the host's token
-/// and network device must not outlive it, and nobody is asked.
+/// and network device must not outlive it, and nobody is asked. Its worker's
+/// connection may stay open for a while: that keeps nothing.
 #[test]
 fn a_vanished_machine_leaves_and_alerts() {
     let (world, ticket, worker, token) = World::joined();
-    world.shared.workers.remove(&worker);
     world.fake.remove("m-rented-1");
     // The person hears of it though the private network can't be asked.
     world.wait(MINUTE);
     world.look_offline();
     assert_eq!(world.alerts(), ["machine rented-1 gone"]);
+    assert!(world.refuses(&token) && !worker.alive());
     assert!(!world.row().gone);
     world.after(MINUTE);
     assert!(world.row().gone);
     assert!(world.store.open_park(ticket).unwrap().is_some());
     assert_eq!((world.jobs(), world.on_network()), (0, 0));
-    assert!(world.refuses(&token));
     assert_eq!(world.alerts(), ["machine rented-1 gone"]);
     assert_eq!((world.sent("delete"), world.asked_to_delete()), (0, None));
 }

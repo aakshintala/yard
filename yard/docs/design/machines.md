@@ -396,6 +396,7 @@ Then, in this order:
 4. The service deletes the machine, and yard reads until it is gone.
 
 Each step is recorded, and a restart goes on from the one it was in.
+What a step had finished is not done twice: a ticket it parked is not parked again.
 Steps 2 and 3 come first so that a service that fails to delete keeps a machine that can reach nothing of the person's.
 Steps 1 to 3 ask the rental service nothing, so they run while it is silent.
 A step that fails is tried again at the next look, and step 4 waits for step 3.
@@ -466,7 +467,7 @@ A machine that slept through a deploy is refused for its old version and updated
 | `up` | `up` | Away for longer | Down, as any host today: worker.md section 5, with its alert after `host_alert_secs` |
 | `up` | `stopped` | Away | Stopped by the deadline, the person or the service. Yard writes `asleep` with that reason, ends its jobs as lost, and wakes it when a ticket needs it. A second time within an hour is an alert, and yard stops waking it |
 | Any | `failed` | Away | Down, with the alert at once. Yard tries one stop and one start first |
-| Any | `Gone` | Away | Lost. "Leaving", steps 1 to 3, and an alert |
+| Any | `Gone` | Any | Lost, also while the worker's connection is still open. "Leaving", steps 1 to 3, and an alert |
 | Any | No answer | Connected | Up. The reading is late, not the host |
 | Any | No answer | Away | Unknown. Not started. An alert after `host_alert_secs` |
 

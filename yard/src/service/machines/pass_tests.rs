@@ -279,6 +279,8 @@ fn each_row_of_the_table_has_its_reading() {
         (false, Ok(State::Failed), false, 0, Reading::Failed),
         (true, Err(&gone), false, 0, Reading::Lost),
         (false, Err(&gone), false, 0, Reading::Lost),
+        (true, Err(&gone), true, 0, Reading::Lost),
+        (false, Err(&gone), true, 0, Reading::Lost),
         (true, Err(&silent), true, 0, Reading::Late),
         (true, Err(&silent), false, 0, Reading::Unknown),
         (false, Err(&silent), false, 0, Reading::Unknown),
