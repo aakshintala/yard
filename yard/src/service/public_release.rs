@@ -103,14 +103,16 @@ struct Suite {
 
 /// Apply the same newest non-skipped attempt rule as the authenticated port.
 pub(super) fn mac_tested(sha: &str) -> Result<bool, PortError> {
-    let agent = agent();
+    mac_tested_from(&agent(), &base(), sha)
+}
+
+fn mac_tested_from(agent: &ureq::Agent, base: &str, sha: &str) -> Result<bool, PortError> {
     let mut newest = std::collections::HashMap::<Option<i64>, CheckRun>::new();
     for page in 1..=100 {
         let response: CheckPage = get(
-            &agent,
+            agent,
             &format!(
-                "{}/commits/{sha}/check-runs?check_name=check-macos&filter=all&per_page=100&page={page}",
-                base()
+                "{base}/commits/{sha}/check-runs?check_name=check-macos&filter=all&per_page=100&page={page}"
             ),
         )?;
         let count = response.check_runs.len();
@@ -143,7 +145,16 @@ pub(super) fn mac_tested(sha: &str) -> Result<bool, PortError> {
 
 #[derive(Deserialize)]
 struct Comparison {
+    status: CompareStatus,
     files: Vec<ChangedFile>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CompareStatus {
+    Ahead,
+    Identical,
+    Behind,
+    Diverged,
 }
 #[derive(Deserialize)]
 struct ChangedFile {
@@ -157,17 +168,37 @@ pub(super) fn paths_changed(
     to: &str,
     paths: &[&str],
 ) -> Result<Vec<String>, PortError> {
-    let comparison: Comparison = get(
-        &agent(),
-        &format!("{}/compare/{from}...{to}?per_page=100", base()),
-    )?;
-    if comparison.files.len() >= 300 {
-        return Err(failure(
-            "comparison has too many changed files; use the hand step",
-        ));
-    }
+    paths_changed_from(&agent(), &base(), from, to, paths)
+}
+
+fn paths_changed_from(
+    agent: &ureq::Agent,
+    base: &str,
+    from: &str,
+    to: &str,
+    paths: &[&str],
+) -> Result<Vec<String>, PortError> {
+    let compare = |from: &str, to: &str| -> Result<Comparison, PortError> {
+        let comparison: Comparison =
+            get(agent, &format!("{base}/compare/{from}...{to}?per_page=100"))?;
+        if comparison.files.len() >= 300 {
+            return Err(failure(
+                "comparison has too many changed files; use the hand step",
+            ));
+        }
+        Ok(comparison)
+    };
+    let forward = compare(from, to)?;
+    let reverse = match forward.status {
+        CompareStatus::Ahead | CompareStatus::Identical => None,
+        CompareStatus::Behind | CompareStatus::Diverged => Some(compare(to, from)?),
+    };
     let mut found = Vec::new();
-    for file in comparison.files {
+    for file in forward
+        .files
+        .into_iter()
+        .chain(reverse.into_iter().flat_map(|c| c.files))
+    {
         for name in std::iter::once(&file.filename).chain(file.previous_filename.iter()) {
             for path in paths {
                 if (name == path
@@ -188,6 +219,84 @@ pub(super) fn paths_changed(
 mod tests {
     use super::*;
     use crate::ports::github::live::stub::{Stub, reply};
+
+    #[test]
+    fn mac_checks_use_newest_non_skipped_attempt_and_refuse_errors() {
+        let url =
+            "GET /commits/abc/check-runs?check_name=check-macos&filter=all&per_page=100&page=1";
+        for (body, expected) in [
+            (
+                r#"{"check_runs":[{"id":1,"name":"check-macos","conclusion":"failure","check_suite":{"id":1}},{"id":2,"name":"check-macos","conclusion":"success","check_suite":{"id":1}},{"id":3,"name":"check-macos","conclusion":"skipped","check_suite":{"id":1}}]}"#,
+                true,
+            ),
+            (
+                r#"{"check_runs":[{"id":1,"name":"check-macos","conclusion":"success","check_suite":{"id":1}},{"id":2,"name":"check-macos","conclusion":"failure","check_suite":{"id":2}}]}"#,
+                false,
+            ),
+            (
+                r#"{"check_runs":[{"id":1,"name":"other","conclusion":"success","check_suite":null}]}"#,
+                false,
+            ),
+        ] {
+            let stub = Stub::start(vec![reply(url, 200, body)]);
+            assert_eq!(
+                mac_tested_from(&agent(), &stub.url, "abc").unwrap(),
+                expected
+            );
+            assert!(stub.sent()[0].authorization.is_empty());
+        }
+        let stub = Stub::start(vec![reply(url, 403, "rate limited")]);
+        assert!(mac_tested_from(&agent(), &stub.url, "abc").is_err());
+    }
+
+    #[test]
+    fn comparisons_cover_both_sides_and_refuse_truncated_or_invalid_results() {
+        let forward = "GET /compare/old...new?per_page=100";
+        let reverse = "GET /compare/new...old?per_page=100";
+        for status in ["behind", "diverged"] {
+            let first = format!(
+                r#"{{"status":"{status}","files":[{{"filename":"units-extra/no"}},{{"filename":"helper/new","previous_filename":"units/old"}}]}}"#
+            );
+            let stub = Stub::start(vec![
+                reply(forward, 200, &first),
+                reply(
+                    reverse,
+                    200,
+                    r#"{"status":"ahead","files":[{"filename":"units/service"},{"filename":"other"}]}"#,
+                ),
+            ]);
+            assert_eq!(
+                paths_changed_from(&agent(), &stub.url, "old", "new", &["units", "helper"])
+                    .unwrap(),
+                ["helper", "units"]
+            );
+        }
+        let stub = Stub::start(vec![reply(
+            forward,
+            200,
+            r#"{"status":"ahead","files":[{"filename":"units-extra/no"},{"filename":"units/service"}]}"#,
+        )]);
+        assert_eq!(
+            paths_changed_from(&agent(), &stub.url, "old", "new", &["units"]).unwrap(),
+            ["units"]
+        );
+        assert_eq!(stub.sent().len(), 1);
+        let files = vec![serde_json::json!({"filename":"other"}); 300];
+        let large = serde_json::json!({"status":"ahead", "files":files}).to_string();
+        let stub = Stub::start(vec![reply(forward, 200, &large)]);
+        assert!(paths_changed_from(&agent(), &stub.url, "old", "new", &["units"]).is_err());
+        let stub = Stub::start(vec![
+            reply(forward, 200, r#"{"status":"behind","files":[]}"#),
+            reply(reverse, 200, &large),
+        ]);
+        assert!(paths_changed_from(&agent(), &stub.url, "old", "new", &["units"]).is_err());
+        let stub = Stub::start(vec![reply(
+            forward,
+            200,
+            r#"{"status":"unknown","files":[]}"#,
+        )]);
+        assert!(paths_changed_from(&agent(), &stub.url, "old", "new", &["units"]).is_err());
+    }
 
     #[test]
     fn anonymous_listing_excludes_drafts_and_resolves_tags_in_publication_order() {

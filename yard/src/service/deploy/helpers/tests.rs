@@ -132,6 +132,41 @@ fn a_previous_refused_on_yardds_own_host_ends_the_deploy_and_installs_nothing() 
 }
 
 #[test]
+fn left_out_host_gets_token_free_release_fallback_after_a_deploy() {
+    let (store, _) = store();
+    let dir = TempDir::new("deploy-helpers", "release-left-out");
+    let fake = FakeHelper::start(&dir, Host::on(NEW, Some(OLD)), |_| {});
+    let helpers = helpers(&fake, NEW);
+    let mut config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+    config.service.own_repo = None;
+    config.repos.clear();
+    let deploy = store
+        .begin_deploy_without(NEW, &["lane-b".into()], &["lane-b".into()], None)
+        .unwrap()
+        .unwrap();
+    store.end_deploy(deploy.id, "done").unwrap();
+    let (order, reason) = helpers.refusing(&config, &store, &TokenCache::default(), "lane-b", None);
+    assert!(reason.is_none());
+    let order = order.unwrap();
+    assert_eq!(order.action, OrderKind::PreviousRelease);
+    assert!(order.token.is_none());
+    let refused = Answer {
+        id: Some(order.id.clone()),
+        action: Some("previous".into()),
+        outcome: "refused".into(),
+        reason: Some(crate::update_helper::NOT_THE_PREVIOUS.into()),
+        running: None,
+        from: None,
+        to: None,
+        commit: None,
+    };
+    assert!(matches!(
+        order.next(Some(&refused)).unwrap(),
+        Some((_, Action::FetchRelease { .. }))
+    ));
+}
+
+#[test]
 fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
     let (store, _) = store();
     let dir = TempDir::new("deploy-helpers", "named");
