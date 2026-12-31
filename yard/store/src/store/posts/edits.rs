@@ -54,6 +54,8 @@ impl Store {
             if post.sender == "yardd"
                 || super::super::outside::outside_question(&post.body)
                 || super::super::outside::outside_question(text)
+                || super::super::machine_asks::machine_question(&post.body)
+                || super::super::machine_asks::machine_question(text)
                 || post.kind == PostKind::Decision
                 || ratified
                 || post.card.is_some()

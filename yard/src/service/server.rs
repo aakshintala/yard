@@ -428,6 +428,22 @@ impl Server {
                     return Err(CliError::Deploying(deploying_text(&deploy)));
                 }
             }
+            if from.is_some()
+                && matches!(
+                    request.command,
+                    Command::Host {
+                        command: HostCommand::Rent { .. }
+                            | HostCommand::Sleep { .. }
+                            | HostCommand::Delete { .. }
+                            | HostCommand::List,
+                    }
+                )
+            {
+                let error =
+                    CliError::Service("rented host commands are refused over the network".into());
+                refused(&error);
+                return Err(error);
+            }
             refuse_reserved(&request.command).inspect_err(refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
                 refused(&refusal);
@@ -1294,6 +1310,13 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 crate::cli::host_resume(&store, host, step, by.as_deref().unwrap_or("admin"))
             }
+            Command::Host {
+                command:
+                    command @ (HostCommand::Rent { .. }
+                    | HostCommand::Sleep { .. }
+                    | HostCommand::Delete { .. }
+                    | HostCommand::List),
+            } => self.rented_host(command),
             Command::Restart {
                 command: RestartCommand::Role { role },
             } => {
@@ -1489,6 +1512,8 @@ mod own_stop_tests;
 mod park_until_tests;
 #[cfg(test)]
 mod post_edit_tests;
+#[cfg(test)]
+mod rented_host_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]
