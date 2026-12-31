@@ -26,6 +26,16 @@ pub(crate) struct SlotPaths {
     pub(crate) slot_dir: PathBuf,
 }
 
+/// A process that made a slot directory keeps it from the sweeps for as long
+/// as it holds these paths and lives.
+impl Drop for SlotPaths {
+    fn drop(&mut self) {
+        if user_of(&self.slot_dir).is_some_and(|(pid, _)| pid == std::process::id()) {
+            let _ = fs::remove_file(running_file(&self.slot_dir));
+        }
+    }
+}
+
 /// The repo a lane worktree at `<worktrees>/<owner>/<name>/<ticket>` belongs
 /// to, as `<owner>/<name>`.
 pub(crate) fn repo_of(worktrees: &Path, lane: &Path) -> Option<PathBuf> {
@@ -76,6 +86,12 @@ impl SlotPaths {
         self.make_waiting(cap_gb, MAKE_LOCK_WAIT)
     }
 
+    /// Name `pid`, a process that goes on to build in the made directory, as
+    /// the one keeping it, in place of this process.
+    pub(crate) fn hand_to(&self, pid: u32) -> io::Result<()> {
+        write_user(&self.slot_dir, pid)
+    }
+
     /// [`SlotPaths::make`], waiting at most `wait` for the slot's lock.
     fn make_waiting(&mut self, cap_gb: Option<u64>, wait: std::time::Duration) -> io::Result<bool> {
         let Some(_lock) = lock_slot(&self.cache, self.slot, wait)? else {
@@ -98,6 +114,8 @@ impl SlotPaths {
         // build's: an expiry of an earlier holder that arrives late finds
         // a marker that is not its own and leaves the directory alone.
         fs::write(group_file(&self.slot_dir), format!("0 - {}", now_ms()))?;
+        // Written under the slot's lock, which a sweep removes under.
+        write_user(&self.slot_dir, std::process::id())?;
         note_use(&self.slot_dir);
         Ok(over)
     }
@@ -660,9 +678,33 @@ fn group_pids(group: libc::pid_t) -> Vec<i64> {
 /// How long after its last build a slot directory is removed.
 const UNUSED_AFTER: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 60 * 60);
 
-/// How long a directory just made for a build is kept whatever its size: its
-/// hold may be newer than the list of holds a worker's sweep was sent.
-const JUST_MADE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// `<slot_dir>.running`: the pid and [`process_identity`] of the process
+/// using the slot directory, from the moment it is made. It is the host's own
+/// record, so a sweep needs no hold list newer than the one it was sent.
+fn running_file(slot_dir: &Path) -> PathBuf {
+    beside(slot_dir, ".running")
+}
+
+/// Record `pid` as the process using `slot_dir`; one already gone is not.
+fn write_user(slot_dir: &Path, pid: u32) -> io::Result<()> {
+    match libc::pid_t::try_from(pid).ok().and_then(process_identity) {
+        Some(identity) => fs::write(running_file(slot_dir), format!("{pid} {identity}")),
+        None => Ok(()),
+    }
+}
+
+fn user_of(slot_dir: &Path) -> Option<(u32, String)> {
+    let text = fs::read_to_string(running_file(slot_dir)).ok()?;
+    let (pid, identity) = text.split_once(' ')?;
+    Some((pid.parse().ok()?, identity.to_string()))
+}
+
+/// Whether the process recorded as using `slot_dir` still runs.
+fn in_use(slot_dir: &Path) -> bool {
+    user_of(slot_dir).is_some_and(|(pid, identity)| {
+        libc::pid_t::try_from(pid).ok().and_then(process_identity) == Some(identity)
+    })
+}
 
 /// `<slot_dir>.used`: rewritten when a build starts and ends in the slot
 /// directory, whose own modification time a build's deeper writes leave alone.
@@ -728,8 +770,8 @@ fn slot_of(name: &str) -> Option<u32> {
         .then(|| slot.parse().ok())?
 }
 
-/// Remove slot `slot`'s directory `dir` if, under the slot's lock, no command
-/// its group file names is running and `unwanted` still says so. A slot whose
+/// Remove slot `slot`'s directory `dir` if, under the slot's lock, no process
+/// is using it, no command its group file names is running and `unwanted` still says so. A slot whose
 /// lock is taken is left. Whether it was removed.
 fn remove_idle(dir: &Path, slot: u32, unwanted: impl FnOnce() -> bool) -> bool {
     let Some(cache) = dir.parent() else {
@@ -746,11 +788,12 @@ fn remove_idle(dir: &Path, slot: u32, unwanted: impl FnOnce() -> bool) -> bool {
         // Renamed under the lock and deleted outside it, so a build taking
         // the slot does not wait for the delete. An interrupted delete is
         // finished by the next set-aside sweep.
-        if running || !unwanted() || fs::rename(dir, &aside).is_err() {
+        if in_use(dir) || running || !unwanted() || fs::rename(dir, &aside).is_err() {
             return false;
         }
         let _ = fs::remove_file(group_file(dir));
         let _ = fs::remove_file(beside(dir, ".used"));
+        let _ = fs::remove_file(running_file(dir));
     }
     fs::remove_dir_all(&aside)
         .inspect_err(|error| eprintln!("yard: removing {}: {error}", aside.display()))
@@ -796,17 +839,9 @@ pub(crate) fn sweep_over_cap(
         let (Some(slot), Some(cap)) = (slot_of(&name), caps.get(&repo)) else {
             continue;
         };
-        let just_made = || {
-            read_marker(&dir).is_some_and(|(group, _, made)| {
-                group == 0
-                    && made.is_some_and(|made| {
-                        now_ms().saturating_sub(made) < JUST_MADE.as_millis() as i64
-                    })
-            })
-        };
         if !held(&repo, slot)
             && dir_size(&dir) > cap.saturating_mul(GB)
-            && remove_idle(&dir, slot, || !just_made() && !held(&repo, slot))
+            && remove_idle(&dir, slot, || !held(&repo, slot))
         {
             removed.push(dir);
         }
@@ -1202,7 +1237,7 @@ mod tests {
         let repo = Path::new("o/r");
         let dirs: Vec<PathBuf> = [(1, "over"), (2, "")]
             .map(|(slot, content)| {
-                let dir = SlotPaths::new(&root, repo, slot).slot_dir;
+                let dir = SlotPaths::new(&root, repo, slot).slot_dir.clone();
                 fs::create_dir_all(&dir).unwrap();
                 if !content.is_empty() {
                     fs::write(dir.join("artifact"), content).unwrap();
@@ -1254,6 +1289,63 @@ mod tests {
         kept(false);
         assert!(sweep_set_aside(&root).is_empty());
         assert!(paths.slot_dir.exists());
+    }
+
+    /// Make `path`, if there, look last written `ago` ago.
+    fn backdate(path: &Path, ago: std::time::Duration) {
+        if let Ok(file) = fs::File::open(path) {
+            let at = std::time::SystemTime::now() - ago;
+            file.set_times(fs::FileTimes::new().set_modified(at))
+                .unwrap();
+        }
+    }
+
+    fn age(dir: &Path) {
+        for path in [dir.to_path_buf(), beside(dir, ".used"), group_file(dir)] {
+            backdate(&path, 2 * UNUSED_AFTER);
+        }
+    }
+
+    /// From the making of its directory to the end of the process that made
+    /// it, with no command group running: preparation and copy-back.
+    #[test]
+    fn a_directory_in_use_is_kept_by_both_sweeps_however_old() {
+        let root = crate::testing::TempDir::new("slots", "sweep-in-use");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let dir = paths.slot_dir.clone();
+        fs::write(dir.join("artifact"), "over").unwrap();
+        // A hold made long ago, unknown to a worker's list of holds.
+        fs::write(group_file(&dir), "0 - 0").unwrap();
+        age(&dir);
+        let caps = BTreeMap::from([("o/r".to_string(), 0)]);
+        assert!(sweep_over_cap(&root, &caps, &|_, _| false).is_empty());
+        assert!(sweep_set_aside(&root).is_empty());
+        assert!(dir.exists());
+        drop(paths);
+        assert_eq!(sweep_over_cap(&root, &caps, &|_, _| false), [dir]);
+    }
+
+    #[test]
+    fn a_build_that_starts_or_ends_keeps_its_directory_for_three_days() {
+        let root = crate::testing::TempDir::new("slots", "sweep-used");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let dir = paths.slot_dir.clone();
+        fs::create_dir_all(&dir).unwrap();
+        age(&dir);
+        // Its start, on a directory last built in long ago.
+        paths.make(None).unwrap();
+        drop(paths);
+        backdate(&dir, 2 * UNUSED_AFTER);
+        backdate(&group_file(&dir), 2 * UNUSED_AFTER);
+        assert!(sweep_set_aside(&root).is_empty());
+        // Its end, after a build longer than three days.
+        age(&dir);
+        unmark_group(&dir, 1);
+        backdate(&dir, 2 * UNUSED_AFTER);
+        backdate(&group_file(&dir), 2 * UNUSED_AFTER);
+        assert!(sweep_set_aside(&root).is_empty());
+        assert!(dir.exists());
     }
 
     #[test]

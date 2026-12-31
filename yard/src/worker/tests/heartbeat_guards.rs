@@ -173,3 +173,31 @@ fn an_expire_call_sets_aside_a_survivors_directory_on_the_runner() {
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// yardd's hourly `sweep` call (t-3246) removes, on the runner's host, a slot
+/// directory over its cap, and not one its list of holds names.
+#[test]
+fn a_sweep_call_removes_an_over_cap_directory_on_the_runner() {
+    let dir = temp_dir("sweep-call");
+    let (_worker, theirs, mut yardd) = beating(&dir, |_| {});
+    let cache = theirs.join(".cache/example/widgets");
+    for slot in ["slot-1", "slot-2"] {
+        fs::create_dir_all(cache.join(slot)).unwrap();
+        fs::write(cache.join(slot).join("artifact"), "built").unwrap();
+    }
+    let reply = yardd.call(
+        Message::Cache {
+            id: 1,
+            call: protocol::CacheCall::Sweep {
+                caps: [("example/widgets".to_string(), 0)].into(),
+                held: vec![("example/widgets".to_string(), 2)],
+            },
+        },
+        1,
+    );
+    assert!(matches!(reply, Message::Reply { .. }), "{reply:?}");
+    assert!(!cache.join("slot-1").exists());
+    assert!(cache.join("slot-2").exists());
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
