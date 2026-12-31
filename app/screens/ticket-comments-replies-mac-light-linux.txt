@@ -1,0 +1,76 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-1" 368 52 20 21 bg=#e0e0e0 ink=#202020
+- "Discuss the next step" 396 56 112 12 bg=#e0e0e0 ink=#808080
+ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Discuss the next step" 340 89 712 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 340 130 712 44 bg=#e0e0e0 ink=#202020
+- "Closed" 375 142 665 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 340 174 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 182 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 192 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 414 182 59 32 bg=#e0e0e0 ink=#202020 label="Activity"
+- "Activity" 424 192 39 12 bg=#e0e0e0 ink=#202020
+ticket-tab-decisions "" 477 182 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 487 192 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 552 182 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 562 192 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 300 222 792 490 bg=#e0e0e0 ink=#202020
+- "Details" 340 242 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 273 712 40 bg=#e0e0e0 ink=#202020
+- "State" 340 282 112 22 bg=#e0e0e0 ink=#606060
+- "Done" 483 282 37 22 bg=#e0e0e0 ink=#202020
+ticket-comments "" 340 341 712 358 bg=#e0e0e0 ink=#202020
+ticket-comments-heading "Comments" 340 341 712 23 bg=#e0e0e0 ink=#202020 label="Comments"
+- "Mon 17 Mar 2025" 651 388 91 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 340 416 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 350 424 8 12 bg=#e0e0e0 ink=#202020
+- "You" 378 416 24 20 bg=#e0e0e0 ink=#202020
+- "08:26" 408 420 30 12 bg=#e0e0e0 ink=#808080
+- "First comment\u{a0}\u{e000}" 378 438 674 22 bg=#e0e0e0 ink=#202020
+- "Design" 378 478 43 20 bg=#e0e0e0 ink=#202020
+- "08:27" 427 482 30 12 bg=#e0e0e0 ink=#808080
+- "Reply 1" 378 500 674 22 bg=#e0e0e0 ink=#202020
+reply "" 358 582 676 51 bg=#e0e0e0 ink=#808080
+reply-model "" 909 643 69 24 bg=#e0e0e0 ink=#202020 label="Model: Auto, effort: Auto"
+- "Auto" 921 645 29 20 bg=#e0e0e0 ink=#202020
+send "" 978 633 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

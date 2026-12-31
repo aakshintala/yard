@@ -1378,6 +1378,20 @@ mod tests {
         assert!(!has(&rt, "search"), "Escape closes the panel");
         cmd(&mut rt, Key::Text("k".into()));
         assert!(has(&rt, "search"), "Command-K opens it");
+        press(&mut rt, Key::Escape);
+        rt.key(KeyEvent {
+            key: Key::Command('k'),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        #[cfg(not(target_os = "macos"))]
+        assert!(has(&rt, "search"), "Ctrl-K opens it");
+        #[cfg(target_os = "macos")]
+        cmd(&mut rt, Key::Text("k".into()));
         search(&mut rt, "box");
         let [_, _, w, _] = crate::ui_tests::rect(&rt, "search-capsule");
         assert!(w <= PANEL, "the panel is at most 640 wide");

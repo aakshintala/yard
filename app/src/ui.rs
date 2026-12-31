@@ -51,6 +51,7 @@ pub mod setting;
 pub mod settings;
 pub mod sheet;
 pub mod shelf;
+mod shortcut;
 pub mod stub;
 pub mod system;
 pub mod text_file;
@@ -1064,7 +1065,11 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return destination_picker::key(st, ev, tx);
     }
     match &ev.key {
-        Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
+        _ if shortcut::primary(ev)
+            && !ev.mods.shift
+            && !ev.mods.alt
+            && shortcut::letter(ev, 'k') =>
+        {
             search::open(st);
             true
         }

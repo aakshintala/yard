@@ -109,7 +109,12 @@ mod tests {
                 rt.frame(1.0 / 60.0);
                 let name = format!("system-quiet-{on}-{shade}");
                 compare_with(&mut rt, &name, Some(dir.clone()));
-                let png = image::open(dir.join(format!("{name}.png")))
+                let image_name = if cfg!(target_os = "linux") && on == "mac" {
+                    format!("{name}-linux")
+                } else {
+                    name.clone()
+                };
+                let png = image::open(dir.join(format!("{image_name}.png")))
                     .unwrap()
                     .to_rgba8();
                 // The headless scale is 2: the drawing's points, doubled.

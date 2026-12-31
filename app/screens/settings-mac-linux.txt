@@ -1,0 +1,88 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+settings "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+- "Settings" 316 52 67 21 bg=#e0e0e0 ink=#202020
+- "This device and the console" 391 56 146 12 bg=#e0e0e0 ink=#808080
+settings-list "" 300 89 792 582 bg=#e0e0e0 ink=#202020
+- "What you see" 356 89 680 42 bg=#e0e0e0 ink=#202020
+- "Theme" 388 145 399 20 bg=#e0e0e0 ink=#202020
+- "System" 807 149 46 13 bg=#e0e0e0 ink=#202020
+- "Light" 884 149 30 13 bg=#e0e0e0 ink=#606060
+- "Dark" 955 149 29 13 bg=#e0e0e0 ink=#606060
+settings-text-size "" 372 180 648 48 bg=#e0e0e0 ink=#202020
+- "Text size" 388 194 468 20 bg=#e0e0e0 ink=#202020
+text-size-smaller "" 864 182 44 44 bg=#e0e0e0 ink=#202020 label="Smaller text"
+text-size-value "" 912 182 44 44 bg=#e0e0e0 ink=#202020 label="Text size, 13 points"
+- "13" 927 194 14 20 bg=#e0e0e0 ink=#202020
+text-size-larger "" 960 182 44 44 bg=#e0e0e0 ink=#202020 label="Larger text"
+- "Notifications" 388 239 588 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 388 280 588 20 bg=#e0e0e0 ink=#202020
+settings-picture "" 372 311 648 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 388 321 588 20 bg=#e0e0e0 ink=#202020
+- "How Yard runs" 356 351 680 42 bg=#e0e0e0 ink=#202020
+- "Models" 388 403 529 20 bg=#e0e0e0 ink=#202020
+- "5 settings" 925 407 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 388 444 524 20 bg=#e0e0e0 ink=#202020
+- "16 settings" 920 448 56 12 bg=#e0e0e0 ink=#606060
+- "Files" 388 485 459 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 855 489 121 12 bg=#e0e0e0 ink=#606060
+- "The record" 356 515 680 42 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 388 567 573 20 bg=#e0e0e0 ink=#202020
+- "4" 969 571 7 12 bg=#e0e0e0 ink=#606060
+- "Backups" 388 608 493 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 889 612 87 12 bg=#e0e0e0 ink=#606060
+- "Your devices" 356 638 680 42 bg=#e0e0e0 ink=#202020
+- "laptop" 388 690 520 20 bg=#e0e0e0 ink=#202020
+- "Never used" 916 694 60 12 bg=#e0e0e0 ink=#202020
+- "phone" 388 731 465 20 empty
+- "Last used 2 Dec 13:43" 861 735 115 12 empty
+- "Add a device" 388 772 588 20 empty
+- "Stopping things" 356 802 680 42 empty
+- "Restart a role" 388 854 588 20 empty
+- "Stop a lane" 388 895 588 20 empty
+- "Restart the workers" 388 936 588 20 empty
+settings-foot "" 356 672 680 40 bg=#e0e0e0 ink=#202020
+settings-version "" 372 680 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 384 682 61 20 bg=#e0e0e0 ink=#202020
+settings-yardd "yardd 0.1.0" 465 686 56 12 bg=#e0e0e0 ink=#606060
+settings-origin "https://yard.example.ts.net" 529 686 139 12 bg=#e0e0e0 ink=#606060
+settings-address "" 894 680 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
+- "Change address" 906 682 102 20 bg=#e0e0e0 ink=#202020

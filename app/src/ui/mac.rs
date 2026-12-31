@@ -46,7 +46,7 @@ pub(crate) fn enabled(st: &State) -> Enabled {
 }
 
 fn key(shortcut: &str) -> rune::Shortcut {
-    shortcut.parse().expect("a shortcut Rune knows")
+    super::shortcut::native(shortcut)
 }
 
 /// The menu bar's items: About and Settings in the app's menu, then a command for each key of

@@ -1031,7 +1031,7 @@ fn search_capsule(k: &Kit) -> El {
             .on_press(super::search::open)
             .child(text("Search").font(k.ty.ui).color(k.c.text_muted).grow(1.0))
             .child(
-                text("⌘K")
+                text(super::shortcut::label("⌘K"))
                     .font(k.ty.small)
                     .color(k.c.text_faint)
                     .a11y_hidden(),

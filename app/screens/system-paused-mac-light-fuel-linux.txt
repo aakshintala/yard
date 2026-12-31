@@ -1,0 +1,78 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
+- "paused" 385 52 45 20 bg=#e0e0e0 ink=#606060
+system-head "" 300 89 892 58 bg=#e0e0e0 ink=#202020
+- "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 354 99 724 21 bg=#e0e0e0 ink=#202020
+- "Resume" 1098 99 50 20 bg=#e0e0e0 ink=#202020
+- "yardd up 6 h 20 min" 351 130 104 12 bg=#e0e0e0 ink=#202020
+- "main green" 486 130 58 12 bg=#e0e0e0 ink=#202020
+- "backup 0 min ago" 575 130 93 12 bg=#e0e0e0 ink=#202020
+- "2 machines connected" 699 130 118 12 bg=#e0e0e0 ink=#202020
+system-tab-bar "" 300 147 892 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 332 147 828 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 332 155 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 342 165 49 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 405 155 47 32 bg=#e0e0e0 ink=#202020 label="Work"
+- "Work" 415 165 27 12 bg=#e0e0e0 ink=#202020
+system-tab-machines "" 456 155 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 466 165 50 12 bg=#e0e0e0 ink=#202020
+- "2" 523 165 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 543 155 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
+- "Fuel" 553 165 22 12 bg=#e0e0e0 ink=#202020
+- "2" 581 165 7 12 bg=#e0e0e0 ink=#606060
+system-tab-reports "" 602 155 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 612 165 40 12 bg=#e0e0e0 ink=#202020
+system-list "" 300 195 892 597 bg=#e0e0e0 ink=#202020
+system-panel "" 300 195 892 229 bg=#e0e0e0 ink=#202020 label="Fuel"
+- "Fuel" 332 215 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 2 run out before their reset" 368 220 792 12 bg=#e0e0e0 ink=#606060
+- "Claude" 332 244 828 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 332 268 46 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 388 272 92 12 bg=#e0e0e0 ink=#606060
+- "58% left" 332 304 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 18% to spare" 386 304 98 12 bg=#e0e0e0 ink=#606060
+- "Codex" 332 328 828 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 332 352 46 20 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 388 356 82 12 bg=#e0e0e0 ink=#606060
+- "44% left" 332 388 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 32% to spare" 386 388 100 12 bg=#e0e0e0 ink=#606060

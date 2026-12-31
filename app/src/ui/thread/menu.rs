@@ -413,7 +413,7 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
                 menu = menu.item(
                     MenuItem::new("Find in thread")
                         .key("thread-find")
-                        .shortcut("⌘F")
+                        .shortcut(super::super::shortcut::label("⌘F"))
                         .on_select_tx(|st: &mut State, tx: &mut Tx| find_in_thread(st, tx)),
                 );
             }

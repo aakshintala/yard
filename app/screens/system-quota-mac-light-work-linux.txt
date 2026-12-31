@@ -1,0 +1,103 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
+- "running" 385 52 47 20 bg=#e0e0e0 ink=#606060
+system-head "" 300 89 892 55 bg=#e0e0e0 ink=#202020
+- "Yard is running." 354 97 806 21 bg=#e0e0e0 ink=#202020
+- "yardd up 6 h 20 min" 351 127 104 12 bg=#e0e0e0 ink=#202020
+- "main green" 486 127 58 12 bg=#e0e0e0 ink=#202020
+- "backup 0 min ago" 575 127 93 12 bg=#e0e0e0 ink=#202020
+- "2 machines connected" 699 127 118 12 bg=#e0e0e0 ink=#202020
+system-tab-bar "" 300 144 892 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 332 144 828 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 332 152 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 342 162 49 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 405 152 60 32 bg=#e0e0e0 ink=#202020 label="Work 2"
+- "Work" 415 162 28 12 bg=#e0e0e0 ink=#202020
+- "2" 449 162 7 12 bg=#e0e0e0 ink=#606060
+system-tab-machines "" 470 152 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 480 162 50 12 bg=#e0e0e0 ink=#202020
+- "2" 536 162 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 557 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
+- "Fuel" 567 162 22 12 bg=#e0e0e0 ink=#202020
+- "6" 594 162 7 12 bg=#e0e0e0 ink=#606060
+system-tab-reports "" 615 152 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 625 162 40 12 bg=#e0e0e0 ink=#202020
+system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
+system-panel "" 300 192 892 395 bg=#e0e0e0 ink=#202020 label="Work"
+- "Work" 332 214 35 21 bg=#e0e0e0 ink=#202020
+- "2 running, 0 parked, 0 waiting" 375 218 524 12 bg=#e0e0e0 ink=#606060
+- "Running 2" 920 214 63 20 bg=#e0e0e0 ink=#202020
+- "Parked 0" 1008 214 55 20 bg=#e0e0e0 ink=#202020
+- "Waiting 0" 1090 214 58 20 bg=#e0e0e0 ink=#202020
+- "t-41" 332 252 44 12 bg=#e0e0e0 ink=#606060
+- "Console 45: System: what is running" 386 248 735 20 bg=#e0e0e0 ink=#202020
+- "0 min" 1131 252 29 12 bg=#e0e0e0 ink=#606060
+- "building" 386 270 41 12 bg=#e0e0e0 ink=#606060
+- "box" 437 270 19 12 bg=#e0e0e0 ink=#606060
+- "t-49" 332 296 44 12 bg=#e0e0e0 ink=#606060
+- "Console 46: System: the page" 386 292 735 20 bg=#e0e0e0 ink=#202020
+- "0 min" 1131 296 29 12 bg=#e0e0e0 ink=#606060
+- "in review" 386 314 46 12 bg=#e0e0e0 ink=#606060
+- "box" 442 314 19 12 bg=#e0e0e0 ink=#606060
+- "Phases" 332 346 49 21 bg=#e0e0e0 ink=#202020
+- "0 stopped" 389 351 771 12 bg=#e0e0e0 ink=#606060
+- "Lane or next job" 332 375 99 20 bg=#e0e0e0 ink=#202020
+- "0" 441 375 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 458 375 47 20 bg=#e0e0e0 ink=#606060
+- "Writing and fixing" 332 399 108 20 bg=#e0e0e0 ink=#202020
+- "2" 450 399 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 466 399 47 20 bg=#e0e0e0 ink=#606060
+- "Review" 332 423 44 20 bg=#e0e0e0 ink=#202020
+- "0" 386 423 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 403 423 47 20 bg=#e0e0e0 ink=#606060
+- "Checks" 332 447 46 20 bg=#e0e0e0 ink=#202020
+- "0" 388 447 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 405 447 47 20 bg=#e0e0e0 ink=#606060
+- "GitHub tests" 332 471 76 20 bg=#e0e0e0 ink=#202020
+- "0" 418 471 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 435 471 47 20 bg=#e0e0e0 ink=#606060
+- "Waiting to merge" 332 495 104 20 bg=#e0e0e0 ink=#202020
+- "0" 446 495 7 20 bg=#e0e0e0 ink=#202020
+- "0 waiting" 463 495 47 20 bg=#e0e0e0 ink=#606060
+rounds-fold "" 332 531 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
+- "Rounds and waits" 332 537 118 21 bg=#e0e0e0 ink=#202020

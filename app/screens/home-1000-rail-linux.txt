@@ -1,0 +1,98 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+recent-page "" 300 36 692 756 bg=#e0e0e0 ink=#202020
+recent-title "Recent" 316 52 57 21 bg=#e0e0e0 ink=#202020
+recent-filters "" 381 40 222 44 bg=#e0e0e0 ink=#606060
+recent-filter-all "" 381 40 37 44 bg=#e0e0e0 ink=#606060 label="All"
+recent-filter-unread "" 426 40 76 44 bg=#e0e0e0 ink=#e0e0e0 label="Unread 4"
+recent-filter-needs "" 510 40 94 44 bg=#e0e0e0 ink=#e0e0e0 label="Needs you 4"
+needs-select "" 913 50 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+recent-needs-list "" 300 89 692 703 bg=#e0e0e0 ink=#202020
+confirm-D-131-1 "" 316 97 659 190 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 251 74 24 bg=#e0e0e0 ink=#806000 label="Confirm: Yes, rotate the deploy key."
+confirm-D-131-1-no "" 410 251 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+swipe-215-content "" 300 535 691 118 bg=#e0e0e0 ink=#202020
+recent-needs-you-215 "" 809 557 67 14 bg=#e0e0e0 ink=#e0e0e0
+rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+thread "" 300 36 692 756 bg=#e0e0e0 ink=#202020
+thread-bar "" 300 36 692 52 bg=#e0e0e0 ink=#202020
+thread-heading "Thread" 316 52 58 21 bg=#e0e0e0 ink=#202020
+thread-place "#eval" 382 52 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+mark-owner "" 676 50 24 24 bg=#e0e0e0 ink=#202020
+- "Y" 684 56 8 12 bg=#e0e0e0 ink=#202020
+- "2" 724 56 7 12 bg=#e0e0e0 ink=#606060
+thread-rail "" 743 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 789 56 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 802 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "Expand" 866 52 46 20 bg=#e0e0e0 ink=#202020
+thread-close "" 932 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
+thread-posts "" 300 89 692 527 bg=#e0e0e0 ink=#202020
+thread-top "" 316 -256 660 16 empty
+- "Wed 2 Dec 2026" 602 -228 88 12 empty
+- "Coordinator" 354 -200 74 20 empty
+- "12:10" 434 -196 26 12 empty
+- "Coordinator asks you" 374 -158 582 12 empty
+- "Create the 22 eval repos now?" 374 -142 582 26 empty
+- "The eval needs one private repo per task, 22 in all." 374 -104 582 22 empty
+- "Each repo is empty until a run writes to it." 374 -69 582 22 empty
+- "A" 402 -22 12 22 cut by the top
+- "Create them now" 422 -22 132 22 cut by the top
+- "Recommended" 569 -17 79 12 empty
+- "The run tonight is the point, and empty repos cost nothing." 402 4 554 22 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 402 35 554 45 bg=#e0e0e0 ink=#202020
+- "The run tonight is the point: it is the first full pass over every task, and tomorrow's work reads its results." 402 87 554 45 bg=#e0e0e0 ink=#202020
+- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 402 140 554 45 bg=#e0e0e0 ink=#202020
+- "B" 402 210 11 22 bg=#e0e0e0 ink=#606060
+- "Create each repo when its task first runs" 421 210 313 22 bg=#e0e0e0 ink=#202020
+- "The eval creates a task's repo the first time that task runs, so no repo exists before it is used." 402 236 554 45 bg=#e0e0e0 ink=#202020
+- "No empty repos sit in the account, and a task that never runs never gets one." 402 289 554 22 bg=#e0e0e0 ink=#202020
+- "The first run waits on 22 creations, one after another, and a failed creation stops that task's run partway." 402 319 554 45 bg=#e0e0e0 ink=#202020
+- "C" 402 389 12 22 bg=#e0e0e0 ink=#606060
+- "Create the first 5 now and the rest later" 422 389 301 22 bg=#e0e0e0 ink=#202020
+- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 402 415 554 45 bg=#e0e0e0 ink=#202020
+- "Tonight's run starts on time, and fewer empty repos wait." 402 468 554 22 bg=#e0e0e0 ink=#202020
+- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 402 498 554 45 bg=#e0e0e0 ink=#202020
+- "Add a note" 374 570 67 20 bg=#e0e0e0 ink=#202020
+- "+1" 793 -220 14 20 empty
+- "👍" 833 -220 9 20 empty
+- "👀" 867 -220 9 20 empty
+reply "" 318 675 656 51 bg=#e0e0e0 ink=#808080
+send "" 918 726 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"

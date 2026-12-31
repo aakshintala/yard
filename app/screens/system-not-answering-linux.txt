@@ -1,0 +1,84 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 756 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
+- "down" 385 52 34 20 bg=#e0e0e0 ink=#606060
+system-head "" 300 89 892 75 bg=#e0e0e0 ink=#202020
+- "yardd is not answering since 2 Dec 12:00. Nothing is running." 354 97 806 21 bg=#e0e0e0 ink=#202020
+- "Last known at 2 Dec 12:00" 332 126 137 14 bg=#e0e0e0 ink=#808080
+- "main green" 500 127 58 12 bg=#e0e0e0 ink=#808080
+- "backup at 2 Dec 14:00" 589 127 117 12 bg=#e0e0e0 ink=#808080
+- "2 machines connected" 737 127 118 12 bg=#e0e0e0 ink=#808080
+- "Start it on yard.example.ts.net with `systemctl --user start yardd`. The 4 running jobs pick up where they left off." 332 148 828 12 bg=#e0e0e0 ink=#202020
+system-tab-bar "" 300 164 892 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 332 164 828 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 332 172 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 342 182 50 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 406 172 60 32 bg=#e0e0e0 ink=#202020 label="Work 9"
+- "Work" 416 182 27 12 bg=#e0e0e0 ink=#202020
+- "9" 449 182 7 12 bg=#e0e0e0 ink=#606060
+system-tab-machines "" 470 172 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 480 182 50 12 bg=#e0e0e0 ink=#202020
+- "2" 536 182 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 557 172 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
+- "Fuel" 567 182 22 12 bg=#e0e0e0 ink=#202020
+- "6" 595 182 7 12 bg=#e0e0e0 ink=#606060
+system-tab-reports "" 616 172 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 626 182 40 12 bg=#e0e0e0 ink=#202020
+system-list "" 300 212 892 580 bg=#e0e0e0 ink=#808080
+system-panel "" 300 212 892 282 bg=#e0e0e0 ink=#808080 label="Overview"
+system-glance "" 332 232 828 181 bg=#e0e0e0 ink=#808080
+- "At a glance" 332 232 75 21 bg=#e0e0e0 ink=#808080
+- "as of 2 Dec 12:00" 415 237 745 12 bg=#e0e0e0 ink=#a0a0a0
+glance-work "" 332 261 828 50 bg=#e0e0e0 ink=#808080 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 344 269 804 20 bg=#e0e0e0 ink=#808080
+- "4 running, 2 parked, 3 waiting" 344 291 156 12 bg=#e0e0e0 ink=#a0a0a0
+glance-machines "" 332 311 828 52 bg=#e0e0e0 ink=#808080 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
+- "Machines" 344 319 804 20 bg=#e0e0e0 ink=#808080
+- "4 of 6 lanes in use" 344 342 96 12 bg=#e0e0e0 ink=#a0a0a0
+- "mac: 12 GB disk free" 469 342 106 12 bg=#e0e0e0 ink=#808080
+glance-fuel "" 332 363 828 50 bg=#e0e0e0 ink=#808080 label="Fuel, no estimate for 1 of 6"
+- "Fuel" 344 371 804 20 bg=#e0e0e0 ink=#808080
+- "no estimate for 1 of 6" 344 393 109 12 bg=#e0e0e0 ink=#a0a0a0
+system-version "" 332 429 828 41 bg=#e0e0e0 ink=#808080
+- "Version" 332 429 51 21 bg=#e0e0e0 ink=#808080
+- "as of 2 Dec 12:00" 391 434 769 12 bg=#e0e0e0 ink=#a0a0a0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 458 828 12 bg=#e0e0e0 ink=#c0c0c0

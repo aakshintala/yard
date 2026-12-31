@@ -70,7 +70,8 @@ pub(crate) struct Acts {
     selecting: Option<At>,
     /// The post the emoji picker is open for, and its search.
     picking: Option<At>,
-    search: TextEdit,
+    draft_emoji: Option<super::attach::Target>,
+    pub(super) search: TextEdit,
     /// The post the Forward picker is open for.
     pub(super) forwarding: Option<At>,
     /// Where the hover bar's More was last laid out: its menu opens under it.
@@ -98,6 +99,7 @@ impl Acts {
             writing: HashMap::new(),
             selecting: None,
             picking: None,
+            draft_emoji: None,
             search: TextEdit::default(),
             forwarding: None,
             more_at: [0.0, 0.0],
@@ -907,6 +909,11 @@ fn open_picker(st: &mut State, at: At) {
     st.acts.picking = Some(at);
 }
 
+pub(super) fn open_draft_emoji(st: &mut State, to: super::attach::Target) {
+    st.acts.search = TextEdit::default();
+    st.acts.draft_emoji = Some(to);
+}
+
 /// The menu, the emoji picker and the Forward picker, over the window.
 pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     if let Some(at) = st.acts.selecting {
@@ -921,7 +928,10 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         }
     }
     if let Some(at) = st.acts.picking {
-        picker(st, at, k, layer);
+        picker(st, Some(at), None, k, layer);
+    }
+    if let Some(to) = st.acts.draft_emoji {
+        picker(st, None, Some(to), k, layer);
     }
     image::remove::dialog(st, k, layer);
 }
@@ -1002,7 +1012,7 @@ fn menu(
         m = m.item(
             MenuItem::new("Quote")
                 .key("menu-quote")
-                .shortcut("Q")
+                .shortcut(super::shortcut::label("Q"))
                 .on_select_tx(|st: &mut State, tx: &mut Tx| quote_selected(st, tx)),
         );
     }
@@ -1010,7 +1020,7 @@ fn menu(
         m = m.item(
             MenuItem::new("Reply")
                 .key("menu-reply")
-                .shortcut("R")
+                .shortcut(super::shortcut::label("R"))
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
@@ -1034,7 +1044,7 @@ fn menu(
         .item(
             MenuItem::new("Copy text")
                 .key("menu-copy")
-                .shortcut("⌘C")
+                .shortcut(super::shortcut::label("⌘C"))
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
         )
         .item(
@@ -1363,9 +1373,15 @@ fn done_selecting(st: &mut State) {
 }
 
 /// Add reaction: every emoji, found by its name.
-fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
+fn picker(
+    st: &State,
+    at: Option<At>,
+    to: Option<super::attach::Target>,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let found = super::emoji::find(&st.acts.search.text);
-    let mut grid = row().key("emoji-grid").w_full().gap(2.0).wrap();
+    let mut grid = row().key("emoji-grid").w_full().gap(2.0).flex_wrap();
     for (emoji, name) in found {
         grid = grid.child(
             Button::new(emoji)
@@ -1373,7 +1389,12 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .help(name)
                 .on_press(move |st: &mut State, tx: &mut Tx| {
                     st.acts.picking = None;
-                    react(st, at, emoji.to_owned(), tx)
+                    st.acts.draft_emoji = None;
+                    if let Some(at) = at {
+                        react(st, at, emoji.to_owned(), tx);
+                    } else if let Some(to) = to {
+                        super::mac_box::insert_emoji(st, to, emoji, tx);
+                    }
                 })
                 .build(k)
                 .key(format!("emoji-{name}"))
@@ -1400,13 +1421,23 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .w_full()
                 .max_h(280.0),
         );
-    Dialog::new("emoji-picker", "Add reaction")
-        .open(true)
-        .width(360.0)
-        .fit()
-        .child(body)
-        .on_close(|st: &mut State| st.acts.picking = None)
-        .build(k, layer);
+    Dialog::new(
+        "emoji-picker",
+        if to.is_some() {
+            "Emoji"
+        } else {
+            "Add reaction"
+        },
+    )
+    .open(true)
+    .width(360.0)
+    .fit()
+    .child(body)
+    .on_close(|st: &mut State| {
+        st.acts.picking = None;
+        st.acts.draft_emoji = None;
+    })
+    .build(k, layer);
 }
 
 /// Opens Forward's picker on the post at `at`.

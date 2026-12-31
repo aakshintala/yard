@@ -1035,9 +1035,6 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
 
 /// [`compare`] with the screenshot directory given, which `compare` takes from `SCREENSHOTS`.
 pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<PathBuf>) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("screens")
-        .join(format!("{name}.txt"));
     // Let what fades in finish, so the drawing holds the colours the screen settles on.
     for _ in 0..60 {
         if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
@@ -1047,8 +1044,25 @@ pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<Pa
     clear_of_the_window_buttons(rt, name);
     crate::ui::split::level(rt, name);
     let now = drawing(rt);
+    if cfg!(target_os = "linux") {
+        assert!(
+            !now.contains(['⌘', '⌥', '⌃']),
+            "{name}: Mac shortcut glyph on a Ctrl screen"
+        );
+    }
+    // A desktop shortcut is drawn differently off the Mac. Keep both drawings so Mac's
+    // unchanged labels and geometry remain checked as well as Linux's.
+    let platform_name =
+        if cfg!(target_os = "linux") && now.contains("Ctrl+") && !name.ends_with("-linux") {
+            format!("{name}-linux")
+        } else {
+            name.to_owned()
+        };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("screens")
+        .join(format!("{platform_name}.txt"));
     if let Some(dir) = shots {
-        crate::shots::write(rt, &dir, name);
+        crate::shots::write(rt, &dir, &platform_name);
     }
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -515,6 +515,7 @@ mod tests {
                     // marks. Drawn, but no glyph: a diff's signs.
                     if line.trim_start().starts_with("//")
                         || line.contains(r#"inserted == "#)
+                        || (name == "shortcut.rs" && line.contains("keys.join(\"+\")"))
                         || line.contains(r#"["- ", "* ", "+ ""#)
                         || line.contains("side('−'")
                         || line.contains("side('+'")

@@ -168,6 +168,14 @@ fn changed(st: &mut State, to: Target) {
     }
 }
 
+pub(super) fn insert_emoji(st: &mut State, to: Target, emoji: &str, tx: &mut Tx) {
+    if let Some(edit) = edit(st, to) {
+        edit.insert(emoji);
+        pasted(st, to);
+    }
+    tx.focus(field_key(to), true);
+}
+
 /// Keeps the draft after text put in as it stands: Markdown in it is not converted as typed.
 fn pasted(st: &mut State, to: Target) {
     match to {
@@ -291,10 +299,14 @@ pub(crate) fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         )
         .child(
             glyph(&EMOJI, "Emoji")
-                .help("Emoji (⌃⌘Space)")
-                .on_press(move |_: &mut State, tx: &mut Tx| {
-                    tx.focus(field_key(to), true);
-                    crate::platform::character_palette();
+                .help(super::shortcut::emoji_help())
+                .on_press(move |st: &mut State, tx: &mut Tx| {
+                    if super::shortcut::system_palette() {
+                        tx.focus(field_key(to), true);
+                        crate::platform::character_palette();
+                    } else {
+                        super::post_actions::open_draft_emoji(st, to);
+                    }
                 })
                 .build(k)
                 .key(format!("{p}-emoji")),
@@ -376,7 +388,7 @@ pub(crate) fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> boo
         Key::Text(t) => t.eq_ignore_ascii_case("v"),
         _ => false,
     };
-    if v && m.cmd && m.shift && !m.alt && !m.ctrl {
+    if v && super::shortcut::primary(ev) && m.shift && !m.alt {
         tx.read_clipboard(move |st: &mut State, c, _| {
             if st.device.phone || c.text().is_empty() {
                 return;
@@ -776,7 +788,15 @@ pub(crate) mod tests {
         });
         let controls = [
             ("reply-aa", "Show formatting", "Show formatting"),
-            ("reply-emoji", "Emoji", "Emoji (⌃⌘Space)"),
+            (
+                "reply-emoji",
+                "Emoji",
+                if cfg!(target_os = "macos") {
+                    "Emoji (⌃⌘Space)"
+                } else {
+                    "Emoji"
+                },
+            ),
             ("reply-at", "Mention a role", "Mention a role"),
         ]
         .map(|(k, n, h)| (k.to_owned(), n.to_owned(), h.to_owned()));
@@ -802,11 +822,28 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(has(&rt, "reply-formatting"));
         assert!(kept(&rt.state.prefs));
-        // The emoji button opens the character picker; @ types the mark that opens the roles.
+        // The system palette is native to the Mac; elsewhere the same button opens our picker.
+        rt.update(|st, _| {
+            let draft = thread::draft(st, 10);
+            *draft = rich::rich(TextEdit::new("ab"));
+            draft.set_caret(1);
+        });
+        frame(&mut rt);
         let before = crate::platform::palettes();
         crate::ui_tests::tap(&mut rt, "reply-emoji");
         frame(&mut rt);
-        assert_eq!(crate::platform::palettes(), before + 1);
+        if cfg!(target_os = "macos") {
+            assert_eq!(crate::platform::palettes(), before + 1);
+        } else {
+            assert!(has(&rt, "emoji-search"));
+            rt.update(|st, _| st.acts.search = TextEdit::new("cat"));
+            frame(&mut rt);
+            crate::ui_tests::tap(&mut rt, "emoji-cat");
+            frame(&mut rt);
+            assert_eq!(markdown(&mut rt), "a🐈b");
+        }
+        rt.update(|st, _| *thread::draft(st, 10) = rich::rich(TextEdit::default()));
+        frame(&mut rt);
         crate::ui_tests::tap(&mut rt, "reply-at");
         frame(&mut rt);
         assert_eq!(markdown(&mut rt), "@");
@@ -1384,6 +1421,70 @@ pub(crate) mod tests {
         (rt, clip)
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn control_shortcuts_format_the_reply_without_eating_editing_keys() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "words");
+        let ctrl = |shift, alt| Mods {
+            cmd: true,
+            ctrl: true,
+            shift,
+            alt,
+            ..Mods::default()
+        };
+        for (key, shift, alt, expected) in [
+            ('b', false, false, "**words**"),
+            ('i', false, false, "_words_"),
+            ('x', true, false, "~~words~~"),
+            ('7', true, false, "1. words"),
+            ('8', true, false, "- words"),
+            ('9', true, false, "> words"),
+            ('e', false, false, "`words`"),
+            ('c', true, true, "```\nwords\n```"),
+        ] {
+            rt.update(|st, _| *thread::draft(st, 10) = rich::from_markdown("words", &[]));
+            frame(&mut rt);
+            crate::ui_tests::tap(&mut rt, "reply");
+            frame(&mut rt);
+            select_all(&mut rt);
+            assert!(focus_in(&rt, "reply"), "reply lost focus");
+            assert!(thread::draft(&mut rt.state, 10).is_rich(), "draft is plain");
+            chord(&mut rt, Key::Command(key), ctrl(shift, alt));
+            frame(&mut rt);
+            assert_eq!(markdown(&mut rt), expected, "Ctrl+{key}");
+        }
+        rt.update(|st, _| *thread::draft(st, 10) = rich::from_markdown("words", &[]));
+        frame(&mut rt);
+        crate::ui_tests::tap(&mut rt, "reply");
+        frame(&mut rt);
+        select_all(&mut rt);
+        chord(&mut rt, Key::Command('u'), ctrl(true, false));
+        assert!(has(&rt, "link-popover-content"));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn control_editing_keys_remain_with_the_text_field() {
+        let (mut rt, _clip) = with_clipboard();
+        type_reply(&mut rt, "hello");
+        let mods = Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        };
+        chord(&mut rt, Key::Command('a'), mods);
+        chord(&mut rt, Key::Command('c'), mods);
+        chord(&mut rt, Key::Right, Mods::default());
+        chord(&mut rt, Key::Command('v'), mods);
+        frame(&mut rt);
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "hellohello");
+        chord(&mut rt, Key::Command('z'), mods);
+        frame(&mut rt);
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "hello");
+    }
+
     #[test]
     fn command_shift_v_pastes_the_text_as_it_stands() {
         let (mut rt, clip) = with_clipboard();
@@ -1401,6 +1502,24 @@ pub(crate) mod tests {
         );
         assert_eq!(markdown(&mut rt), "\\*\\*bold\\*\\* https://x.io");
         assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
+        // Ctrl-Shift-V is delivered as a command key on Linux.
+        #[cfg(not(target_os = "macos"))]
+        {
+            select_all(&mut rt);
+            clip.set_content(ClipboardContent::new("literal"));
+            chord(
+                &mut rt,
+                Key::Command('v'),
+                Mods {
+                    cmd: true,
+                    ctrl: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+            );
+            frame(&mut rt);
+            assert_eq!(thread::draft(&mut rt.state, 10).text, "literal");
+        }
         // A URL pasted plain over a selection is not turned into a link either.
         select_all(&mut rt);
         plain_paste(&mut rt, &clip, "https://x.io");

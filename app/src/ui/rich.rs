@@ -1015,8 +1015,8 @@ impl Format {
     }
 
     /// Its shortcut, as the tooltip shows it.
-    pub(crate) fn keys(self) -> &'static str {
-        match self {
+    pub(crate) fn keys(self) -> String {
+        super::shortcut::label(match self {
             Format::Bold => "⌘B",
             Format::Italic => "⌘I",
             Format::Strike => "⇧⌘X",
@@ -1026,7 +1026,7 @@ impl Format {
             Format::Quote => "⇧⌘9",
             Format::Code => "⌘E",
             Format::CodeBlock => "⌥⇧⌘C",
-        }
+        })
     }
 
     /// Whether the caret or selection has it: the control is drawn pressed.
@@ -1062,7 +1062,7 @@ impl Format {
     /// The control a shortcut names. ⌘B and ⌘I the field takes itself.
     pub(crate) fn of(ev: &KeyEvent) -> Option<Format> {
         let m = ev.mods;
-        if !m.cmd || m.ctrl {
+        if !super::shortcut::primary(ev) {
             return None;
         }
         let c = match &ev.key {

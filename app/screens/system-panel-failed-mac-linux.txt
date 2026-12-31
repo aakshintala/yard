@@ -2,8 +2,8 @@ home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+- "Search" 28 75 201 20 bg=#e0e0e0 ink=#606060
+- "Ctrl+K" 239 79 33 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
 recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
 - "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
