@@ -317,7 +317,8 @@ pub use fuel::reset_words;
 pub use github_calls::GithubCall;
 pub use handoffs::{
     CONFIGURED_FORM, Handoff, JobEnd, MAX_FORM_BYTES, QUESTION_KINDS, REVIEWER_CLAIMS,
-    earlier_handoffs_section, finding_key, form, reviewer_claims,
+    UNREPRODUCED_SHOWN, WHY_NO_TEST, earlier_handoffs_section, finding_key, form, reviewer_claims,
+    why_no_test,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use handoffs::{node_of, validate};

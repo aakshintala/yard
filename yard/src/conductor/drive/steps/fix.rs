@@ -12,6 +12,7 @@ impl Conductor<'_> {
         brief: String,
     ) -> Result<(), Halt> {
         let StepRun { ticket, facts, .. } = at;
+        let unreproduced = matches!(facts.verdict, Some(Diagnosis::Unreproduced { .. }));
         // A CI failure the `wait_ci` `fail` edge sent on: the `fix_ci` job.
         let shape = self.shape(ticket);
         if facts.fix_owed != Some(ParkReason::WorkflowEdit)
@@ -34,12 +35,16 @@ impl Conductor<'_> {
                 Some(section) => format!("{brief}\n\n{section}"),
                 None => brief,
             };
+            let brief = match unreproduced {
+                true => format!("{brief}\n\n## Failing test\n\n{UNREPRODUCED_KEEP}"),
+                false => brief,
+            };
             return self.fix_ci_step(at, brief, failure);
         }
         let worktree = need(&facts.worktree, "a worktree")?;
         // An existing first commit cannot be changed. Ask only while the
         // author can still save the test first; CI judges the commit itself.
-        let brief = if bug_ticket(ticket)
+        let brief = if (bug_ticket(ticket) || unreproduced)
             && !matches!(
                 &facts.verdict,
                 Some(Diagnosis::Confirmed { test: Some(_), .. })
@@ -53,6 +58,8 @@ impl Conductor<'_> {
                 self.git.merge_base(worktree, &head)?.as_ref() == Some(&head)
             } {
             with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?, true)
+        } else if unreproduced {
+            format!("{brief}\n\n## Failing test\n\n{UNREPRODUCED_KEEP}")
         } else {
             brief
         };
