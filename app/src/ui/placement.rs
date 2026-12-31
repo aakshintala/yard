@@ -342,38 +342,38 @@ fn send(st: &mut State, request: Request, confirm: bool, again: bool) {
     let then = request.clone();
     let of = key.clone();
     let started = super::run(st, work, move |st, answer, _: &mut Tx| {
-        answered(st, &of, &answer);
+        let seq = answered(st, seq, &of, &answer);
         done(st, seq, then, confirm, answer, again)
     });
     if !started {
         let answer = Err(WriteError::NoAnswer);
-        answered(st, &key, &answer);
+        let seq = answered(st, seq, &key, &answer);
         done(st, seq, request, confirm, answer, again);
     }
 }
 
-/// Keeps `key`'s write as unanswered when no answer came, and drops it otherwise. A dialog opened
-/// for it since it was sent stops waiting.
-fn answered(st: &mut State, key: &Key, answer: &Result<Outcome, WriteError>) {
-    let lost = matches!(answer, Err(WriteError::NoAnswer));
+/// Keeps `key`'s write as unanswered when no answer came, and drops it otherwise. A write the
+/// server took reads the screen again, its dialog open or not. Returns the dialog the answer is
+/// for: one opened for `key` since `seq` sent it, and waiting, else `seq`.
+fn answered(st: &mut State, seq: u64, key: &Key, answer: &Result<Outcome, WriteError>) -> u64 {
     let held = &mut st.placement.unanswered;
-    if lost {
+    if matches!(answer, Err(WriteError::NoAnswer)) {
         for u in held.iter_mut().filter(|u| u.key == *key) {
             u.flying = false;
         }
     } else {
         held.retain(|u| u.key != *key);
     }
-    let Some(a) = &mut st.placement.ask else {
-        return;
-    };
-    // The dialog that sent it is the one not held back: `done` answers that.
-    if a.key() != *key || !a.unread {
-        return;
+    if matches!(answer, Ok(Outcome::Done(_))) {
+        refresh(st, key);
     }
-    (a.acting, a.unread, a.note) = (false, false, None);
-    if lost {
-        read_back(st);
+    // The dialog that sent it is never held back while it waits.
+    match &mut st.placement.ask {
+        Some(a) if a.key() == *key && a.unread => {
+            (a.unread, a.note) = (false, None);
+            a.seq
+        }
+        _ => seq,
     }
 }
 
@@ -391,7 +391,6 @@ fn done(
         Ok(Outcome::Done(words)) => {
             a.confirm = None;
             a.done = Some(words);
-            refresh(st);
         }
         Ok(Outcome::Confirm(reasons)) => a.confirm = Some((request, reasons)),
         Err(WriteError::SignIn) if !again => {
@@ -418,15 +417,11 @@ fn done(
     }
 }
 
-/// Reads the sheet or thread under the dialog again.
-fn refresh(st: &mut State) {
-    let Some(a) = &st.placement.ask else { return };
-    match a.target {
-        Target::Default => {
-            let role = a.role.clone();
-            super::sheet::refresh(st, &role);
-        }
-        Target::Thread(id) => thread::refresh(st, id),
+/// Reads the sheet or thread that shows what `key`'s write changed again.
+fn refresh(st: &mut State, (_, role, target): &Key) {
+    match target {
+        Target::Default => super::sheet::refresh(st, role),
+        Target::Thread(id) => thread::refresh(st, *id),
     }
 }
 
@@ -491,7 +486,7 @@ fn landed(st: &mut State, seq: u64, held: Option<Held>) {
     a.note = Some(format!("Yard did not answer. It now says: {words}"));
     let key = a.key();
     st.placement.unanswered.retain(|u| u.key != key);
-    refresh(st);
+    refresh(st, &key);
 }
 
 /// The dialog, over the sheet or thread it was opened from.

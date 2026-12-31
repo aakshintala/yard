@@ -310,6 +310,54 @@ fn an_unanswered_send_is_still_held_back_after_the_dialog_is_closed_and_reopened
 }
 
 #[test]
+fn an_answer_that_comes_after_its_dialog_is_closed_still_shows() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        fake.serve(THREAD, thread_on(None, json!([])));
+        let mut rt = on_thread(&fake, size);
+        choose(&mut rt);
+        fake.hold_writes();
+        fake.answer_writes(409, r#"{"error":"placement","detail":"not now"}"#);
+        tap(&mut rt, "placement-to-mac");
+        until(&mut rt, |_| !sent(&fake).is_empty());
+        press(&mut rt, "placement-cancel");
+        // Reopened while the send is still out: it waits, and is told the refusal.
+        menu(&mut rt);
+        tap(&mut rt, "thread-machine");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        tap(&mut rt, "placement-role-flywheel");
+        rt.frame(1.0 / 60.0);
+        says(&rt, "Waiting for Yard to answer the last send");
+        fake.release_writes();
+        until(&mut rt, |st| {
+            !st.placement.ask.as_ref().is_some_and(|a| a.acting)
+        });
+        rt.frame(1.0 / 60.0);
+        says(&rt, "not now");
+
+        // Closed for good: the thread is still read again once the server takes it.
+        fake.hold_writes();
+        fake.answer_writes(200, r#"{"ok":true,"text":"placed"}"#);
+        tap(&mut rt, "placement-to-mac");
+        until(&mut rt, |_| sent(&fake).len() == 2);
+        press(&mut rt, "placement-cancel");
+        fake.serve(
+            THREAD,
+            thread_on(Some("mac"), session("stop pending", Value::Null)),
+        );
+        fake.release_writes();
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t) if matches!(&t.read, thread::Read::Ready(r)
+                if r.role_machines.iter().any(|m| m.saved_override.is_some())))
+        });
+        rt.frame(1.0 / 60.0);
+        says(&rt, "stop pending");
+    }
+}
+
+#[test]
 fn nothing_offers_a_choice_without_machine_fields_or_with_one_machine() {
     let mut system: Value =
         serde_json::from_str(crate::fixtures::system::serve("/api/system").unwrap()).unwrap();
