@@ -11,6 +11,8 @@ pub mod clock;
 pub mod git;
 pub mod github;
 pub mod job_runner;
+pub mod network;
+pub mod redact;
 pub mod rental;
 
 pub use crate::values::port::{HeldBy, PortError};

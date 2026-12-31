@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde_json::Value;
 
@@ -515,6 +516,30 @@ impl Store {
         }
         events.sort_by_key(|event| event.seq);
         Ok(events)
+    }
+
+    /// The sequence and time of `ticket`'s first event after `after` called
+    /// one of `names`: one index seek a name, whatever follows it.
+    pub(crate) fn first_named(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+        after: i64,
+    ) -> Result<Option<(i64, i64)>, StoreError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT seq, at FROM events INDEXED BY events_ticket_name
+             WHERE ticket_id = ?1 AND name = ?2 AND seq > ?3 ORDER BY seq LIMIT 1",
+        )?;
+        let mut first: Option<(i64, i64)> = None;
+        for name in names {
+            let found = statement
+                .query_row(params![ticket.0, name, after], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+            first = [first, found].into_iter().flatten().min();
+        }
+        Ok(first)
     }
 
     /// `ticket`'s last event not called one of `names`: one index seek a

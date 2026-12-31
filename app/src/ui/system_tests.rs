@@ -1833,7 +1833,7 @@ fn fuel_groups_limits_under_their_service_without_attention_rows() {
         .and_then(|e| e.label);
     assert_eq!(
         said.as_deref(),
-        Some("OpenCode Go Monthly, 10% left, 8.0% a day over the last 24 hours")
+        Some("OpenCode Go Monthly, 10% left, 8% a day")
     );
 }
 

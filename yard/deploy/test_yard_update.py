@@ -502,6 +502,12 @@ class ConfigAndNetworkTests(unittest.TestCase):
             with self.subTest(good=good):
                 self.assertEqual(self.config(good), dict(good, migrate_minutes=15))
         self.assertEqual(self.config(dict(self.YARDD, migrate_minutes=40))["migrate_minutes"], 40)
+        for source in ("ci", "release"):
+            with self.subTest(source=source):
+                self.assertEqual(self.config(dict(self.LANE, source=source))["source"], source)
+        for source in ("other", None):
+            with self.subTest(source=source), self.assertRaisesRegex(update.Refused, "'source'"):
+                self.config(dict(self.LANE, source=source))
 
     def test_arm_config_refuses_another_hosts_platform(self):
         for configured in ("linux", "macos"):

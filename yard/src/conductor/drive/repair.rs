@@ -111,8 +111,12 @@ impl Conductor<'_> {
         let recovered = newest
             .filter(|job| job.id > placed_after && job.state == Some(JobState::Succeeded))
             .filter(|job| !self.asked_question(job.id));
+        let continuing = self
+            .unfinished_pending(ticket.id, Step::Check, kind, None)?
+            .is_some_and(|(job, _)| job > checked && job > placed_after);
         if !running
             && recovered.is_none()
+            && !continuing
             && self.worktree_moved(ticket.id, worktree, &failure.commit)?
         {
             return Ok(());

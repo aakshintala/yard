@@ -478,6 +478,84 @@ fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
 }
 
 #[test]
+fn role_post_fyi_owner_is_accepted() {
+    let world = World::new("fyi-owner-accepted");
+    post(
+        &world,
+        &[
+            "--from", "surveyor", "--kind", "post", "--text", "hi", "--fyi", "owner",
+        ],
+    )
+    .unwrap();
+}
+
+/// `--fyi owner` on a role's plain post is `--to owner`: the same stored
+/// post, and naming the owner both ways is naming it once.
+#[test]
+fn role_post_fyi_owner_stores_what_to_owner_stores() {
+    let world = World::new("fyi-owner-is-to");
+    let stored = |out: &Output| world.store.post(out.text.parse().unwrap()).unwrap();
+    let to_owner = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--to", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    let by_fyi = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--fyi", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    let both = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--to", "owner", "--fyi",
+                "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    assert_eq!(to_owner.addressee, "owner");
+    for same in [&by_fyi, &both] {
+        assert_eq!(same.addressee, to_owner.addressee);
+        assert_eq!(same.tags, to_owner.tags);
+        assert!(same.fyi.is_empty(), "{:?}", same.fyi);
+    }
+    // Beside another asked role, `--fyi owner` is `--to owner` again.
+    let asked_to_owner = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--ask", "flywheel",
+                "--to", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    let asked_by_fyi = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--ask", "flywheel",
+                "--fyi", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    assert_eq!(asked_by_fyi.addressee, asked_to_owner.addressee);
+    assert_eq!(asked_by_fyi.tags, asked_to_owner.tags);
+    assert!(asked_by_fyi.fyi.is_empty(), "{:?}", asked_by_fyi.fyi);
+}
+
+#[test]
 fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
     let world = World::new("fyi-refused");
     let refused = |args: &[&str]| {
@@ -488,8 +566,6 @@ fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
     };
     let both = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "flywheel"]);
     assert!(both.contains("both --ask (or --to) and --fyi"), "{both}");
-    let owner = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "owner"]);
-    assert!(owner.contains("--to owner"), "{owner}");
     let unknown = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "nobody"]);
     assert!(unknown.contains("not a configured role"), "{unknown}");
     assert!(

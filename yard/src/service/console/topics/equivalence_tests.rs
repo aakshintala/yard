@@ -178,13 +178,14 @@ fn lists_match_full_scan_with_channel_facts_and_two_pages() {
 #[test]
 fn direct_matches_full_scan_with_closed_working_and_direct_threads() {
     let store = mixed();
-    for role in ROLES {
+    let roles = ["flywheel", "switchyard", "absent"];
+    for role in roles {
         let mut before = None;
         for _ in 0..2 {
-            let old = read_legacy::direct(&store, &ROLES, role, before)
+            let old = read_legacy::direct(&store, &roles, role, before)
                 .unwrap()
                 .unwrap();
-            let new = direct(&store, &ROLES, role, before).unwrap().unwrap();
+            let new = direct(&store, &roles, role, before).unwrap().unwrap();
             assert_eq!(new, old, "{role}, before {before:?}");
             if role == "flywheel" {
                 assert!(
@@ -201,6 +202,47 @@ fn direct_matches_full_scan_with_closed_working_and_direct_threads() {
             before = Some(next);
         }
     }
+}
+
+#[test]
+fn inbox_keeps_long_post_text_and_fitted_lines() {
+    let (store, _) = crate::store::testing::store();
+    let body = format!("{}é{}", "x".repeat(136), "detail ".repeat(600));
+    let root = store
+        .new_post(&NewPost {
+            sender: OWNER.into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: body.clone(),
+        })
+        .unwrap()
+        .id;
+    store
+        .new_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(root),
+            body: body.clone(),
+        })
+        .unwrap();
+    let page = inbox::inbox(&store, &ROLES).unwrap();
+    assert_eq!(page["needs"], json!([]));
+    assert_eq!(page["unread"].as_array().unwrap().len(), 1);
+    let row = &page["unread"][0];
+    let fitted = format!("{}…", "x".repeat(136));
+    assert_eq!(row["id"], root);
+    assert_eq!(row["title"], fitted);
+    assert_eq!(row["headline"], fitted);
+    assert_eq!(row["last"], json!({"by": "flywheel", "line": fitted}));
+    assert_eq!(row["root_text"], &body[..ROOT_TEXT_MAX]);
+    assert_eq!(row["root_more"], true);
+    assert_eq!(row["replies"], 1);
+    assert_eq!(row["place"], "flywheel");
+    assert_eq!(row["unread"], true);
 }
 
 #[test]

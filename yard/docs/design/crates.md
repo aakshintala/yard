@@ -135,6 +135,10 @@ accept less saving, never weaken the invariant.
 
 ## 3. Target crates and extraction order
 
+[layers.md](layers.md) says which layer owns each job and proposes three more
+crates for the table below: `rules`, `words` and `commands`. The crate plan
+decides them.
+
 Names below are short for `yard-<name>`, except the existing `yard` and
 `harness`. Each lives below yard/ in the existing workspace. The following
 is the intended dependency DAG; transitive dependencies need not be written
@@ -513,9 +517,9 @@ permission implicit in this document. Keep scans/fmt/clippy/app policy.
 
 ## 6. Read-only weekly replay
 
-[crates-history.md](crates-history.md) gives **every one of 652 first-parent
-landings**, not a hand-picked sample: a hypothetical checks-packaging-stage
-estimated share and a final-stage estimated share for each. The checks column
+The replay covered **every one of 652 first-parent landings**, not a
+hand-picked sample: a hypothetical checks-packaging-stage estimated share and
+a final-stage estimated share for each. The checks column
 is retained as evidence for rejecting it as the first savings-gated move;
 it is not a recommended first production stage. No production pilot was
 nominated, so none needs its own same-window replay (the 12-27 figures in
@@ -601,13 +605,6 @@ moving or omitting those reruns.
 
 ## 7. Conflicts, cost and a stop rule
 
-The live status read showed eight Yard PRs and 168 open Yard tickets. This
-is a scheduling snapshot, not a promise about the queue when a move starts.
-Weekly touch counts indicate collision exposure, not exact conflicts: store
-230 landings,
-service 195, CLI directory 144 (plus 42 touching cli.rs), ports 120,
-conductor 103, config directory 60 and worker 54. Counts overlap.
-
 | Stage | Estimated PR effort/conflict exposure | How to keep it bounded |
 |---|---|---|
 | checks | One mechanical PR; low source conflict, shared Cargo/suite registration edits | Keep one test binary; explicit root helper; no selectors turned on |
@@ -635,16 +632,9 @@ Refresh the running/open branch list immediately before announcing the
 window. Freeze waiting tickets and hand-written Yard PRs too. Merely waiting
 for a conflicting branch while new work starts cannot create a quiet window.
 
-At the status snapshot, the Yard drain list was:
-`t-1732`, `t-1739`, `t-1850`, `t-1906`, `t-1970`, `t-1971`, `t-2003`,
-`t-2143`, `t-2152`, `t-2204`, `t-2251`, `t-2412`, `t-2419`, `t-2434`,
-`t-2464`, `t-2501`, `t-2518`, `t-2535`, `t-2550`, `t-2561`, `t-2567`,
-`t-2593`, `t-2594`, `t-2604`, `t-2608`, `t-2609`, and this design `t-2632`.
-This is a conservative list of status `running` entries, not a claim that
-each has a process executing. `t-2419` has a test-deletion hold: do not merge
-it against that hold to drain. Have the role settle its active lane into a
-stopped waiting state first, preserving the hold. An unresolved running or
-held-active ticket postpones the move, never widens permission to merge it.
+A held-active ticket must be settled into a stopped waiting state without
+removing its hold. An unresolved running or held-active ticket postpones the
+move; it never widens permission to merge it.
 
 All other open Yard tickets may wait. In particular `t-2576`, `t-2636`,
 `t-2618`, `t-2619`, `t-2620`, `t-2629`, `t-2630`, `t-2631` and `t-2637`

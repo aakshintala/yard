@@ -66,6 +66,9 @@ pub(crate) struct Run {
     /// `<owner>/<name>` of its ticket, which a bare `PR #<n>` in its messages is of.
     #[serde(default)]
     pub(crate) repo: Option<String>,
+    /// Its selected and actual machines, account and state; nothing recorded for a job reader.
+    #[serde(default)]
+    pub(crate) machines: super::machines::Machines,
 }
 
 /// One event: `told`, `said`, `tool`, `compacted`, `usage`, `call1_usage` or `end`.

@@ -645,6 +645,9 @@ impl Dispatcher {
                 dir.display()
             );
         }
+        // A directory over its repo's cap goes though no build takes its
+        // slot again (t-3246).
+        crate::service::slot::sweep_caches(&self.config, &self.shared);
         progress.step("sampling yardd's own memory and CPU");
         self.sample_own();
         progress.step("starting the hourly backup");

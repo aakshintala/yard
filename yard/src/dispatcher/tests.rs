@@ -1216,3 +1216,52 @@ fn a_requested_close_of_a_placed_ticket_whose_repo_left_the_config_closes_it() {
         crate::store::TicketState::Closed
     );
 }
+
+/// A tick starts the sweep of slot directories over their cap (t-3246): of
+/// yardd's own, and by a `sweep` call to each connected worker host.
+#[test]
+fn a_tick_sweeps_over_cap_build_directories_here_and_on_workers() {
+    use std::io::BufRead;
+    let (mut config, _dir, host) = host_fit::two_hosts("sweep-tick");
+    config.hosts.get_mut("fit-host").unwrap().worker_token = Some("token".into());
+    config.hosts.get_mut(&host).unwrap().worker_token = None;
+    config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .cache_max_gb = Some(0);
+    let slot = config.worktrees.join(".cache/example/widgets/slot-1");
+    std::fs::create_dir_all(&slot).unwrap();
+    std::fs::write(slot.join("artifact"), "built").unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let peer = listener.accept().unwrap().0;
+    let connection = Arc::new(crate::ports::job_runner::remote::Connection::new(
+        "fit-host", stream,
+    ));
+    assert!(shared.workers.insert(connection));
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+    dispatcher.tick().unwrap();
+
+    peer.set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let caps = std::io::BufReader::new(peer)
+        .lines()
+        .map(|line| line.expect("no sweep call reached the worker"))
+        .find_map(|line| match serde_json::from_str(&line) {
+            Ok(crate::worker::protocol::Message::Cache {
+                call: crate::worker::protocol::CacheCall::Sweep { caps, .. },
+                ..
+            }) => Some(caps),
+            _ => None,
+        });
+    assert_eq!(caps, Some([("example/widgets".to_string(), 0)].into()));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while slot.exists() {
+        assert!(std::time::Instant::now() < deadline, "{slot:?} is kept");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

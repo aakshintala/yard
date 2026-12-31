@@ -312,7 +312,7 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         "{text}"
     );
     assert!(
-        text.contains("would run eval: (cd yard && python3 -m unittest discover -s eval)"),
+        text.contains("would run eval: (cd yard && python3 eval/run_tests.py)"),
         "{text}"
     );
     let text = would_run(&["yard/deploy/setup/yard-setup"]);

@@ -75,6 +75,27 @@ fn named_times(record: &[String], name: &str) -> usize {
 }
 
 #[test]
+fn a_fix_ci_brief_keeps_an_early_nextest_assertion() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let log = format!(
+        "        FAIL [   0.010s] app ui_tests::drawing\n\n--- STDOUT: app ui_tests::drawing ---\nthread 'ui_tests::drawing' panicked at app/src/ui_tests/support.rs:1:1:\ngolden drawing differs\n{}",
+        "later output\n".repeat(201)
+    );
+    world.code_host.add_failed_log(&sha("c1"), "ci", &log);
+
+    world.run(ticket);
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("later output"));
+    assert!(
+        fixes[0].brief.contains("golden drawing differs"),
+        "assertion missing from fix_ci brief"
+    );
+}
+
+#[test]
 fn a_fix_ci_job_receives_the_failed_job_log_before_its_run_ends() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);

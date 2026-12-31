@@ -1439,3 +1439,77 @@ fn stale_live_roots_are_hidden_before_upkeep_and_pruned_afterwards() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+#[test]
+fn a_post_is_saved_with_each_of_2000_held_tokens_removed() {
+    let (store, _) = store();
+    let tokens = crate::values::tokens::TokenCache::<()>::default();
+    let store = store
+        .with_redactor(Known::new(vec![], None, vec![]))
+        .with_held_tokens(tokens.clone());
+    // No known shape, so only the held value can match.
+    let held: Vec<String> = (0..2_000)
+        .map(|n| format!("held-{n:04}-{}", "x".repeat(40)))
+        .collect();
+    for token in &held {
+        tokens.hold(token, Timestamp(i64::MAX / 2));
+    }
+    let saved = store
+        .new_post(&post("surveyor", "owner", PostKind::Post, &held.join(" ")))
+        .unwrap();
+    assert_eq!(
+        store.post(saved.id).unwrap().body,
+        vec!["[secret removed]"; 2_000].join(" ")
+    );
+}
+
+/// Every post in the store, as its sender, addressee and text.
+fn all_posts(store: &Store) -> Vec<(String, String, String)> {
+    let mut rows = store
+        .conn
+        .prepare("SELECT sender, addressee, body FROM posts ORDER BY id")
+        .unwrap();
+    rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_failed_remover_refuses_the_post_and_alerts_the_chief_once() {
+    let (store, _) = store();
+    let mut store = store.with_redactor(Known::new(vec![], None, vec![]).unbuildable());
+    store.chief = Some("surveyor".to_string());
+    for _ in 0..2 {
+        let refused = store.new_post(&post("yard", "owner", PostKind::Post, "uncleaned text"));
+        assert!(
+            matches!(refused, Err(StoreError::RemoverFailed(_))),
+            "{refused:?}"
+        );
+    }
+    let posts = all_posts(&store);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let (sender, addressee, body) = &posts[0];
+    assert_eq!((sender.as_str(), addressee.as_str()), ("yardd", "surveyor"));
+    assert!(
+        body.starts_with("Yard cannot remove secrets from text."),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_job_runner_that_could_not_build_the_remover_alerts_the_chief() {
+    let (store, _) = store();
+    let failed = |why: &str| -> Result<(), String> { Err(format!("job runner: {why}")) };
+    store
+        .heed_remover(failed("the worker dropped"))
+        .unwrap_err();
+    assert_eq!(all_posts(&store), vec![]);
+    store
+        .heed_remover(failed(&format!(
+            "write log: {}",
+            crate::values::redact::RemoverFailed
+        )))
+        .unwrap_err();
+    assert_eq!(all_posts(&store).len(), 1);
+}

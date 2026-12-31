@@ -403,6 +403,56 @@ impl JobRunner for BeforeReserve<'_> {
     }
 }
 
+#[test]
+fn placement_at_build_before_diagnose_reservation_starts_no_diagnose() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    let placed = Cell::new(false);
+    let hook = |kind| {
+        if kind == JobKind::Diagnose && !placed.replace(true) {
+            place_at(&world, ticket, "build", WHY);
+        }
+    };
+    let jobs = BeforeReserve {
+        inner: &world.jobs,
+        hook: &hook,
+    };
+    let _ = drive_with(&world, &world.conductor_over("lane-a", &jobs), ticket);
+    assert!(placed.get());
+    let kinds = world.job_kinds();
+    assert!(!kinds.contains(&JobKind::Diagnose), "{kinds:?}");
+    assert!(kinds.contains(&JobKind::Build), "{kinds:?}");
+}
+
+/// A changed position must beat a review or check that has not yet been recorded.
+#[test]
+fn placement_at_build_before_review_or_check_reservation_runs_build_first() {
+    for old_kind in [JobKind::Review, JobKind::Check] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let at = Cell::new(None);
+        let hook = |kind| {
+            if kind == old_kind && at.get().is_none() {
+                at.set(Some(world.jobs.started().len()));
+                place_at(&world, ticket, "build", WHY);
+            }
+        };
+        let jobs = BeforeReserve {
+            inner: &world.jobs,
+            hook: &hook,
+        };
+        let outcome = drive_with(&world, &world.conductor_over("lane-a", &jobs), ticket);
+        assert_eq!(outcome, Outcome::Done, "{old_kind:?}");
+        let started = world.jobs.started();
+        let after = &started[at.get().expect("old step not reached")..];
+        assert_eq!(
+            after.first().map(|job| job.kind),
+            Some(JobKind::Build),
+            "{old_kind:?}"
+        );
+    }
+}
+
 /// The placement lands after the review's order was written and before its job
 /// exists: that order is not sent, and the one that is carries the decision.
 #[test]

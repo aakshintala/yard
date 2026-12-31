@@ -44,6 +44,7 @@ impl Server {
         let github = Redacting {
             code_host: &*github,
             redactor: &redactor,
+            failed: &|| store.remover_failed(),
         };
         crate::cli::move_out(&request.command, &store, &self.config.get(), &*git, &github)
     }
@@ -1479,6 +1480,8 @@ impl Server {
         guard: crate::cli::Guard<'_>,
         on_base: crate::cli::OnBase<'_>,
     ) -> Result<Output, CliError> {
+        // The host as `host:<name>` or its bare name: both file the same mark.
+        let host = host.strip_prefix("host:").unwrap_or(host);
         let unmarked = Command::Ticket {
             command: TicketCommand::New(crate::cli::NewArgs {
                 host: None,

@@ -1084,3 +1084,41 @@ fn the_sheet_is_drawn_on_the_phone_and_the_mac() {
         compare(&mut rt, &format!("{name}-lessons"));
     }
 }
+
+#[test]
+fn the_sheet_shows_the_default_the_placements_and_where_each_activation_runs() {
+    let fake = Arc::new(Fake::console());
+    let source = crate::fixtures::roles::ROLES
+        .iter()
+        .find(|(name, _)| *name == "flywheel")
+        .unwrap()
+        .1;
+    let mut role: serde_json::Value = serde_json::from_str(source).unwrap();
+    role["machines"] = serde_json::json!({
+        "default_host": "box",
+        "placements": [{"subject": "topic:10", "host": "mac", "generation": 2}],
+        "active": [
+            {"activation": 7, "subject": "improve", "machines": {
+                "selected_host": "box", "actual_host": "box", "generation": 1,
+                "account_label": "role account", "state": "running",
+                "blocking_reason": null, "delivery_state": null}},
+            {"activation": 8, "subject": "topic:10", "machines": {
+                "selected_host": "mac", "actual_host": null, "generation": 2,
+                "account_label": null, "state": "waiting for machine",
+                "blocking_reason": null, "delivery_state": "waiting for machine"}},
+        ],
+    });
+    fake.serve("/api/roles/flywheel", role.to_string());
+    let words = texts(&sheet(&fake, "flywheel"));
+    for line in [
+        "Default machine box",
+        "Thread 10",
+        "selected machine mac · generation 2",
+        "A-7 · improve",
+        "selected machine box · actual machine box · running · no pending delivery · generation 1 · role account",
+        "A-8 · Thread 10",
+        "selected machine mac · actual machine unknown · waiting for machine · delivery waiting for machine · generation 2 · account unknown",
+    ] {
+        assert!(words.iter().any(|w| w == line), "{line}: {words:?}");
+    }
+}

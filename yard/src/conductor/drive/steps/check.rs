@@ -194,7 +194,7 @@ impl Conductor<'_> {
         }
         let ran = self.run_job_read(step, run, &spec, Some(&commit), false, None, at.member)?;
         let Some((job, state, result, _)) = ran else {
-            return Err(Halt::Error(ConductorError::Missing("a job to run")));
+            return Err(Halt::Superseded);
         };
         let receipt = match at.member {
             Some(member) => member.receipt.take(),

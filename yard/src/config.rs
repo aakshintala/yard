@@ -24,9 +24,11 @@ mod hosts;
 pub(crate) mod limits;
 pub(crate) mod live;
 mod load;
+mod mac_home;
 pub(crate) mod park_clean;
 pub(crate) mod rentals;
 mod repo;
+mod repos_d;
 mod role;
 pub(crate) mod role_tools;
 pub(crate) mod route_check;
@@ -102,6 +104,9 @@ pub struct Config {
     pub(crate) rentals: BTreeMap<String, rentals::Rental>,
     #[serde(default)]
     pub(crate) check_machines: rentals::CheckMachines,
+    /// Private network used by rented lane hosts.
+    #[serde(default)]
+    pub(crate) network: Option<rentals::Network>,
     /// The hosts lanes run on, by name.
     pub(crate) hosts: BTreeMap<String, Host>,
     /// The `[hosts.<name>]` names in the order the file gives them: ties in

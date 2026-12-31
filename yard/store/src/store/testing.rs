@@ -2,6 +2,8 @@
 //!
 //! Edit this file when changing these shared test helpers.
 
+pub mod history_cost;
+
 #[path = "testing_hermetic.rs"]
 pub mod hermetic;
 #[path = "../testing/hermetic.rs"]

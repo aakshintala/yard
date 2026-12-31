@@ -289,6 +289,9 @@ impl Store {
     /// `role` is not set up, the line that says so instead.
     pub(in crate::store) fn opening_about(&self, role: &str, opening: String) -> String {
         match self.routing.set_up.iter().any(|name| name == role) {
+            true if role == "chief" && self.chief.as_deref() == Some(role) => {
+                format!("{opening} Run yard-chief on the home for help.")
+            }
             true => opening,
             false => NO_ROLE.to_string(),
         }

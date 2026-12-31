@@ -177,7 +177,7 @@ impl Store {
         let new = NewPost {
             body: headed_by(
                 &new.sender,
-                &self.keeping_hosts_of(&new.sender, || self.redacted(headline)),
+                &self.keeping_hosts_of(&new.sender, || self.redacted(headline))?,
                 &new.body,
             ),
             ..new.clone()

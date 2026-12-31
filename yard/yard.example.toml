@@ -17,7 +17,12 @@ clones = "clones"
 # Root of the lane worktrees, made at <worktrees>/owner/name/t-<n>.
 worktrees = "worktrees"
 
-# One table per repo yard serves, by owner/name.
+# One table per repo yard serves, by owner/name. Existing repo keys may also
+# live in repos.d/<owner>--<name>.toml beside this file, without a table
+# header: begin with `repo = "example/widgets"`, then put the repo's keys
+# there. Files are read in name order; a missing directory is fine, and
+# subdirectories are ignored. A key may be in either place, not both.
+# `yard config check` and `yard config reload` read the joined settings.
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
@@ -134,6 +139,10 @@ ci_start_minutes = 15
 # such as those the base branch's ruleset requires. CI is green only once
 # each has passed: one GitHub has not created yet is pending. Default none.
 required_checks = ["ci"]
+# A role may add checks with a decision; an empty list changes nothing.
+added_checks = []
+# merge_approval = "none" and on = true are the defaults. Review settings,
+# owner approval and on = false are refused until yard can enforce them.
 # Optional: the checks that decide whether main is red. While main is red, a
 # pushed head whose failed checks all fail on main among these waits for main
 # to be green, with no fix round. Default none: every failed check on main
@@ -222,6 +231,8 @@ merge_uncounted = ["Cargo.lock"]
 
 # One table per host lanes run on.
 [hosts.lane-host]
+# On a Mac home (yardd running as yard), every host needs worker_token:
+# otherwise jobs run as yard and can read yardd's keys.
 # Lanes that may run at once.
 lanes = 2
 # Optional: lanes held for a repo, summing to at most `lanes`. A held lane
@@ -283,6 +294,7 @@ api = "https://api.github.com"
 
 # The App agents act through: opens, reads and merges PRs.
 [github.agents]
+# On a Mac home use key_credential instead of key_path for both Apps.
 app_id = 1
 # The App's private key file. Read at use, never copied. On the box, use
 # key_credential = "agents.pem" instead: the key's name in
@@ -354,7 +366,7 @@ role_resume_max_tokens = 40000
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
 # `yard supervise` starts and holds the harness itself, which yard can do
-# for "claude", "fiber", "grok" and "antigravity" only: a harness of any other
+# for "claude", "fiber", "grok", "antigravity" and "pi" only: a harness of any other
 # name fails the load. A role that starts activations is refused when a
 # model of its lists is served by a tool that can't hold it (today, any but
 # claude), naming what is missing (docs/design/harness.md, "How config names
@@ -368,7 +380,7 @@ role_resume_max_tokens = 40000
 # past it only under [jobs] resume_max_tokens for a lane or
 # [jobs] role_resume_max_tokens for a role (docs/design/pipeline.md,
 # section 4, "The session-age rule"). Unset, claude is 60 minutes;
-# fiber and grok are 30; antigravity is 5 until measured.
+# fiber and grok are 30; antigravity and pi are 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
 # serves here: name your own.
 [harness.claude]
@@ -382,6 +394,11 @@ cache_ttl_minutes = 60
 program = "fiber"
 models = ["fiber/"]
 carries_env = false
+
+# Pi uses the host's existing login. Enable only with non-overlapping models.
+# [harness.pi]
+# program = "pi"
+# models = ["openai/"]
 
 # Antigravity telemetry is an account choice; yard cannot switch it off.
 # Enable this table only when these models do not overlap another harness.
@@ -641,6 +658,8 @@ worker_token_days = 30
 # (unset, the only role with a table chairs; with two or more it must be
 # set); and the minutes after the stand-up opens that the chair starts
 # though the others have not all ended, default 30.
+# On a Mac home each role with activations on needs a distinct account, not
+# yard, and a tool supported without a login Keychain. Inactive roles do not.
 [roles]
 standup_chair = "surveyor"
 # standup_wait_minutes = 30
@@ -882,3 +901,23 @@ every_hours = 4
 # no_progress = 3      # 2 to 20
 # merge_refusals = 5   # 1 to 50
 # spend_factor = 8     # 1 to 20
+
+# Rented lane-host settings are accepted but renting is not ready yet.
+# [rentals.boat]
+# kind = "boat"
+# key_credential = "boat-key" # or key_path
+#
+# [network]
+# kind = "tailscale"
+# tag = "tag:yard-rented"
+# key_credential = "tailnet-client" # or key_path
+#
+# [hosts.rented-1]
+# lanes = 2
+# builds = 2
+# [hosts.rented-1.rented]
+# rental = "boat"
+# size = "default"
+# monthly_limit_usd = 40
+# idle_minutes = 20
+# toolchain = "rented-toolchain.sh" # optional

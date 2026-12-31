@@ -1106,7 +1106,13 @@ fn main_checks_default_to_the_required_checks() {
     let (mut config, _dir) = config("main-required");
     for repo in config.repos.values_mut() {
         repo.required_checks = vec!["test".to_string()];
+        repo.added_checks = vec![crate::config::AddedCheck {
+            name: "extra".to_string(),
+            decision: "D-1-1".to_string(),
+        }];
     }
+    let (red, _) = main_failing(&config, vec!["extra"]);
+    assert_eq!(red, [true, true, true]);
     let (red, _) = main_failing(&config, vec!["nightly"]);
     assert_eq!(red, [false, false, false]);
     let (red, _) = main_failing(&config, vec!["test"]);

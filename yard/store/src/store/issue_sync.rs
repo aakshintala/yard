@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::parks::{open_stop, stop_reason};
 use super::{Store, StoreError};
 use crate::values::ids::{IssueNumber, TicketId, Timestamp};
 
@@ -309,9 +308,8 @@ impl Store {
 
     /// The ticket is parked `imported` and not yet triaged.
     pub fn is_untriaged(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let events = self.events(ticket)?;
-        Ok(open_stop(&events).is_some_and(|stop| {
-            stop_reason(&events[stop].name, &events[stop].payload).as_deref() == Some("imported")
-        }))
+        Ok(self
+            .kept_stop(ticket)?
+            .is_some_and(|stop| stop.reason == "imported"))
     }
 }

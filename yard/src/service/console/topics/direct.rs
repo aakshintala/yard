@@ -24,7 +24,7 @@ fn direct_snapshot(
     let mut unread = channel::Unread::new(store, roles, Some(channel::Channel::Role(role.into())))?;
     let is_direct = |thread: &Thread| thread.direct_with(role);
     let mut activity_threads = BTreeMap::new();
-    for thread in live_threads(store)? {
+    for thread in live_direct_threads(store, role)? {
         unread.add(&thread);
         if is_direct(&thread) {
             activity_threads.insert(thread.topic.root.id, thread);
@@ -92,14 +92,14 @@ fn direct_snapshot(
             Ok((
                 root,
                 Thread {
-                    split_role: store.split_direct_role(root)?,
+                    split_role: row.split_role,
                     topic: without_events(row.topic),
                     work: None,
                     key: row.key,
                     read: row.read,
                     reacted: row.reacted,
                     triage_note: row.triage_note,
-                    standup: store.standup_state(root)?,
+                    standup: row.standup,
                     marks: store.unread_marks_in(root)?,
                 },
             ))

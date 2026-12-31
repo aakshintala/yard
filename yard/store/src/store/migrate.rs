@@ -82,6 +82,14 @@ impl Store {
     /// own transaction with its record. A recorded name not in `migrations` is
     /// refused.
     pub(super) fn migrate_with(&self, migrations: &[(&str, &str)]) -> Result<(), StoreError> {
+        self.migrate_with_step(migrations, data_step)
+    }
+
+    fn migrate_with_step(
+        &self,
+        migrations: &[(&str, &str)],
+        step: impl Fn(&Connection, &str, Timestamp) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         // Most opens find nothing to do: see that without the write lock,
         // which every open would otherwise queue for once per migration.
         if self.migrated(migrations)? {
@@ -101,7 +109,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
-                data_step(&tx, name, self.now())?;
+                step(&tx, name, self.now())?;
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -343,17 +351,28 @@ fn refuse_unknown(conn: &Connection, migrations: &[(&str, &str)]) -> Result<(), 
 
 /// The part of a migration SQL cannot say, run in its transaction right
 /// after its SQL: by the migration's name.
-pub(super) fn data_step(
-    tx: &Transaction<'_>,
-    name: &str,
-    now: Timestamp,
-) -> Result<(), StoreError> {
-    match name {
-        baseline::BASELINE => {
-            baseline::set_generation(tx, baseline::squashes().len())?;
-            blocks::start_record(tx, now)
-        }
-        "202612301202_ticket_state" => ticket_state::start_version(tx),
-        _ => Ok(()),
+pub(super) fn data_step(tx: &Connection, name: &str, now: Timestamp) -> Result<(), StoreError> {
+    match step_for(name) {
+        Some(step) => step(tx, now),
+        None => Ok(()),
     }
 }
+
+type DataStep = fn(&Connection, Timestamp) -> Result<(), StoreError>;
+
+fn step_for(name: &str) -> Option<DataStep> {
+    match name {
+        baseline::BASELINE => Some(baseline_step),
+        "202612301202_ticket_state" => Some(|tx, _| ticket_state::start_version(tx)),
+        _ => None,
+    }
+}
+
+fn baseline_step(tx: &Connection, now: Timestamp) -> Result<(), StoreError> {
+    baseline::set_generation(tx, baseline::squashes().len())?;
+    blocks::start_record(tx, now)
+}
+
+#[cfg(test)]
+#[path = "released_steps.rs"]
+mod released_steps;

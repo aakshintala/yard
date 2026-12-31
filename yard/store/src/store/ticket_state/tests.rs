@@ -208,6 +208,47 @@ fn another_versions_state_is_never_read_and_is_filled_at_the_next_start() {
         assert_kept(&store, id);
         assert_kept(&store, other);
     }
+
+    // Version 1 kept notice.sent as the last record, hiding the park on a
+    // pre-upgrade store even though its event history still has the stop.
+    let dir = TempDir::new("store", "kept-notice-upgrade");
+    let store = open(&dir);
+    let id = ticket(&store, "parked", &[]).id;
+    store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step": "build", "reason": "head_moved", "seen": "changed", "logs": []}),
+        )
+        .unwrap();
+    let notice = store
+        .append_event(
+            id,
+            "notice.sent",
+            &json!({"to": "flywheel", "headline": "Reminder"}),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE ticket_state SET record = ?1 WHERE ticket = ?2",
+            params![notice.seq, id.0],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute("UPDATE ticket_state_version SET version = 1", [])
+        .unwrap();
+    drop(store);
+
+    let store = open(&dir);
+    assert_eq!(
+        store.fill_states().unwrap(),
+        1,
+        "yardd must rebuild version 1"
+    );
+    assert_eq!(store.lenient(id).unwrap().record.unwrap().name, "parked");
+    assert_kept(&store, id);
 }
 
 /// `yardd` rebuilds a ticket that an append of another build marked, before

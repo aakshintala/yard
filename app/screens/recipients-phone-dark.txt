@@ -1,0 +1,46 @@
+thread "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+thread-bar "" 0 0 390 48 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#000000 ink=#e0e0e0
+thread-place "#identities" 124 14 64 20 bg=#000000 ink=#e0e0e0 label="#identities"
+thread-more "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
+thread-posts "" 0 48 390 658 bg=#000000 ink=#e0e0e0
+thread-top "" 16 369 358 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 151 397 88 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 425 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 433 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 425 24 20 bg=#000000 ink=#e0e0e0
+- "11:10" 84 429 24 12 bg=#000000 ink=#c0c0c0
+- "to unknown-role, you, everyone · fyi Nyx" 113 429 211 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 447 320 45 bg=#000000 ink=#e0e0e0
+tick-10 "" 296 477 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 11:10"
+- "Reply" 39 529 29 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 509 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 517 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 509 24 20 bg=#000000 ink=#e0e0e0
+- "11:10" 84 513 24 12 bg=#000000 ink=#c0c0c0
+- "to unknown-role" 113 513 85 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 531 320 45 bg=#000000 ink=#e0e0e0
+- "Reply" 39 614 29 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 16 594 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 26 602 8 12 bg=#404040 ink=#e0e0e0
+- "You" 54 594 24 20 bg=#000000 ink=#e0e0e0
+- "11:10" 84 598 24 12 bg=#000000 ink=#c0c0c0
+- "fyi Nyx" 113 598 37 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 616 320 45 bg=#000000 ink=#e0e0e0
+- "Selected machine for Surveyor, Switchyard, Nyx: lane-host" 16 682 358 12 bg=#000000 ink=#e0e0e0
+phone-shell "" 16 719 358 51 bg=#000000 ink=#e0e0e0
+attach-plus "" 20 723 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
+reply "" 68 728 302 34 bg=#000000 ink=#c0c0c0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

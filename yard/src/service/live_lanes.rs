@@ -365,6 +365,7 @@ impl Lanes for LiveLanes {
         let github = Redacting {
             code_host: &live.code_host,
             redactor: &redactor,
+            failed: &|| store.remover_failed(),
         };
         let clean = |text: &str| github.clean(text);
         if poll {

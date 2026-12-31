@@ -186,7 +186,7 @@ impl Console {
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
                 .spawn(move || {
-                    let mut measured = us.shared.requests.guard();
+                    let mut measured = us.shared.requests.guard(&*us.clock);
                     // The origin in force when the request arrives, so a reload
                     // of `console.origin` takes effect with no restart.
                     let config = us.config.get();

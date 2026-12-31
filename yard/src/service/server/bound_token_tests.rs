@@ -158,13 +158,15 @@ impl World {
 #[test]
 fn a_bound_session_token_serves_its_accounts_git_and_no_one_else_under_every_enforce_value() {
     let stub = Stub::serve(|line| match line {
-        "GET /repos/example/widgets/installation" => {
-            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
-        }
+        "GET /repos/example/widgets/installation" => reply(
+            "",
+            200,
+            r#"{"id": 42, "app_slug": "agents", "permissions": {"contents": "write"}}"#,
+        ),
         "POST /app/installations/42/access_tokens" => reply(
             "",
             201,
-            r#"{"token": "ghs_app", "expires_at": "2099-01-01T00:00:00Z"}"#,
+            r#"{"token": "ghs_app", "expires_at": "2099-01-01T00:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
         _ => reply("", 404, "{}"),
     });

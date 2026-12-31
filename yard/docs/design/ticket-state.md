@@ -4,13 +4,13 @@ Design for t-2648, answering P-17069. Steps 1 to 3 of the last section are
 built; the chief ratified their store migration (D-2657-1). The rest is a
 proposal. "As built" in section 3 says what the store keeps now.
 
-Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`. The ticket's
-approximate call counts were measured at `d912627cfa26`; they are evidence of
-spread, not a fresh benchmark. The local cost exception ledger is
-`yard/src/testing/history_cost.rs`. No t-2607 timings or D-2435-1/D-2435-2
-records are present in this checkout; their numeric measurements remain
-UNVERIFIED here. D-2435-2's shared raw-history cache is compared below as the
-ticket describes it. Do not claim a measured speedup from this design.
+Source read: `8555e63cb6f6b0f0725e91ee0f70f8cf89af541a`.
+
+The local cost exception ledger is `yard/src/testing/history_cost.rs`. No
+t-2607 timings or D-2435-1/D-2435-2 records are present in this checkout;
+their numeric measurements remain UNVERIFIED here. D-2435-2's shared
+raw-history cache is compared below as the ticket describes it. Do not claim
+a measured speedup from this design.
 
 ## 1. The kept value and its reader
 
@@ -93,8 +93,7 @@ the round alert) takes the commands and approvals keyed by the head and the
 pushed head alone and no published commit; the conductor's steps, which ask about older heads, read
 every member. Plan verdicts, parks, retries, captures, repairs, reruns, check
 results and finding records are read whole. Each gains a member only when a job,
-check or stop ends, never per event, and the walk of the graph uses them. On the
-live store on 12-29 one ticket had at most 7 plan verifies and 22 merge repairs.
+check or stop ends, never per event, and the walk of the graph uses them.
 If one grows into the hundreds on a real ticket, key it then: the rows are
 derived, so that is a version raise and a rebuild.
 
@@ -236,6 +235,7 @@ switch the version and commit. A direct command never rebuilds: on either
 version mismatch it refuses state access and says to start `yardd`. Normal
 reads never repair or write state. This lets an older build rebuild derived
 state when going back a build. A same-version restart does not replay histories.
+Version 2 rebuilds version 1's kept last records after `notice.sent` became an annotation, so a notice cannot hide an open park (t-3203).
 The migration only adds tables and indexes; the event log is never changed.
 Document and test restore/downgrade before shipping the migration.
 
@@ -252,6 +252,14 @@ Document and test restore/downgrade before shipping the migration.
 - The dispatcher, the console's ticket, thread and phase readers, parks, round
   alerts and the conductor's drive read it. Section 1's other readers still
   load the history, and move in steps 4 and 5.
+- The open stop is kept apart (t-3081), in `ticket_stops`: its event, reason,
+  and the stop that began its run of that reason. Insert triggers on the events
+  keep it, so every append and rollback covers it, an unreadable ticket has it
+  too, direct commands read the same rows, and it has no version to raise.
+  `Store::kept_stop` reads it. The stopped-ticket list, `yard status prep`'s
+  waits, `--until`, park bundles, the imported and owner-stop checks and the
+  factory's parked lines use it, or a name-filtered read where they need a
+  record beside the stop.
 - To time a fill, from `yard/`, on a copy of a store file with `yardd` not
   using that copy. The test migrates and fills the copy, and prints the fill's
   time, the process's peak memory and the time of a check:
@@ -340,9 +348,6 @@ refuse and say to start `yardd`; rebuild runs under worker.md section 9a's
 `migrating` marker; and the migration adds only tables and indexes, never
 changes the event log. Move stops, commands and briefs before the remaining
 conductor passes.
-
-t-2973 removed the `t-2435` and `t-2613` entries of
-`testing/history_cost.rs`, with no threshold loosened.
 
 No local t-2607 numeric ranking was found. Before implementation, read its
 figures if available and put baseline SQL steps, loaded event rows, append

@@ -130,19 +130,27 @@ impl Store {
     /// (`lane-t-<n>`, which posted before lanes were refused) are senders
     /// that were never roles.
     pub fn retired_roles(&self, roles: &[&str]) -> Result<BTreeSet<String>, StoreError> {
-        // Each step seeks the next sender, past the other posts of this one,
-        // on the index `posts_sender` and by its expression.
-        let mut statement = self.conn.prepare(
+        // Exclude only lane senders whose suffix parses as a positive i64
+        // ticket id; malformed and overflowing names may still be roles.
+        const ROLE_SENDER: &str = "NOT (substr(sender, 1, 7) = 'lane-t-'
+            AND substr(sender, 8) <> '' AND substr(sender, 8) NOT GLOB '*[^0-9]*'
+            AND length(ltrim(substr(sender, 8), '0')) BETWEEN 1 AND 19
+            AND (length(ltrim(substr(sender, 8), '0')) < 19
+                 OR ltrim(substr(sender, 8), '0') <= '9223372036854775807'))";
+        let sql = format!(
             "WITH RECURSIVE senders (name) AS (
-                 SELECT (SELECT sender || '' FROM posts ORDER BY sender || '' LIMIT 1)
+                 SELECT (SELECT sender || '' FROM posts INDEXED BY posts_role_sender
+                         WHERE {ROLE_SENDER} ORDER BY sender || '' LIMIT 1)
                  UNION ALL
-                 SELECT (SELECT p.sender || '' FROM posts p
-                         WHERE p.sender || '' > senders.name ORDER BY p.sender || '' LIMIT 1)
+                 SELECT (SELECT sender || '' FROM posts INDEXED BY posts_role_sender
+                         WHERE {ROLE_SENDER} AND sender || '' > senders.name
+                         ORDER BY sender || '' LIMIT 1)
                  FROM senders WHERE senders.name IS NOT NULL)
              SELECT name FROM senders WHERE name IS NOT NULL
              UNION SELECT name FROM pictures UNION SELECT role FROM role_names
-             UNION SELECT role FROM role_marks",
-        )?;
+             UNION SELECT role FROM role_marks"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
         let mut held: BTreeSet<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;

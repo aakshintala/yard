@@ -367,6 +367,30 @@ impl Store {
         })
     }
 
+    /// Reserve only if no placement has arrived since the position was read.
+    /// An existing job was recorded before the placement and can be recovered.
+    pub fn reserve_job_at(
+        &self,
+        held: Held<'_>,
+        run: RunId,
+        kind: JobKind,
+        blockable: bool,
+        placements: Option<u32>,
+    ) -> Result<Option<(Job, bool)>, StoreError> {
+        let Some(read) = placements else {
+            return self.reserve_job(held, run, kind, blockable).map(Some);
+        };
+        self.while_held(held, || {
+            if self.placed_since(held.ticket, read)?
+                && self.unfinished_job_of(held.ticket, kind, None)?.is_none()
+            {
+                return Ok(None);
+            }
+            self.unfinished_or_new(held.ticket, run, kind, None, blockable)
+                .map(Some)
+        })
+    }
+
     fn unfinished_or_new(
         &self,
         ticket: TicketId,
@@ -1185,6 +1209,39 @@ mod tests {
             .reserve_job(held("lane-b"), run, JobKind::Build, true)
             .unwrap();
         assert_eq!(taken, (first, true));
+        assert_eq!(store.jobs(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn placement_and_job_reservation_are_ordered() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let lease = Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        let (job, _) = store
+            .reserve_job_at(held, run, JobKind::Build, true, Some(0))
+            .unwrap()
+            .unwrap();
+        store
+            .append_event(id, "ticket.placed", &serde_json::json!({"node":"build"}))
+            .unwrap();
+        let recovered = store
+            .reserve_job_at(held, run, JobKind::Build, true, Some(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered, (job, true));
+        assert!(
+            store
+                .reserve_job_at(held, run, JobKind::Check, true, Some(0))
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(store.jobs(id).unwrap().len(), 1);
     }
 

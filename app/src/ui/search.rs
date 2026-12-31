@@ -766,10 +766,7 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit, now: 
             if t.matches > 1 {
                 place += &format!(" · {} matches", t.matches);
             }
-            let line = t
-                .activity
-                .first()
-                .and_then(|a| super::conversation::activity_line(a, now))
+            let line = super::conversation::row_activity(&t.activity, &t.role_machines, now)
                 .unwrap_or_else(|| {
                     let said = links::mentions_to_names(&t.line.text, &display_names::all());
                     format!("{}: {said}", home::name(&t.line.sender))
@@ -1271,15 +1268,27 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut page: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
         page["results"][0]["activity"] = json!([{"role":"flywheel", "state":"queued", "since":0}]);
+        page["results"][1]["activity"] =
+            json!([{"role":"switchyard", "state":"working", "since":0}]);
+        // Held up on its machine: the reason, never "is working".
+        page["results"][1]["role_machines"] = json!([{"role": "switchyard",
+            "default_host": "box", "saved_override": null, "selected_host": "box",
+            "generation": null, "sessions": [{"activation": 8, "machines": {
+                "selected_host": "box", "actual_host": "box", "state": "stop pending",
+                "blocking_reason": "waiting for confirmed termination",
+                "delivery_state": null}}]}]);
         fake.serve("/api/search?q=box", page.to_string());
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        assert!(
-            texts(&rt)
-                .iter()
-                .any(|text| text.contains("Flywheel is waiting to start"))
-        );
+        let words = texts(&rt).join("\n");
+        for line in [
+            "Flywheel is waiting to start",
+            "Switchyard: stop pending: waiting",
+        ] {
+            assert!(words.contains(line), "{line}: {words}");
+        }
+        assert!(!words.contains("is working"), "{words}");
     }
 
     #[test]

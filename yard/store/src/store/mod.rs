@@ -12,6 +12,10 @@ mod activation_host;
 mod activations;
 pub mod admission;
 pub mod alerts;
+mod app_notifications;
+pub use app_notifications::{
+    AppNotificationDevice, AppNotificationPage, NewAppNotification, WaitingAppNotification,
+};
 mod app_reports;
 mod archive;
 mod asked;
@@ -36,6 +40,7 @@ mod builds;
 pub mod cards;
 mod check_machines;
 mod check_sightings;
+mod remover_alert;
 pub use check_machines::{
     CHECK_MACHINE_RESERVED, CHECK_MACHINE_STARTED, CHECK_MACHINE_USAGE, CheckMachineReservation,
     CheckMachineResult, CheckMachineRun, CheckMachineStart, CheckMachineUsage, NO_RESULT_LIMIT,
@@ -238,6 +243,7 @@ mod warmups;
 pub use parks::stop_reason;
 pub use verdicts::VERDICT_POSTED;
 pub use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
+mod speed_figures;
 mod waits;
 mod wal;
 mod work_edit;
@@ -254,8 +260,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use remover_alert::StoreTx;
 use rusqlite::types::Type;
-use rusqlite::{Connection, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Row};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -274,7 +281,7 @@ pub use backup_copy::{
     COMPRESS_ARG, COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, compress_in_a_child,
     compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
 };
-pub use backup_copy::{copy_schema, pre_migration_copy_time};
+pub use backup_copy::{copy_schema, own_binary, pre_migration_copy_time};
 pub use backup_events::BackupPushed;
 pub use brief_facts::EarlierActivation;
 pub use builds::{Pair, RepoHostBuilds};
@@ -383,6 +390,7 @@ pub use sends::{LANE, author_side, frame, takes_decisions};
 pub use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
+pub use speed_figures::RequestTallies;
 pub use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,
@@ -430,6 +438,9 @@ pub struct Store {
     /// dispatcher last said: an alert to a role it cannot start is not
     /// reachable through an activation ([`Store::set_runner_up`]).
     runner_up: std::cell::Cell<bool>,
+    /// Set on a read-only open of a store with no `ticket_stops` table:
+    /// a stop is then read from the ticket's events.
+    stops_unkept: bool,
     /// Whether the post being written keeps configured host names: set
     /// around an alert whose subject is the hosts.
     keep_hosts: std::cell::Cell<bool>,
@@ -480,6 +491,9 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::values::tokens::LiveTokens>,
+    /// The secret remover could not be built and the chief is not told yet
+    /// ([`Store::remover_failed`]).
+    remover_alert_due: std::cell::Cell<bool>,
     /// The hosts whose claims (`run@<host>`) take only tickets marked for
     /// them whose text came from inside the team (identities.md section 3).
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
@@ -759,6 +773,7 @@ impl Store {
             ending: Default::default(),
             seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
+            stops_unkept: false,
             keep_hosts: std::cell::Cell::new(false),
             masks: Default::default(),
             no_standing: std::cell::Cell::new(false),
@@ -775,6 +790,7 @@ impl Store {
             pipelines: None,
             redactor: None,
             held: None,
+            remover_alert_due: Default::default(),
             only_marked: Default::default(),
             access_only: Default::default(),
             local_hosts: Default::default(),
@@ -803,17 +819,14 @@ impl Store {
 
     /// A transaction that takes the write lock at once, so a check followed by
     /// a write inside it is atomic.
-    fn transaction(&self) -> Result<Transaction<'_>, StoreError> {
-        Ok(Transaction::new_unchecked(
-            &self.conn,
-            TransactionBehavior::Immediate,
-        )?)
+    fn transaction(&self) -> Result<StoreTx<'_>, StoreError> {
+        StoreTx::begin(self)
     }
 
     /// A transaction, or `None` inside the caller's, which then commits or
     /// rolls back the work with its own: a signed console write runs the
     /// write in the transaction that consumes its challenge.
-    fn join(&self) -> Result<Option<Transaction<'_>>, StoreError> {
+    fn join(&self) -> Result<Option<StoreTx<'_>>, StoreError> {
         match self.conn.is_autocommit() {
             true => Ok(Some(self.transaction()?)),
             false => Ok(None),

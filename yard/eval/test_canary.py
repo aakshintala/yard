@@ -118,12 +118,12 @@ class Run(unittest.TestCase):
 
     def test_each_driver_gets_a_graded_row_and_a_clean_run_exits_0(self):
         with open(canary.CONFIG) as f:
-            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity"])
-        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good"})
+            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity", "pi"])
+        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good", "pi": "good"})
         code, out, err = s.run()
         self.assertEqual(code, 0, out + err)
         rows = s.rows()
-        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity"])
+        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity", "pi"])
         for r in rows:
             self.assertEqual(r["result"], "ok", r)
             self.assertEqual(r["score"], r["cases"], r)
@@ -134,7 +134,7 @@ class Run(unittest.TestCase):
             self.assertEqual(r["cost_usd"], 0.01)
             for key in ("host", "version", "model", "wall_seconds", "failed_attempts", "exit_code", "turns"):
                 self.assertIn(key, r)
-        self.assertIn("cost $0.0400", out)
+        self.assertIn("cost $0.0500", out)
 
     def test_a_broken_driver_fails_the_run_by_name_and_the_others_still_run(self):
         s = Scratch(self.tmp.name, {"claude": "good", "fiber": "crash", "grok": "none"})
@@ -388,6 +388,20 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            program = os.path.join(tmp, "pi")
+            with open(program, "w") as f:
+                f.write("#!%s -I\nimport sys\nassert sys.argv[1:] == ['--version']\nprint('1.12.0')\n" % sys.executable)
+            os.chmod(program, 0o755)
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = canary.main(["role", "pi", "--program", program])
+            report = json.loads(out.getvalue())
+            self.assertEqual((code, report["result"], report["driver"], report["version"], report["model"]),
+                             (4, "cannot_run", "pi", "1.12.0", "openai/gpt-6-luna"))
+            self.assertEqual(self.results(report), ["not_run"] * 7)
+            self.assertEqual([s["required"] for s in report["steps"]],
+                             [True, False, True, True, True, False, False])
 
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()
@@ -534,7 +548,9 @@ class BuiltInRole(unittest.TestCase):
             open(os.path.join(home, "crash"), "w").close()
         config = os.path.join(tmp, "config.json")
         with open(config, "w") as f:
-            json.dump({"deadline_secs": 90,
+            # The crash case only needs to observe a restart and stop it; it
+            # does not need the normal activation's 90-second deadline.
+            json.dump({"deadline_secs": 5 if crash else 90,
                        "drivers": {"claude": {"program": claude, "model": "claude-haiku-5-5"}}}, f)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home, "YARD_TOKEN": "the-callers"}):

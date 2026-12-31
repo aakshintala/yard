@@ -203,6 +203,12 @@ impl Conductor<'_> {
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
         // revision, since the supervisor would take those inputs as they are.
+        let unfinished_brief = self.unfinished_brief(step, spec, job.id)?;
+        let plan = match (&unfinished_brief, plan) {
+            (Some(_), LanePlan::Fresh(_)) => LanePlan::Fresh(Some("unfinished")),
+            (Some(_), _) => LanePlan::New(Some("unfinished")),
+            (None, plan) => plan,
+        };
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
@@ -228,6 +234,12 @@ impl Conductor<'_> {
                 self.mark_briefed(job, &mut started)?;
                 if let Some(node) = node {
                     self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
+                }
+                if let Some(section) = &unfinished_brief {
+                    started.brief.push_str(section);
+                    if let Some(news) = &mut started.lane.news {
+                        news.push_str(section);
+                    }
                 }
                 // A verify that resumes its reviewer is sent the fix in place
                 // of the ticket; it holds no lane session.

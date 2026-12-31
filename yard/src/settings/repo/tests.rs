@@ -40,7 +40,7 @@ const DECISION: [&str; 2] = ["pull_requests.draft", "pull_requests.draft_checks"
 /// Every other key: the chief's to change in the file. The repo's rules are
 /// [`RULES`].
 const REFUSED: &str = "
-    access_only base_branch role format check_timeout_secs base_timeout_secs check_env
+    access_only base_branch role on format check_timeout_secs base_timeout_secs check_env
     failed_test_pattern passed_test_pattern fix_first_pattern local_fix_first_pattern
     migrations migrations.dir migrations.version
     generated generated.paths generated.regenerate
