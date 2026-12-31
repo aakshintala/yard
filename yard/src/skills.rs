@@ -40,6 +40,8 @@ const DESCRIPTION_CHARS: usize = 200;
 pub(crate) struct Pin {
     /// The node whose names these are.
     pub(crate) node: String,
+    /// The repository of the pack, whose clone holds the files.
+    pub(crate) repo: String,
     /// The pack's commit; empty when the pack had not been read.
     pub(crate) version: String,
     /// In order of name.
@@ -56,12 +58,14 @@ impl Pin {
     /// The skills of `named` that `index` holds, and the names it does not.
     /// With no pack read yet, every name is missing.
     pub(crate) fn of(
+        repo: &str,
         node: &str,
         named: &BTreeMap<String, SkillUse>,
         index: Option<&Index>,
     ) -> (Pin, Vec<String>) {
         let mut pin = Pin {
             node: node.to_string(),
+            repo: repo.to_string(),
             version: index.map(|index| index.version.clone()).unwrap_or_default(),
             skills: Vec::new(),
         };
@@ -216,13 +220,17 @@ impl Index {
 impl Pack {
     /// The pack `config` names; `None` with no `[skills]`.
     pub(crate) fn of(config: &Config) -> Option<Pack> {
-        let repo = config.skills.as_ref()?.repo.clone();
+        Some(Pack::at(config, &config.skills.as_ref()?.repo))
+    }
+
+    /// The pack of `repo`, which a pin may name after `[skills]` has moved on.
+    pub(crate) fn at(config: &Config, repo: &str) -> Pack {
         let root = config.jobs.state.join("skills");
-        Some(Pack {
-            dir: root.join(&repo),
+        Pack {
+            dir: root.join(repo),
             root,
-            repo,
-        })
+            repo: repo.to_string(),
+        }
     }
 
     /// What was last read. A missing or unreadable file is a pack not read
@@ -311,13 +319,14 @@ impl Pack {
                 .filter(|_| held.always)
                 .and_then(|file| self.bytes(file).ok())
                 .and_then(|bytes| String::from_utf8(bytes).ok());
-            match full {
-                Some(full) => text.always.push((skill.name.clone(), full)),
-                None => text.useful.push((
-                    skill.name.clone(),
+            let (how, said) = match full {
+                Some(full) => (SkillUse::Always, full),
+                None => (
+                    SkillUse::Useful,
                     skill.description.chars().take(DESCRIPTION_CHARS).collect(),
-                )),
-            }
+                ),
+            };
+            text.skills.push((skill.name.clone(), how, said));
         }
         text
     }

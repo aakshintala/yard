@@ -1,14 +1,25 @@
 //! Which skills a job starts with: its node's, pinned.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+
+use serde_json::json;
 
 use super::super::*;
 use crate::config::Config;
 use crate::ports::git::fake::FakeGit;
 use crate::ports::github::fake::FakeCodeHost;
+use crate::ports::job_runner::SkillText;
 use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::skills::Pack;
 use crate::store::testing::{store, ticket};
+use crate::store::{Cause, ReviewKind};
+use crate::types::Timestamp;
+use crate::values::pipeline::SkillUse;
+use crate::values::runner::MergeConflict;
+
+const LEASE: Duration = Duration::from_secs(600);
 
 /// Keep `tables`, described as `description` at `version`, as the pack read.
 fn keep(config: &Config, version: &str, description: &str) {
@@ -20,50 +31,21 @@ fn keep(config: &Config, version: &str, description: &str) {
     std::fs::write(dir.join("pack.json"), state.to_string()).unwrap();
 }
 
-#[test]
-fn a_resumed_job_keeps_its_version_and_a_missing_name_alerts_once() {
-    let dir = crate::testing::TempDir::new("job-skills", "pin");
-    let (store, _) = store();
-    let lease = Duration::from_secs(600);
-    let first = ticket(&store, "first", &[]);
-    let mut config = crate::conductor::settings::testing::config_leased(&first.repo, lease);
-    config.jobs.state = dir.to_path_buf();
-    config.skills = Some(crate::config::Skills {
-        repo: "example/skills".into(),
-    });
-    config.pipelines = crate::conductor::pipeline_load::load(
-        "[pipeline.default.code_review]\nskills = { tables = \"useful\", absent = \"always\" }\n",
-    )
-    .unwrap();
-    let config = Arc::new(config);
-    let jobs = FakeJobRunner::new();
-    let git = FakeGit::new();
-    let code_host = FakeCodeHost::new();
+struct World<'a> {
+    store: &'a Store,
+    config: &'a Arc<Config>,
+    dir: &'a crate::testing::TempDir,
+    jobs: &'a FakeJobRunner,
+    git: &'a FakeGit,
+    code_host: &'a FakeCodeHost,
+}
 
-    let head = CommitSha("a".repeat(40));
-    let review = |ticket: &Ticket, resume: Option<String>| {
-        store.claim(ticket.id, "lane", lease).unwrap();
-        let run = store.start_run(ticket.id, "lane").unwrap();
-        let conductor = Conductor {
-            store: &store,
-            code_host: &code_host,
-            jobs: &jobs,
-            git: &git,
-            holder: "lane".into(),
-            host: "lane".into(),
-            passes: dir.join("passes"),
-            repo: ticket.repo.clone(),
-            config: config.clone(),
-            fresh: None,
-            hosts: None,
-            others: None,
-            retake: None,
-            told_main_red: Default::default(),
-        };
-        let mut spec = JobSpec {
+impl World<'_> {
+    fn spec(&self, ticket: &Ticket, kind: JobKind) -> JobSpec {
+        JobSpec {
             ticket: ticket.id,
             ticket_kind: ticket.kind,
-            kind: JobKind::Review,
+            kind,
             edit: false,
             worktree: PathBuf::from("lane"),
             brief: String::new(),
@@ -92,25 +74,333 @@ fn a_resumed_job_keeps_its_version_and_a_missing_name_alerts_once() {
             build_only: false,
             failed_first: Vec::new(),
             compare_base: false,
-        };
-        spec.lane.resume = resume;
+        }
+    }
+
+    fn conductor(&self, ticket: &Ticket) -> Conductor<'_> {
+        Conductor {
+            store: self.store,
+            code_host: self.code_host,
+            jobs: self.jobs,
+            git: self.git,
+            holder: "lane".into(),
+            host: "lane".into(),
+            passes: self.dir.join("passes"),
+            repo: ticket.repo.clone(),
+            config: self.config.clone(),
+            fresh: None,
+            hosts: None,
+            others: None,
+            retake: None,
+            told_main_red: Default::default(),
+        }
+    }
+
+    /// The skills the job of `spec` started with, at `step` of `ticket`.
+    fn start(
+        &self,
+        ticket: &Ticket,
+        step: Step,
+        spec: JobSpec,
+        head: Option<&CommitSha>,
+    ) -> SkillText {
+        // A test that wrote the ticket's history holds the claim already.
+        let _ = self.store.claim(ticket.id, "lane", LEASE);
+        let run = self.store.start_run(ticket.id, "lane").unwrap();
         // The fake job changes nothing, so the step after the start may halt.
-        let _ = conductor.run_job(Step::Review, run, &spec, Some(&head), false);
-        jobs.started().pop().expect("a review started").lane.skills
+        let _ = self
+            .conductor(ticket)
+            .run_job(step, run, &spec, head, false);
+        self.jobs
+            .started()
+            .pop()
+            .expect("a job started")
+            .lane
+            .skills
+    }
+}
+
+/// A config whose pipeline is `pipeline`, its state under `dir`.
+fn configured(dir: &crate::testing::TempDir, repo: &str, pipeline: &str) -> Arc<Config> {
+    let mut config = crate::conductor::settings::testing::config_leased(repo, LEASE);
+    config.jobs.state = dir.to_path_buf();
+    config.skills = Some(crate::config::Skills {
+        repo: "example/skills".into(),
+    });
+    config.pipelines = crate::conductor::pipeline_load::load(pipeline).unwrap();
+    Arc::new(config)
+}
+
+fn run_git(dir: &Path, args: &[&str]) {
+    let output = crate::testing::command(crate::testing::git())
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Read a pack holding each of `skills`, a name and its description, from a
+/// local repository.
+fn publish(dir: &crate::testing::TempDir, config: &Config, skills: &[(&str, &str)]) {
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    run_git(&work, &["init", "-q", "-b", "trunk"]);
+    run_git(dir, &["init", "-q", "--bare", "-b", "trunk", "pack.git"]);
+    for (name, description) in skills {
+        std::fs::create_dir_all(work.join(name)).unwrap();
+        let text = format!("---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n");
+        std::fs::write(work.join(name).join("SKILL.md"), text).unwrap();
+    }
+    run_git(&work, &["add", "-A"]);
+    run_git(&work, &["commit", "-q", "-m", "skills"]);
+    run_git(&work, &["push", "-q", "../pack.git", "trunk"]);
+    let pack = Pack::of(config).unwrap();
+    let url = format!("file://{}", dir.join("pack.git").display());
+    pack.refresh(|| Ok((pack.git(), url)), Timestamp(1))
+        .unwrap();
+}
+
+/// The name and kind of each skill, as the job got them.
+fn given(text: &SkillText) -> Vec<(&str, SkillUse)> {
+    text.skills
+        .iter()
+        .map(|(name, how, _)| (name.as_str(), *how))
+        .collect()
+}
+
+#[test]
+fn a_build_and_a_merge_repair_get_their_own_nodes_skills() {
+    let dir = crate::testing::TempDir::new("job-skills", "build");
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]);
+    let config = configured(
+        &dir,
+        &first.repo,
+        "[pipeline.default.build]\nskills = { tdd = \"always\", design = \"useful\" }\n\
+         [pipeline.default.fix]\nskills = { design = \"always\" }\n",
+    );
+    publish(
+        &dir,
+        &config,
+        &[("tdd", "Test first."), ("design", "Shape it.")],
+    );
+    let jobs = FakeJobRunner::new();
+    let (git, code_host) = (FakeGit::new(), FakeCodeHost::new());
+    let world = World {
+        store: &store,
+        config: &config,
+        dir: &dir,
+        jobs: &jobs,
+        git: &git,
+        code_host: &code_host,
     };
-    let useful = |description: &str| vec![("tables".to_string(), description.to_string())];
+
+    let head = CommitSha("a".repeat(40));
+    let build = |ticket: &Ticket| {
+        let baseline = Event::Other {
+            name: "build.baseline".to_string(),
+            payload: json!({"head": head}),
+        };
+        store.claim(ticket.id, "lane", LEASE).unwrap();
+        world
+            .conductor(ticket)
+            .append(ticket.id, &baseline)
+            .unwrap();
+        world.start(
+            ticket,
+            Step::Build,
+            world.spec(ticket, JobKind::Build),
+            None,
+        )
+    };
+    let built = build(&first);
+    assert_eq!(
+        given(&built),
+        vec![("design", SkillUse::Useful), ("tdd", SkillUse::Always)]
+    );
+    assert_eq!(built.skills[0].2, "Shape it.");
+    assert!(built.skills[1].2.contains("# tdd"), "{:?}", built.skills);
+    // Another ticket's build reads the same words, so the two share them.
+    let second = ticket(&store, "second", &[]);
+    assert_eq!(build(&second), built);
+
+    let merging = ticket(&store, "merging", &[]);
+    let mut spec = world.spec(&merging, JobKind::Fix);
+    spec.conflict = Some(MergeConflict {
+        main: head.clone(),
+        files: vec!["a.rs".to_string()],
+        generated: Vec::new(),
+    });
+    let repair = world.start(&merging, Step::Merge, spec, Some(&head));
+    assert_eq!(given(&repair), vec![("design", SkillUse::Always)]);
+}
+
+#[test]
+fn a_verify_gets_the_skills_of_the_review_that_owns_the_finding() {
+    let dir = crate::testing::TempDir::new("job-skills", "verify");
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]);
+    let config = configured(
+        &dir,
+        &first.repo,
+        "[pipeline.default.code_review]\nskills = { code = \"useful\" }\n\
+         [pipeline.default.behaviour_review]\nskills = { behaviour = \"useful\" }\n",
+    );
+    publish(
+        &dir,
+        &config,
+        &[("code", "Read it."), ("behaviour", "Run it.")],
+    );
+    let jobs = FakeJobRunner::new();
+    let (git, code_host) = (FakeGit::new(), FakeCodeHost::new());
+    let world = World {
+        store: &store,
+        config: &config,
+        dir: &dir,
+        jobs: &jobs,
+        git: &git,
+        code_host: &code_host,
+    };
+
+    let head = CommitSha("a".repeat(40));
+    let holder = "lane".to_string();
+    store.claim(first.id, &holder, LEASE).unwrap();
+    let run = store.start_run(first.id, "lane").unwrap();
+    let job = store.new_job(run, first.id, JobKind::Behaviour).unwrap().id;
+    let held = crate::store::Held {
+        ticket: first.id,
+        holder: &holder,
+        lease: LEASE,
+    };
+    let findings = [("one".to_string(), Cause::Implementation)];
+    store
+        .record_review(
+            held,
+            ReviewKind::Behaviour,
+            &head,
+            job,
+            &findings,
+            |review, ids| {
+                Event::Reviewed {
+                    job,
+                    review,
+                    commit: head.clone(),
+                    findings: ids.to_vec(),
+                    kind: ReviewKind::Behaviour,
+                    node: Some("behaviour_review".to_string()),
+                    causes: Vec::new(),
+                }
+                .to_row()
+            },
+        )
+        .unwrap();
+
+    let spec = world.spec(&first, JobKind::Verify);
+    let verify = world.start(&first, Step::Verify, spec, Some(&head));
+    assert_eq!(given(&verify), vec![("behaviour", SkillUse::Useful)]);
+}
+
+#[test]
+fn a_resume_keeps_an_empty_pin_and_the_repository_it_started_on() {
+    let dir = crate::testing::TempDir::new("job-skills", "kept");
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]);
+    let none = configured(&dir, &first.repo, "");
+    let named = configured(
+        &dir,
+        &first.repo,
+        "[pipeline.default.code_review]\nskills = { code = \"always\" }\n",
+    );
+    publish(&dir, &named, &[("code", "Read it.")]);
+    let mut moved = (*named).clone();
+    moved.skills = Some(crate::config::Skills {
+        repo: "example/other".into(),
+    });
+    let moved = Arc::new(moved);
+    let jobs = FakeJobRunner::new();
+    let (git, code_host) = (FakeGit::new(), FakeCodeHost::new());
+    let head = CommitSha("a".repeat(40));
+    let review = |config: &Arc<Config>, ticket: &Ticket, resume: Option<String>| {
+        let world = World {
+            store: &store,
+            config,
+            dir: &dir,
+            jobs: &jobs,
+            git: &git,
+            code_host: &code_host,
+        };
+        let mut spec = world.spec(ticket, JobKind::Review);
+        spec.lane.resume = resume;
+        world.start(ticket, Step::Review, spec, Some(&head))
+    };
+    let key = |ticket: &Ticket| store.jobs(ticket.id).unwrap()[0].key.clone();
+
+    assert_eq!(review(&none, &first, None).skills, Vec::new());
+    let second = ticket(&store, "second", &[]);
+    let resumed = review(&named, &second, Some(key(&first)));
+    assert_eq!(resumed.skills, Vec::new());
+
+    let third = ticket(&store, "third", &[]);
+    let started = review(&named, &third, None);
+    assert_eq!(given(&started), vec![("code", SkillUse::Always)]);
+    let fourth = ticket(&store, "fourth", &[]);
+    let resumed = review(&moved, &fourth, Some(key(&third)));
+    assert_eq!(resumed.skills, started.skills);
+}
+
+#[test]
+fn a_resumed_job_keeps_its_version_and_a_missing_name_alerts_once() {
+    let dir = crate::testing::TempDir::new("job-skills", "pin");
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]);
+    let config = configured(
+        &dir,
+        &first.repo,
+        "[pipeline.default.code_review]\nskills = { tables = \"useful\", absent = \"always\" }\n",
+    );
+    let jobs = FakeJobRunner::new();
+    let git = FakeGit::new();
+    let code_host = FakeCodeHost::new();
+
+    let head = CommitSha("a".repeat(40));
+    let review = |ticket: &Ticket, resume: Option<String>| {
+        let world = World {
+            store: &store,
+            config: &config,
+            dir: &dir,
+            jobs: &jobs,
+            git: &git,
+            code_host: &code_host,
+        };
+        let mut spec = world.spec(ticket, JobKind::Review);
+        spec.lane.resume = resume;
+        world.start(ticket, Step::Review, spec, Some(&head))
+    };
+    let useful = |description: &str| {
+        vec![(
+            "tables".to_string(),
+            SkillUse::Useful,
+            description.to_string(),
+        )]
+    };
 
     keep(&config, "v1", "first reading");
-    assert_eq!(review(&first, None).useful, useful("first reading"));
+    assert_eq!(review(&first, None).skills, useful("first reading"));
     let key: String = store.jobs(first.id).unwrap()[0].key.clone();
 
     keep(&config, "v2", "second reading");
     let second = ticket(&store, "second", &[]);
     let resumed = review(&second, Some(key));
-    assert_eq!(resumed.useful, useful("first reading"));
+    assert_eq!(resumed.skills, useful("first reading"));
     assert!(resumed.held);
     let third = ticket(&store, "third", &[]);
-    assert_eq!(review(&third, None).useful, useful("second reading"));
+    assert_eq!(review(&third, None).skills, useful("second reading"));
 
     let alerts: Vec<String> = store
         .posts_after(0)

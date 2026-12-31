@@ -345,7 +345,7 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
     let job = store.new_job(run, ticket.id, JobKind::Build).unwrap();
     let named = [("tables".to_string(), SkillUse::Useful)].into();
     let index = Pack::of(&config).unwrap().state().index;
-    let (pin, _) = Pin::of("build", &named, index.as_ref());
+    let (pin, _) = Pin::of("example/skills", "build", &named, index.as_ref());
     store.set_job_skills(job.id, &pin).unwrap();
     let token = crate::store::NewToken {
         identity: "lane:t-2".to_string(),

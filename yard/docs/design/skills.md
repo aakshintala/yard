@@ -67,9 +67,12 @@ A `skills` key with no `[skills]` repo fails config load, naming the key, as doe
 A name the pack does not hold loads, since the pack may not have been read yet.
 The job starts without it, and one alert per key, `pipeline.<name>.<node>.skills.<skill>`, goes to the repo's role, or the triage role where the repo has none.
 
-A job is pinned at its start to the version last read and to its node's skills, kept on the job.
+A job is pinned at its start to the pack's repository, the version last read and its node's skills, kept on the job.
+A job whose node names no skill is pinned to none.
+So a later change of the node's skills or of `[skills] repo` reaches no resume.
 A job that resumes another of the same node keeps that job's pin.
 A review takes the skills of its own node, never the build's.
+A verify takes those of the review node whose finding it verifies, and a merge repair those of the `fix` node.
 
 The brief puts the skills ahead of the ticket's own parts, in name order, so two jobs of one node still share their start.
 `briefs/job-skills.md` heads them and says the repo's documents, the ticket and the brief win over a skill.

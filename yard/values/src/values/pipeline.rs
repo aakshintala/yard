@@ -272,8 +272,8 @@ pub struct Node {
     /// node's job.
     pub compact_window_tokens: u64,
     /// The skills a `job` or `review` node names, by name (skills.md). One
-    /// not named is off.
-    pub skills: std::collections::BTreeMap<String, SkillUse>,
+    /// not named is off. `None` with no `skills` key.
+    pub skills: Option<std::collections::BTreeMap<String, SkillUse>>,
 }
 
 /// How a node's job is given a skill it names.

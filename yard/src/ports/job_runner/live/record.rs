@@ -2,6 +2,7 @@
 //! model job's record says about its text, usage and state.
 
 use super::*;
+use crate::values::pipeline::SkillUse;
 
 pub(super) fn check_state(ended: &str) -> JobState {
     match ended.trim() {
@@ -30,21 +31,31 @@ pub(super) fn skills_section(
     briefs: &crate::briefs::Briefs,
     skills: &SkillText,
 ) -> Result<String, PortError> {
-    if skills.always.is_empty() && skills.useful.is_empty() {
+    if skills.skills.is_empty() {
         return Ok(String::new());
     }
     let head = briefs.read(SKILLS_BRIEF).map_err(failed)?;
     let mut section = format!("{}\n\n", head.trim_end());
-    for (name, text) in &skills.always {
-        section.push_str(&format!("### Skill: {name}\n\n{}\n\n", text.trim_end()));
-    }
-    if !skills.useful.is_empty() {
-        let ahead = briefs.read(USEFUL_SKILLS_BRIEF).map_err(failed)?;
-        section.push_str(&format!("{}\n", ahead.trim_end()));
-        for (name, description) in &skills.useful {
-            section.push_str(&format!("\n- `yard skill show {name}`: {description}"));
+    let mut skills = skills.skills.iter().peekable();
+    while let Some((name, how, said)) = skills.next() {
+        match how {
+            SkillUse::Always => {
+                section.push_str(&format!("### Skill: {name}\n\n{}\n\n", said.trim_end()));
+            }
+            SkillUse::Useful => {
+                // Each run of them gets the line ahead of it, so none reads
+                // as a part of the skill's text before.
+                let ahead = briefs.read(USEFUL_SKILLS_BRIEF).map_err(failed)?;
+                section.push_str(&format!("{}\n", ahead.trim_end()));
+                section.push_str(&format!("\n- `yard skill show {name}`: {said}"));
+                while let Some((name, _, said)) =
+                    skills.next_if(|(_, how, _)| *how == SkillUse::Useful)
+                {
+                    section.push_str(&format!("\n- `yard skill show {name}`: {said}"));
+                }
+                section.push_str("\n\n");
+            }
         }
-        section.push_str("\n\n");
     }
     Ok(section)
 }

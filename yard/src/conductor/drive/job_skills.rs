@@ -18,18 +18,21 @@ impl Conductor<'_> {
         mut started: Box<JobSpec>,
         member: Option<&str>,
     ) -> Result<Box<JobSpec>, Halt> {
-        let Some(pack) = Pack::of(&self.config) else {
-            return Ok(started);
-        };
+        let pack = Pack::of(&self.config);
         let ticket = self.store.ticket(started.ticket)?;
         let shape = self.shape(&ticket);
         let pipeline = shape.pipeline;
         let facts = self.folded(ticket.id)?;
         let name = match started.kind {
-            JobKind::Review | JobKind::Behaviour | JobKind::Verify => {
+            JobKind::Verify => Some(pipeline.verify_node(&facts).to_string()),
+            JobKind::Review | JobKind::Behaviour => {
                 Some(member.map(str::to_string).unwrap_or_else(|| {
                     pipeline.reviewer_node(shape, &facts, started.kind == JobKind::Behaviour)
                 }))
+            }
+            // A merge repair runs as the `fix` node, whatever step it is at.
+            _ if super::forms::author_node(&started) == Some("merge") => {
+                super::lane_node(pipeline, &started).map(|node| node.name.clone())
             }
             _ => {
                 let brief = match super::forms::author_node(&started) {
@@ -67,19 +70,24 @@ impl Conductor<'_> {
             None => None,
         };
         let held = prior.is_some();
-        // A job a dead pass pinned keeps what it was pinned to.
+        // A job a dead pass pinned keeps what it was pinned to. A node that
+        // names none is pinned to none, which its resumes keep too.
         let pin = match self.store.job_skills(&job.key)?.or(prior) {
             Some(pin) => pin,
-            None if node.skills.is_empty() => return Ok(started),
             None => {
-                let index = pack.state().index;
-                let (pin, missing) = Pin::of(&node.name, &node.skills, index.as_ref());
+                let (repo, index) = match &pack {
+                    Some(pack) => (pack.repo.as_str(), pack.state().index),
+                    None => ("", None),
+                };
+                let none = Default::default();
+                let named = node.skills.as_ref().unwrap_or(&none);
+                let (pin, missing) = Pin::of(repo, &node.name, named, index.as_ref());
                 self.alert_missing_skills(&ticket, &pipeline.name, &node.name, &missing)?;
                 pin
             }
         };
         self.store.set_job_skills(job.id, &pin)?;
-        started.lane.skills = pack.text(&pin);
+        started.lane.skills = Pack::at(&self.config, &pin.repo).text(&pin);
         started.lane.skills.held = held;
         Ok(started)
     }

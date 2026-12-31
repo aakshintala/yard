@@ -39,4 +39,13 @@ fn a_node_naming_a_skill_needs_the_skills_repo() {
         "{error}"
     );
     parse("\n[skills]\nrepo = \"example/skills\"\n").unwrap();
+
+    let empty = testing::full("yard.db") + "\n[pipeline.default.build]\nskills = {}\n";
+    let error = Config::parse(&empty, Path::new("config")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("pipeline.default.build.skills is set"),
+        "{error}"
+    );
 }

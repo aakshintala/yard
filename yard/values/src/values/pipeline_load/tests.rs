@@ -503,7 +503,7 @@ fn skills_alone_add_to_a_built_in_node_and_change_nothing_else() {
     let mut plain = pipeline.clone();
     let mut named = Vec::new();
     for node in &mut plain.nodes {
-        for (skill, how) in std::mem::take(&mut node.skills) {
+        for (skill, how) in node.skills.take().unwrap_or_default() {
             named.push((node.name.clone(), skill, how));
         }
     }

@@ -238,7 +238,8 @@ fn skills(
     at: &str,
     value: Option<toml::Value>,
     faults: &mut Vec<String>,
-) -> BTreeMap<String, SkillUse> {
+) -> Option<BTreeMap<String, SkillUse>> {
+    let given = value.is_some();
     let mut named = BTreeMap::new();
     match value {
         None => {}
@@ -259,7 +260,7 @@ fn skills(
             "{at} skills: a table of skill names, each \"always\" or \"useful\""
         )),
     }
-    named
+    given.then_some(named)
 }
 
 /// The keys each type of node takes beside its edges.

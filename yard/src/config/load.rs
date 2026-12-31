@@ -787,7 +787,7 @@ impl Config {
         }
         if config.skills.is_none() {
             let named = config.pipelines.pipelines.values().find_map(|pipeline| {
-                let node = pipeline.nodes.iter().find(|node| !node.skills.is_empty())?;
+                let node = pipeline.nodes.iter().find(|node| node.skills.is_some())?;
                 Some(format!("pipeline.{}.{}.skills", pipeline.name, node.name))
             });
             if let Some(key) = named {
