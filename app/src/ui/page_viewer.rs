@@ -186,6 +186,11 @@ fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
     if !m.active() {
         return false;
     }
+    #[cfg(target_os = "ios")]
+    m.poll_frame(s.reach.get());
+    if !m.active() {
+        return false;
+    }
     if let Some(y) = m.take_target() {
         tx.scroll_to_instant("page-viewer.scroll", 0.0, y);
     }
@@ -236,7 +241,18 @@ pub fn run(source: PageSource, device: super::Device) {
         viewer
     });
     let app = if let Some(m) = meter {
-        app.on_frame_drawn(move |_| m.borrow_mut().drawn(reach.get()))
+        #[cfg(target_os = "ios")]
+        {
+            app.on_ready(move |window| {
+                window.set_keep_awake(true);
+                m.borrow_mut().ready();
+            })
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            app.on_ready(|window| window.set_keep_awake(true))
+                .on_frame_drawn(move |_| m.borrow_mut().drawn(reach.get()))
+        }
     } else {
         app
     };
