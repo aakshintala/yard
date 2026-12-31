@@ -70,6 +70,16 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    #[cfg(target_os = "macos")]
+    if home::nav_now(st).is_some()
+        && let Some(timing) = &st.app_measure
+    {
+        timing.borrow_mut().home_ready();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        changed |= app_measure::step(st, now, tx);
+    }
     crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
