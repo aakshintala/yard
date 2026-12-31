@@ -481,6 +481,10 @@ A resumed session already holds the ticket, the code it read and what it did. It
 
 A fix job is not sent the diff. It wrote it.
 
+### Skills
+
+A `job` or `review` node may name skills from the owner's pack with `skills`; which job takes them, the pin and the brief are in skills.md, "Skills of pipeline jobs".
+
 ### Compaction
 
 A long ticket fills the session. roles.md section 10 settled the approach for roles, and it holds here: compaction is not the loss; losing what was compacted away without putting the fixed state back is.

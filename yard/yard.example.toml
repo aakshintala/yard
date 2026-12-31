@@ -839,6 +839,14 @@ every_hours = 4
 # Unset, there is no pack. In force at `yard config reload`.
 # [skills]
 # repo = "example/skills"
+#
+# A pipeline's job and review nodes name the skills their jobs get: "always"
+# puts the skill's text in the brief, "useful" names it there. Under
+# pipeline.default, a table holding only skills adds to the built-in node.
+# [pipeline.default.build]
+# skills = { tdd = "always", codebase-design = "useful" }
+# [pipeline.default.code_review]
+# skills = { code-review = "useful" }
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first

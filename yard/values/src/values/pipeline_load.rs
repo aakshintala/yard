@@ -1,7 +1,9 @@
 //! Pure pipeline/form loading, ticket-kind selection and validation (pipeline.md section 1).
 //! Config conversion and store-backed checks stay in conductor::pipeline_load.
 
-use super::pipeline::{Brief, Command, FIX_CI_NODE, Node, NodeType, Pipeline, Session, When};
+use super::pipeline::{
+    Brief, Command, FIX_CI_NODE, Node, NodeType, Pipeline, Session, SkillUse, When,
+};
 use super::rounds::Limit;
 use super::step::ParkReason;
 use super::ticket::{ReviewKind, TicketKind};
@@ -158,6 +160,9 @@ fn pipeline(
     keys: Vec<(String, toml::Value)>,
     forms: &BTreeMap<String, FormSpec>,
 ) -> Result<Pipeline, Vec<String>> {
+    if name == "default" && keys.iter().all(|(_, value)| only_skills(value)) {
+        return built_in_skills(keys);
+    }
     let mut faults = Vec::new();
     let mut built = Pipeline {
         name: name.to_string(),
@@ -199,6 +204,64 @@ fn pipeline(
     }
 }
 
+fn only_skills(value: &toml::Value) -> bool {
+    matches!(value, toml::Value::Table(table) if table.len() == 1 && table.contains_key("skills"))
+}
+
+/// `[pipeline.default]` tables that hold only `skills`: the built-in
+/// pipeline with those added to its nodes and nothing else changed.
+fn built_in_skills(keys: Vec<(String, toml::Value)>) -> Result<Pipeline, Vec<String>> {
+    let mut faults = Vec::new();
+    let mut built = Pipeline::default_pipeline().clone();
+    for (name, value) in keys {
+        let at = format!("[pipeline.default.{name}]");
+        let node = built.nodes.iter_mut().find(|node| {
+            node.name == name && matches!(node.kind, NodeType::Job(_) | NodeType::Review(_))
+        });
+        match (node, value) {
+            (Some(node), toml::Value::Table(mut table)) => {
+                node.skills = skills(&at, table.remove("skills"), &mut faults);
+            }
+            _ => faults.push(format!(
+                "{at} skills: the built-in pipeline has no job or review node of that name"
+            )),
+        }
+    }
+    match faults.is_empty() {
+        true => Ok(built),
+        false => Err(faults),
+    }
+}
+
+/// `skills = { <name> = "always" | "useful" }`.
+fn skills(
+    at: &str,
+    value: Option<toml::Value>,
+    faults: &mut Vec<String>,
+) -> BTreeMap<String, SkillUse> {
+    let mut named = BTreeMap::new();
+    match value {
+        None => {}
+        Some(toml::Value::Table(table)) => {
+            for (name, value) in table {
+                match value.as_str() {
+                    Some("always") => {
+                        named.insert(name, SkillUse::Always);
+                    }
+                    Some("useful") => {
+                        named.insert(name, SkillUse::Useful);
+                    }
+                    _ => faults.push(format!("{at} skills.{name}: \"always\" or \"useful\"")),
+                }
+            }
+        }
+        Some(_) => faults.push(format!(
+            "{at} skills: a table of skill names, each \"always\" or \"useful\""
+        )),
+    }
+    named
+}
+
 /// The keys each type of node takes beside its edges.
 fn keys_of(kind: &str) -> &'static [&'static str] {
     match kind {
@@ -211,8 +274,9 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
             "limit",
             "when",
             "compact_window_tokens",
+            "skills",
         ],
-        "review" => &["type", "kind", "brief", "limit", "when"],
+        "review" => &["type", "kind", "brief", "limit", "when", "skills"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
         "park" => &["type", "reason", "when"],
         "group" => &["type", "members"],
@@ -459,6 +523,9 @@ fn node(
         });
     }
     let own = keys_of(&type_name);
+    if own.contains(&"skills") {
+        node.skills = skills(&at, table.remove("skills"), faults);
+    }
     for (key, value) in table {
         if kind.outcomes().contains(&key.as_str()) {
             match value {

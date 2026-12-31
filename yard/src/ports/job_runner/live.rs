@@ -66,8 +66,8 @@ use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, NO_CHECK_LOG, Pick, QuotaView, Regenerate, SessionStop, UNSENT_CHECK_LOG,
-    Usage, check_log_line,
+    JobState, LaneToken, NO_CHECK_LOG, Pick, QuotaView, Regenerate, SessionStop, SkillText,
+    UNSENT_CHECK_LOG, Usage, check_log_line,
 };
 use crate::config::Harness;
 use crate::ports::PortError;

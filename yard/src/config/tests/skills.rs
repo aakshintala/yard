@@ -25,3 +25,18 @@ fn skills_names_one_repo_that_need_not_be_served() {
         );
     }
 }
+
+#[test]
+fn a_node_naming_a_skill_needs_the_skills_repo() {
+    let node = "\n[pipeline.default.build]\nskills = { tdd = \"always\" }\n";
+    let parse = |extra: &str| {
+        let text = testing::full("yard.db") + node + extra;
+        Config::parse(&text, Path::new("config"))
+    };
+    let error = parse("").unwrap_err().to_string();
+    assert!(
+        error.contains("pipeline.default.build.skills is set and there is no [skills] repo"),
+        "{error}"
+    );
+    parse("\n[skills]\nrepo = \"example/skills\"\n").unwrap();
+}

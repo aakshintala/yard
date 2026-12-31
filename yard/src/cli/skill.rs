@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::{CliError, Command, Output, SkillCommand, escape};
 use crate::config::Config;
-use crate::skills::{Index, Pack, SKILL_FILE, Skill, SkillFile, State};
+use crate::skills::{Index, Pack, Pin, SKILL_FILE, Skill, SkillFile, State};
 use crate::store::cards::when_words;
 use crate::types::Timestamp;
 
@@ -34,18 +34,24 @@ pub(crate) fn output_cap(config: &Config, role: &str) -> u64 {
 }
 
 /// Run a `yard skill` command on the pack as last read. `cap` is the caller's
-/// output cap, if it has one.
+/// output cap, if it has one. With `pin`, a job's, the pack is what that job
+/// was given: its skills at its version.
 #[inline(never)]
 pub(crate) fn skill_command(
     command: &SkillCommand,
     config: &Config,
     now: Timestamp,
     cap: Option<u64>,
+    pin: Option<&Pin>,
 ) -> Result<Output, CliError> {
     let pack = Pack::of(config).ok_or_else(|| {
         CliError::Usage("the skills pack is not set up: the config has no [skills]".to_string())
     })?;
-    let state = pack.state();
+    let mut state = pack.state();
+    if let Some(pin) = pin {
+        state.index = Some(pin.index());
+        state.failing = None;
+    }
     let Some(index) = &state.index else {
         return Err(CliError::Usage(format!(
             "the skills pack {} has not been read yet{}",

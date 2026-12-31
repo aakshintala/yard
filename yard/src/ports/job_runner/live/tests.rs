@@ -56,6 +56,7 @@ mod sends;
 mod sessions;
 mod setup;
 mod shared_prefix;
+mod skills;
 mod slots;
 mod split;
 mod stale_lock;

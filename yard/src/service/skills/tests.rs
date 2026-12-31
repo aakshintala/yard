@@ -10,8 +10,11 @@ use crate::ports::clock::fake::FakeClock;
 use crate::service::actor;
 use crate::service::reload::tests::{live, server, write};
 use crate::service::server::{Request, Response, Server};
+use crate::skills::Pin;
 use crate::testing::TempDir;
 use crate::types::Timestamp;
+use crate::values::pipeline::SkillUse;
+use crate::values::runner::JobKind;
 
 const ROLE: &str = "yard_role";
 const LANE: &str = "yard_lane";
@@ -325,16 +328,74 @@ fn a_failed_fetch_keeps_the_last_version_and_an_hour_of_them_alerts_once() {
 }
 
 #[test]
-fn a_lane_is_refused_and_no_skills_table_says_the_pack_is_not_set_up() {
+fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
+    let world = World::new("pinned");
+    world.file("tables/SKILL.md", &skill("tables", "Tables"));
+    world.file("grilling/SKILL.md", &skill("grilling", "Grill"));
+    let first = world.push();
+    world.refresher.round();
+
+    let config = world.refresher.config.get();
+    let store = Store::open_configured(&config, world.clock.clone()).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "a job with a skill", &[]);
+    store
+        .claim(ticket.id, "lane", Duration::from_secs(600))
+        .unwrap();
+    let run = store.start_run(ticket.id, "lane").unwrap();
+    let job = store.new_job(run, ticket.id, JobKind::Build).unwrap();
+    let named = [("tables".to_string(), SkillUse::Useful)].into();
+    let index = Pack::of(&config).unwrap().state().index;
+    let (pin, _) = Pin::of("build", &named, index.as_ref());
+    store.set_job_skills(job.id, &pin).unwrap();
+    let token = crate::store::NewToken {
+        identity: "lane:t-2".to_string(),
+        hash: actor::hash("yard_pinned"),
+        scope: json!({"job": job.key}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: Some(Timestamp(i64::MAX / 2)),
+    };
+    store.issue_token(&token, "admin").unwrap();
+
+    world.file("tables/SKILL.md", &skill("tables", "Changed"));
+    world.push();
+    world.refresher.round();
+
+    let ask = |command| {
+        world
+            .ask("yard_pinned", Command::Skill { command })
+            .map(|output| output.text)
+    };
+    let show = |name: &str| {
+        ask(SkillCommand::Show {
+            name: name.to_string(),
+            file: None,
+            out: None,
+        })
+    };
+    let shown = show("tables").unwrap();
+    assert!(
+        shown.contains("description: Tables\n") && shown.contains(&format!("at version {first}")),
+        "{shown}"
+    );
+    let other = show("grilling").unwrap_err();
+    assert!(other.contains("no skill"), "{other}");
+    let listed = ask(SkillCommand::List { words: Vec::new() }).unwrap();
+    assert!(
+        listed.contains("tables") && !listed.contains("grilling"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_job_of_no_skill_is_refused_and_no_skills_table_says_the_pack_is_not_set_up() {
     let world = World::new("refused");
     let list = || Command::Skill {
         command: SkillCommand::List { words: Vec::new() },
     };
     let lane = world.ask(LANE, list()).unwrap_err();
-    assert!(
-        lane.contains("only a role, the owner or admin may"),
-        "{lane}"
-    );
+    assert!(lane.contains("its job's node names no skill"), "{lane}");
 
     let dir = TempDir::new("skills", "unset");
     let server = server(&live(&write(&dir, |text| text)));

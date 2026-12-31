@@ -17,6 +17,38 @@ pub(super) fn check_state(ended: &str) -> JobState {
 /// (`docs/design/pipeline.md`, section 5).
 pub(crate) const REPAIR_BRIEF: &str = "repair.md";
 
+/// The head of the skills part of a brief (`docs/design/skills.md`).
+pub(crate) const SKILLS_BRIEF: &str = "job-skills.md";
+
+/// What goes ahead of the list of the `useful` ones.
+pub(crate) const USEFUL_SKILLS_BRIEF: &str = "job-skills-useful.md";
+
+/// The part of a brief that gives a job its skills: empty with none. It is
+/// put into a brief already split at `{{docs}}`, so a skill's own text is
+/// never searched for placeholders.
+pub(super) fn skills_section(
+    briefs: &crate::briefs::Briefs,
+    skills: &SkillText,
+) -> Result<String, PortError> {
+    if skills.always.is_empty() && skills.useful.is_empty() {
+        return Ok(String::new());
+    }
+    let head = briefs.read(SKILLS_BRIEF).map_err(failed)?;
+    let mut section = format!("{}\n\n", head.trim_end());
+    for (name, text) in &skills.always {
+        section.push_str(&format!("### Skill: {name}\n\n{}\n\n", text.trim_end()));
+    }
+    if !skills.useful.is_empty() {
+        let ahead = briefs.read(USEFUL_SKILLS_BRIEF).map_err(failed)?;
+        section.push_str(&format!("{}\n", ahead.trim_end()));
+        for (name, description) in &skills.useful {
+            section.push_str(&format!("\n- `yard skill show {name}`: {description}"));
+        }
+        section.push_str("\n\n");
+    }
+    Ok(section)
+}
+
 /// The heading a brief's ending lines start under.
 pub(super) const HOW_TO_END: &str = "## How to end";
 

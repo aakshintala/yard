@@ -1,11 +1,11 @@
 # Design: skills pack
 
-Status: built (t-3263).
+Status: built (t-3263; skills on pipeline jobs and reviews, t-3315).
 
 A role can discover a method when it needs one, without loading the pack into its session at startup.
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
-This is the first slice; skills on posts, the composer's `/`, skills per job type and an app Skills page are separate work.
+Skills on posts, the composer's `/`, `[roles.<name>] skills`, setting skills with `yard set` and an app Skills page are separate work.
 
 ## Pack and refresh
 
@@ -17,7 +17,7 @@ Yardd keeps its own clone in its state directory and reads the default branch at
 Fetch uses a GitHub App token scoped to that repository with `contents: read` alone.
 Other hosts ask yardd; they do not need access to the repository.
 A version is a commit, and a read uses the newest version yardd has read.
-The version is printed so later work can pin a job to it.
+The version is printed, and a job is pinned to it (below).
 
 Each root folder is a skill.
 Its `SKILL.md` has front matter with `name` and `description`, and its name must equal the folder name.
@@ -38,7 +38,8 @@ The fetch and the commands' reads each have a git config of their own, so loadin
 
 ## Commands and access
 
-Every role and admin may use these commands; a lane is refused until the slice for job types.
+Every role, the owner and admin may use these commands on the whole pack.
+A lane or review job's token may use them only on its own job's skills (below).
 With no pack configured each command says so and exits nonzero.
 
 - `yard skill list [<words>] [--json]` shows name, description, size in bytes and version.
@@ -55,6 +56,31 @@ The cap is the role's `command_output_max_chars`, or the 8,000 characters `brief
 The notice is the first line, since a cut takes the end.
 `--out` is written by the client on the caller's host: it asks for the list, then for each file at the version the list gave, so a new version in between is refused and never mixed.
 It names each file it did not write.
+
+## Skills of pipeline jobs
+
+A `job` or `review` node takes `skills`, a table from a skill's name to `"always"` or `"useful"`: `[pipeline.<name>.<node>] skills = { tdd = "always", "codebase-design" = "useful" }`.
+A skill not named is off, and the default is none.
+Under `[pipeline.default.<node>]`, tables that hold only `skills` add them to the built-in pipeline's nodes and change nothing else in it.
+A `skills` key with no `[skills]` repo fails config load, naming the key, as does any other value.
+
+A name the pack does not hold loads, since the pack may not have been read yet.
+The job starts without it, and one alert per key, `pipeline.<name>.<node>.skills.<skill>`, goes to the repo's role, or the triage role where the repo has none.
+
+A job is pinned at its start to the version last read and to its node's skills, kept on the job.
+A job that resumes another of the same node keeps that job's pin.
+A review takes the skills of its own node, never the build's.
+
+The brief puts the skills ahead of the ticket's own parts, in name order, so two jobs of one node still share their start.
+`briefs/job-skills.md` heads them and says the repo's documents, the ticket and the brief win over a skill.
+An `always` skill is its `SKILL.md` in full, and one whose text cannot be read is listed as `useful`.
+A `useful` skill is one line, its name, its description cut at 200 characters and `yard skill show <name>`, under `briefs/job-skills-useful.md`.
+The text of skills is not counted in the review's static budget.
+A resumed session that already holds them is not sent them again.
+With no skills named a brief is the same bytes as before.
+
+A lane or review job's token reads the pinned version and only the pinned names with `yard skill list` and `yard skill show`, under every `enforce` value.
+One whose job's node names no skill, or a claim's token, is refused.
 
 ## Role brief
 

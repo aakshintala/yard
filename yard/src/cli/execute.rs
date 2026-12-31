@@ -381,7 +381,7 @@ pub(crate) fn execute_store_on(
         }) => search::query(store, select.as_deref(), *schema, *full),
         Command::Find(args) => find::stored(store, &find::known(config), args),
         Command::Skill { command } => {
-            super::skill::skill_command(command, config, store.now(), None)
+            super::skill::skill_command(command, config, store.now(), None, None)
         }
         Command::Activation {
             command: ActivationCommand::Restore,

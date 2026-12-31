@@ -309,8 +309,12 @@ impl LiveJobRunner {
                     true => details,
                     false => format!("{}\n\n{details}", rules.trim_end()),
                 };
+                let skills = match spec.lane.skills.held {
+                    true => String::new(),
+                    false => skills_section(briefs, &spec.lane.skills)?,
+                };
                 order.prompt = Some(format!(
-                    "{section}\n\n{}\n\n{end}",
+                    "{skills}{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
                 ));
                 return Ok(order);
@@ -327,7 +331,25 @@ impl LiveJobRunner {
             spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
-        order.prompt = Some(fill(&template, &spec, &self.config.base_branch, &generated));
+        // The skills join the static text, ahead of the ticket's parts. A
+        // resumed session that holds them is not sent them again.
+        let skills = match spec.lane.news.is_some() && spec.lane.skills.held {
+            true => String::new(),
+            false => skills_section(briefs, &spec.lane.skills)?,
+        };
+        let base = &self.config.base_branch;
+        order.prompt = Some(match skills.is_empty() {
+            true => fill(&template, &spec, base, &generated),
+            false => {
+                let at = template.find("{{docs}}").unwrap_or(template.len());
+                let (head, tail) = template.split_at(at);
+                format!(
+                    "{}{skills}{}",
+                    fill(head, &spec, base, &generated),
+                    fill(tail, &spec, base, &generated)
+                )
+            }
+        });
         Ok(order)
     }
 

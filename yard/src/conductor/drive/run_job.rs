@@ -497,6 +497,7 @@ impl Conductor<'_> {
                         self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
+                    let started = self.with_skills(step, &job, started, node)?;
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
                     let (handle, fresh) = self.start_or_park_stopped(step, &started, &job, now)?;

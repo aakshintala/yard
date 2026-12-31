@@ -292,6 +292,19 @@ pub struct LaneJob {
     /// sent and a later verify left open (t-1816). Its brief then opens the
     /// findings with `fix-again.md`.
     pub fix_again: bool,
+    /// The skills this job's node names, as its brief gives them.
+    pub(crate) skills: SkillText,
+}
+
+/// A job's skills (`docs/design/skills.md`), in order of name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillText {
+    /// Name and the text of its `SKILL.md`.
+    pub(crate) always: Vec<(String, String)>,
+    /// Name and description.
+    pub(crate) useful: Vec<(String, String)>,
+    /// Whether the session this job resumes was given them already.
+    pub(crate) held: bool,
 }
 
 /// Adds to a spec what is read only for a job that starts

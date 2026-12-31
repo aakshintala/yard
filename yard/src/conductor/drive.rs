@@ -123,6 +123,7 @@ mod generated;
 mod group_check;
 mod group_run;
 mod host_checks;
+mod job_skills;
 mod lost_hub;
 mod mac_only;
 mod main_green;
