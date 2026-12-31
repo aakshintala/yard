@@ -142,11 +142,6 @@ TABLE = {
 }
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
-# These files change form together in the next migration slice.
-DEFERRED = {"yard/docs/contracts.md", *(f"yard/docs/design/{name}.md" for name in
-    ("roles", "identities", "worker", "pipeline", "parks", "harness", "repos"))}
-TABLE = {path: parts for path, parts in TABLE.items() if path not in DEFERRED}
-
 ITEM = re.compile(r"^(\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?)(\S.*)$")
 HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 RULE = re.compile(r"^\s*([-=_*])(\s*\1){2,}\s*$|^\s*(=+|-+)\s*$")
@@ -375,7 +370,7 @@ def transform(files):
     """{path: text} of the documents before, to {path: text} after. Pure."""
     out, origin, anchors, indexes = {}, {}, {}, {}
     for path, text in files.items():
-        if not path.startswith(MOCKS) and path not in DEFERRED and not is_index(text):
+        if not path.startswith(MOCKS) and not is_index(text):
             text = reflow(text)
         if path not in TABLE or is_index(text):
             out[path], origin[path] = text, path
@@ -400,7 +395,7 @@ def transform(files):
             if name is not KEEP:
                 out[dest], origin[dest] = "\n".join(trimmed(lines)) + "\n", path
     for path, text in out.items():
-        if path not in DEFERRED and not path.startswith(MOCKS):
+        if not path.startswith(MOCKS):
             out[path] = rewrite(text, origin[path], path, anchors)
     for path, order in indexes.items():
         pieces, listed = [MARKER], []
