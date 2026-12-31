@@ -237,7 +237,7 @@ On an install that updates from releases:
    The chief reads the notes and tells the person, in its own words, what changed, what they must do, how long yard will be paused, and whether it can be rolled back later.
 3. The chief runs `yard deploy start <number>`.
    That files a question with the number and changes nothing.
-   The update goes on only at the person's recorded yes: from the app, the web version, or `yard-setup answer` in a terminal.
+   The update goes on only at the person's recorded yes: from the app or `yard-setup answer` in a terminal.
    This is the pattern of `yard host rent` (machines.md section 4).
 4. A yes covers that release and no later one.
    After "Not now" the same release is not raised again unless the person asks.
@@ -549,7 +549,7 @@ For the owner, beside the table at the end of section 4:
 - OPEN: whether yard takes changes from people outside, and who reviews them.
 - OPEN: how a person other than the owner gets the iPhone and Mac app.
   Today it is built and signed on one Mac for one person's devices (app.md).
-  The web version is the answer unless the owner wants a store or TestFlight, which needs a paid Apple account and tickets this list doesn't have.
+  A store or TestFlight needs a paid Apple account and tickets this list does not have.
 
 To be checked by the row named:
 

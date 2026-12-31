@@ -47,23 +47,10 @@ emojis = "0.9.1"
 hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "nistp", "aes"] }
 
 # Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "d7dad815d5e35bc05a3c5def6b700a8564f1ce88" }
-# A page's diagrams (`src/ui/page/graph.rs`). Not in the web build, where Rune would fetch a
-# second wasm file to draw them: a page shows their text there.
+# A page's diagrams (`src/ui/page/graph.rs`).
 rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "d7dad815d5e35bc05a3c5def6b700a8564f1ce88" }
-# Not in the web build: a browser does its own HTTP, and ureq's TLS does not build for it.
 ureq = "3"
-
-# The web build (build-web.sh). Rune's default `jspi` feature stays off, because Rune's WEB.md
-# says Safari needs that; the rest of the defaults a browser can use are named here.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "d7dad815d5e35bc05a3c5def6b700a8564f1ce88", default-features = false, features = ["a11y-tree", "aat", "animated", "animated-icons", "autohint", "bmp", "cpu-boot", "css-grid", "embedded-fonts", "full-runtime", "gif", "icc", "ico", "icons", "jpeg", "json", "layer-effects", "partial-damage", "png", "retained-paint", "svg", "svg-raster", "text-edit", "text-full", "text-selection", "tt-hinting", "uber-shaders", "virtual-list", "web-browser", "webp"] }
-wasm-bindgen = "0.2"
-js-sys = "0.3"
-# The browser's random source for both versions of getrandom that ring and hpke use.
-getrandom-02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom-04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
 # The passkey (`src/platform/passkey.rs`) and the Mac's character palette, through the
 # Objective-C runtime. The pickers are Rune's (`Tx::open_file`, `Tx::pick_photos`, `Tx::pick_files`).

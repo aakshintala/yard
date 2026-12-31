@@ -2,7 +2,8 @@
 
 # The Yard app: Mac, iPhone and planned Linux desktop
 
-The Linux desktop app and the web version are planned again since 2026-12-30.
+The Linux desktop app is planned again since 2026-12-30.
+The app builds for Mac and iPhone; the console retains its independent browser pages.
 What is built stays true.
 
 `console-api.md` is the console's contract and stands.

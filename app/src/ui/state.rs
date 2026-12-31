@@ -212,8 +212,7 @@ impl State {
             None => Screen::Field(field::Field::new("")),
         };
         mark::forget();
-        // A browser has no Keychain: the web build keeps a session for the run alone.
-        let keychain = if cfg!(any(test, target_arch = "wasm32")) {
+        let keychain = if cfg!(test) {
             Credentials::memory()
         } else {
             Credentials::system()
@@ -321,12 +320,6 @@ impl State {
     #[cfg(test)]
     pub(crate) fn due(&self) -> Option<f64> {
         self.due
-    }
-
-    /// Whether the first screen is Home, not the address field.
-    #[cfg(test)]
-    pub(crate) fn opens_on_home(&self) -> bool {
-        matches!(self.screens.first(), Some((_, Screen::Home(_))))
     }
 
     /// The origin kept from the last address that passed.

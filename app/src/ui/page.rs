@@ -74,7 +74,7 @@ impl PageView {
     }
 
     /// Gives the page its own control keys when several pages share a window.
-    #[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
+    #[cfg(feature = "page-viewer")]
     pub(crate) fn set_root(&mut self, root: String) {
         self.root = root;
         self.prepare();

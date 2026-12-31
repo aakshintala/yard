@@ -164,7 +164,7 @@ On pull requests **and main**, app.yml runs the app's suite in four parts (t-316
 | `app-build` | the test archive and full filtered test list | |
 | `app-tests (1)` to `(3)` | the non-`live-build` tests, `--partition hash:<n>/3` | `app-build` |
 | `app-tests (4)` | the `live-build` group, after building its live-test programs | `app-build` |
-| `app-lint` | fmt, clippy, the three Python tests, the web build and browser test | |
+| `app-lint` | fmt, clippy and the independent Python safeguards | |
 | `app` | joins reports, checks quarantine entries against the list and requires every job above to succeed | all of them |
 
 The non-web CI and nextest profile safeguards are checked by `app/tests/test_ci_safeguards.py`, independently of the web-build test.
