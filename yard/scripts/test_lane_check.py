@@ -45,6 +45,7 @@ class LaneCheck(unittest.TestCase):
         cases = [
             ("yard/docs/spec.md", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt"}),
             ("app/src/a.rs", "Darwin", {"repo-checks", "quarantine", "app-fmt", "app-clippy", "app-ios", "app-tests", "fmt", "clippy"}),
+            ("app/src/a.rs", "Linux", {"repo-checks", "quarantine", "app-fmt", "app-clippy", "fmt", "clippy"}),
             ("yard/console/fixtures/a.json", "Linux", {"repo-checks", "quarantine", "app-fmt", "app-clippy", "fmt", "console"}),
             ("yard/docs/design/console-api.md", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "console"}),
             ("yard/docs/design/app.md", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "console"}),
@@ -75,6 +76,41 @@ class LaneCheck(unittest.TestCase):
                                 env=self.env, capture_output=True, text=True, check=True).stdout
         self.assertIn("would run clippy:", output)
         self.assertIn("would run clippy-macos:", output)
+
+    def test_non_rust_deletion_selects_clippy(self):
+        notes = self.root / "yard/notes.txt"
+        notes.write_text("notes")
+        self.git("add", ".")
+        self.git("commit", "-qm", "notes")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        notes.unlink()
+        self.assertIn("would run clippy:", self.run_check())
+
+    def test_large_old_target_os_selects_macos_clippy(self):
+        source = self.root / "yard/target.rs"
+        source.write_text('#[cfg(target_os = "macos")]\n' + "// padding\n" * 200000)
+        self.git("add", ".")
+        self.git("commit", "-qm", "source")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        source.write_text("// removed the condition\n")
+        self.assertIn("would run clippy-macos:", self.run_check("yard/target.rs"))
+
+    def test_empty_arrays_on_clean_tree_and_darwin(self):
+        env = dict(self.env, LOCAL_CHECK_OS="Darwin")
+        env.pop("CARGO_TARGET_DIR", None)
+        clean = subprocess.run(["bash", "yard/scripts/lane-check.sh", "--dry-run"], cwd=self.root,
+                               env=env, capture_output=True, text=True)
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        (self.root / "yard/scripts/quarantine-skips.sh").write_text("#!/bin/sh\nexit 0\n")
+        app = subprocess.run(["bash", "yard/scripts/lane-check.sh", "app/src/a.rs"], cwd=self.root,
+                             env=env, capture_output=True, text=True)
+        # The fake repo check fails deliberately; every app part must still run.
+        self.assertEqual(app.returncode, 1, app.stderr)
+        self.assertIn("local-check: app-clippy ok ", app.stdout)
+        self.assertIn("local-check: app-ios ok ", app.stdout)
+        self.assertIn("local-check: app-tests ok ", app.stdout)
+        self.assertIn("ran cargo test --locked --no-fail-fast --", app.stdout)
+        self.assertNotIn("unbound variable", app.stderr)
 
     def test_failure_continues_when_executed_from_main_contents(self):
         command = 's="$(git show origin/main:yard/scripts/lane-check.sh)" && bash -c "$s" lane-check'

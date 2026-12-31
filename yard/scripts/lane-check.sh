@@ -21,7 +21,7 @@ else
   if [ -n "$(git diff --name-only --diff-filter=DR "$base")" ]; then deleted=1; fi
 fi
 app=0 app_clippy=0 console=0 eval_tests=0 deploy=0 setup=0 clippy=$deleted macos=0
-for path in "${paths[@]}"; do
+for path in ${paths[@]+"${paths[@]}"}; do
   case "$path" in app/*) app=1; app_clippy=1 ;; yard/console/fixtures/*) app_clippy=1 ;; esac
   case "$path" in yard/console/*|yard/docs/design/console-api.md|yard/docs/design/app.md) console=1 ;; esac
   case "$path" in yard/eval/*) eval_tests=1 ;; esac
@@ -30,7 +30,7 @@ for path in "${paths[@]}"; do
   if [ "${LOCAL_CHECK_OS:-$(uname -s)}" = Linux ]; then
     case "$path" in yard/*.rs)
       if { [ -f "$path" ] && grep -q target_os "$path"; } ||
-         { [ -n "$base" ] && git show "$base:$path" 2>/dev/null | grep -q target_os; }; then macos=1; fi ;;
+         { [ -n "$base" ] && git show "$base:$path" 2>/dev/null | grep target_os >/dev/null; }; then macos=1; fi ;;
     esac
   fi
 done
@@ -73,16 +73,16 @@ app_tests() {
   local -a skips=()
   out="$(bash "$root/yard/scripts/quarantine-skips.sh" app)" || return 1
   while IFS= read -r arg; do [ -n "$arg" ] && skips+=("$arg"); done <<<"$out"
-  cargo test --locked --no-fail-fast -- "${skips[@]}"
+  cargo test --locked --no-fail-fast -- ${skips[@]+"${skips[@]}"}
 }
 app_env=()
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then app_env=(env "CARGO_TARGET_DIR=${CARGO_TARGET_DIR%/}/app"); fi
 part repo-checks . sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic
 part quarantine . bash yard/scripts/quarantine-check.sh
 part app-fmt app cargo fmt --check
-if [ "$app_clippy" = 1 ]; then part app-clippy app "${app_env[@]}" cargo clippy --locked --all-targets -- -D warnings; fi
+if [ "$app_clippy" = 1 ]; then part app-clippy app ${app_env[@]+"${app_env[@]}"} cargo clippy --locked --all-targets -- -D warnings; fi
 if [ "$app" = 1 ] && [ "${LOCAL_CHECK_OS:-$(uname -s)}" = Darwin ]; then
-  part app-ios app "${app_env[@]}" cargo check --locked --target aarch64-apple-ios
+  part app-ios app ${app_env[@]+"${app_env[@]}"} cargo check --locked --target aarch64-apple-ios
   # Functions cannot be run through env; set the target inside a subshell instead.
   app_tests_env() { if [ -n "${CARGO_TARGET_DIR:-}" ]; then export CARGO_TARGET_DIR="${CARGO_TARGET_DIR%/}/app"; fi; app_tests; }
   part app-tests app app_tests_env
