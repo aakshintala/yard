@@ -64,6 +64,62 @@ fn empty_part_survives_filling_when_another_part_fails() {
     );
 }
 
+/// Builds by model A: $2.50 and one with no cost today, $1.25 yesterday, and $99 eight days ago.
+fn spent(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "INSERT INTO jobs(kind,key,started_at,ended_at,model,cost_usd,caller) VALUES
+         ('build','a',1,unixepoch('now')*1000,'A',2.5,'test'),
+         ('build','b',1,unixepoch('now','-1 day')*1000,'A',1.25,'test'),
+         ('build','c',1,unixepoch('now')*1000,'A',NULL,'test'),
+         ('build','d',1,unixepoch('now','-8 days')*1000,'A',99,'test');",
+    )
+    .unwrap();
+}
+
+/// A dashboard that states a wrong or unlabelled cost misleads the owner on spend.
+#[test]
+fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
+    let json = crate::briefs::SPEND_PAGE.split("```json\n").nth(1).unwrap();
+    let page = parse(json.split("\n```").next().unwrap().as_bytes()).unwrap();
+    let (dir, store) = disk();
+    let values = |page: &serde_json::Value| -> Vec<serde_json::Value> {
+        assert_eq!(page["errors"], serde_json::json!({}), "{page}");
+        let items = page["parts"][0]["items"].as_array().unwrap();
+        items.iter().map(|i| i["value"].clone()).collect()
+    };
+    assert_eq!(
+        serde_json::json!(values(&fill(&page, &store))),
+        serde_json::json!([0.0, 0.0, "No merges", 0, 0.0])
+    );
+
+    let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
+    spent(&conn);
+    let ticket = crate::store::testing::ticket(&store, "merged", &[]).id;
+    conn.execute(
+        "INSERT INTO events (ticket_id, name, payload, at)
+         VALUES (?1, 'merge.done', '{}', unixepoch('now','-1 day')*1000)",
+        [ticket.0],
+    )
+    .unwrap();
+    let filled = fill(&page, &store);
+    assert_eq!(
+        serde_json::json!(values(&filled)),
+        serde_json::json!([2.5, 1.25 / 7.0, 1.25, 1, 1.0])
+    );
+    let bars = filled["parts"][1]["bars"].as_array().unwrap();
+    assert_eq!(bars.len(), 8);
+    assert_eq!(
+        (&bars[6]["value"], &bars[7]["value"]),
+        (&1.25.into(), &2.5.into())
+    );
+    for (part, name) in [(3, "A"), (5, "build")] {
+        assert_eq!(
+            filled["parts"][part]["rows"],
+            serde_json::json!([{"name": name, "today": 2.5, "week": 1.25, "missing": 1.0}])
+        );
+    }
+}
+
 #[test]
 fn guide_examples_check_and_spend_fills() {
     let guide = crate::briefs::PAGES_GUIDE;
@@ -80,12 +136,12 @@ fn guide_examples_check_and_spend_fills() {
         .collect();
     let (dir, store) = disk();
     let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
-    conn.execute_batch("INSERT INTO jobs(kind,key,started_at,model,cost_usd,caller) VALUES ('build','a',unixepoch('now','start of day')*1000,'A',2.5,'test'),('build','b',unixepoch('now','start of day','-1 day')*1000,'A',1.25,'test'),('build','c',unixepoch('now','start of day')*1000,'A',NULL,'test'),('build','d',unixepoch('now','start of day','-8 days')*1000,'A',99,'test');").unwrap();
+    spent(&conn);
     let filled = fill(&pages[1], &store);
     assert_eq!(filled["filled_at"], 1234);
     assert_eq!(
         filled["parts"][0]["rows"],
-        serde_json::json!([{"model":"A","today":2.5,"previous_seven_days":1.25,"missing_cost":1}])
+        serde_json::json!([{"model":"A","today":2.5,"previous_seven_days":1.25,"missing_cost":1.0}])
     );
     conn.execute_batch("INSERT INTO jobs(kind,key,started_at,model,cost_usd,caller) VALUES ('build','old',unixepoch('2000-01-02')*1000,'B',1,'test');").unwrap();
     let days = fill(&pages[2], &store);

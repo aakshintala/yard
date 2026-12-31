@@ -7,7 +7,9 @@
 //! the owner in and issues flywheel a role token. It prints two lines: the session token the app
 //! sends as its bearer token, and the role token `yard post` sends as flywheel, which changes the
 //! store while `yardd` runs (`yardd` is then its one writer). `app_store <dir> pause` changes
-//! the stored pause only while the daemon is stopped, for the app's recovery journey.
+//! the stored pause only while the daemon is stopped, for the app's recovery journey, and
+//! `app_store <dir> page <name> <file>` keeps a page as flywheel then: `yardd` takes any caller
+//! under its own uid for admin, which may keep no page.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,6 +57,15 @@ fn main() {
         store
             .pause_as_owner("Changed while down")
             .expect("the pause is stored");
+        return;
+    }
+    if let [dir, action, name, file] = &args[..]
+        && action == "page"
+    {
+        let page = std::fs::read_to_string(file).expect("the page");
+        open(Path::new(dir))
+            .put_live_page(name, &page, "flywheel")
+            .expect("the page is kept");
         return;
     }
     let [dir, port] = &args[..] else {

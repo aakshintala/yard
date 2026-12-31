@@ -38,6 +38,7 @@ use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, ke
 
 mod journey;
 mod message_journeys;
+mod pages_journey;
 
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {

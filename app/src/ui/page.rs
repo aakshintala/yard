@@ -1,6 +1,6 @@
 //! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
-//! the state that holds the [`PageView`]; only the opt-in inspection window shows one today. Tables are in
-//! `page/table.rs` and diagrams in `page/graph.rs`.
+//! the state that holds the [`PageView`]: the Pages screen (`pages.rs`) and the opt-in inspection
+//! window. Tables are in `page/table.rs` and diagrams in `page/graph.rs`.
 
 use std::collections::HashMap;
 
@@ -31,6 +31,8 @@ pub(crate) struct PageView {
     page: Page,
     /// Prefix for this page's controls, unique within its host.
     root: String,
+    /// A line under a part that the last fill failed, by the part's place.
+    notes: HashMap<String, String>,
     /// The folds pressed, by their place in the page.
     open: HashMap<String, bool>,
     /// Each diff part's rows, by its place.
@@ -57,6 +59,7 @@ impl PageView {
         let mut view = PageView {
             page,
             root: "page".into(),
+            notes: HashMap::new(),
             open: HashMap::new(),
             diffs: HashMap::new(),
             tables: HashMap::new(),
@@ -71,6 +74,23 @@ impl PageView {
     pub(crate) fn update(&mut self, page: Page) {
         self.page = page;
         self.prepare();
+    }
+
+    /// Says under each part named in `notes`, by its path as `parts[1].parts[0]`, what is wrong
+    /// with the figures it still shows.
+    pub(crate) fn set_notes(&mut self, notes: impl IntoIterator<Item = (String, String)>) {
+        self.notes = notes
+            .into_iter()
+            .map(|(path, note)| {
+                let mut at = self.root.clone();
+                for n in path.split(|c: char| !c.is_ascii_digit()) {
+                    if !n.is_empty() {
+                        at = format!("{at}.{n}");
+                    }
+                }
+                (at, note)
+            })
+            .collect();
     }
 
     /// Gives the page its own control keys when several pages share a window.
@@ -421,7 +441,13 @@ where
             },
             Part::Graph { nodes, edges, .. } => self.graph(nodes, edges, &at),
         };
-        col().key(at).w_full().min_w(0.0).child(el)
+        let note = (self.get)(self.s).notes.get(&at);
+        col()
+            .key(at)
+            .w_full()
+            .min_w(0.0)
+            .child(el)
+            .children(note.map(|note| col().w_full().pt(6.0).child(failed(note, self.k))))
     }
 
     fn markdown(&self, source: &str) -> El {

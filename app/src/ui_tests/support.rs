@@ -444,6 +444,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "bar-tickets",
         "home-new",
         "home-tickets",
+        "home-pages",
         "home-system",
         "new-channel",
         "new-channel-name",

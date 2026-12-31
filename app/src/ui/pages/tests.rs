@@ -1,0 +1,183 @@
+//! Pages on the fake console: when it reads, and what a read leaves of what the reader did.
+
+use std::sync::Arc;
+
+use rune::Runtime;
+use serde_json::json;
+
+use super::settled;
+use crate::fixtures::Fake;
+use crate::ui::{State, home};
+use crate::ui_tests::*;
+
+const COST: &str = "/api/pages/cost";
+/// The console's time in its fixtures' answers.
+const FILLED: i64 = 1_796_213_400_000;
+
+/// The page `cost`: a table of 200 runs whose figures all rise by `extra`.
+fn cost(extra: u64, change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let rows: Vec<_> = (0..200)
+        .map(|i| json!([format!("run-{i}"), i + extra]))
+        .collect();
+    let mut live = json!({
+        "name": "cost", "role": "flywheel", "revision": 1, "created_at": 1, "updated_at": 1,
+        "role_configured": true, "filling": false, "refresh_secs": 60, "failure": null,
+        "failures": {},
+        "page": {"v": 1, "title": "Spend", "filled_at": FILLED, "errors": {}, "parts": [
+            {"type": "text", "text": "At list price."},
+            {"type": "table", "id": "runs", "search": true, "columns": [
+                {"id": "run", "title": "Run"},
+                {"id": "n", "title": "Spent", "kind": "number"},
+            ], "rows": rows},
+            {"type": "code", "text": "line\n".repeat(80)},
+        ]},
+    });
+    change(&mut live);
+    live.to_string()
+}
+
+fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+/// Presses the Pages row, which the left column may hold below its fold.
+fn press_pages(rt: &mut Runtime<State>) {
+    rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-pages"));
+    rt.frame(1.0 / 60.0);
+    click(rt, "home-pages");
+}
+
+fn opened(fake: &Arc<Fake>) -> Runtime<State> {
+    let mut rt = home_on(fake, MAC);
+    press_pages(&mut rt);
+    until(&mut rt, settled);
+    click(&mut rt, "pages-open-cost");
+    until(&mut rt, settled);
+    rt
+}
+
+fn asked(fake: &Fake, path: &str) -> usize {
+    fake.asked().iter().filter(|u| u.ends_with(path)).count()
+}
+
+fn shows(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t.contains(words))
+}
+
+/// The next read due, landed.
+fn a_minute_on(rt: &mut Runtime<State>) {
+    rt.frame(61.0);
+    until(rt, settled);
+}
+
+/// Losing the reader's place each minute makes a live page unreadable; a failure that hides its
+/// age passes old figures off as new ones.
+#[test]
+fn new_figures_keep_the_search_and_scroll_and_a_failure_keeps_the_old_ones_with_their_time() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(COST, cost(0, |_| ()));
+    let mut rt = opened(&fake);
+    assert!(shows(&rt, "Flywheel · Figures from"), "{:?}", texts(&rt));
+    click(&mut rt, "page.1.search");
+    press(&mut rt, rune::Key::Text("run-19".into()));
+    assert!(shows(&rt, "run-199") && !shows(&rt, "run-20"));
+    let [x, y, w, h] = rect(&rt, "pages-scroll-cost");
+    rt.wheel(x + w / 2.0, y + h - 10.0, -120.0);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let before = rect(&rt, "page.1.search");
+    assert!(before[1] < y, "the page scrolled: {before:?}");
+
+    fake.serve(COST, cost(5000, |_| ()));
+    a_minute_on(&mut rt);
+    assert!(
+        shows(&rt, "5199") && !shows(&rt, "run-20"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert_eq!(rect(&rt, "page.1.search"), before);
+
+    fake.serve(
+        COST,
+        cost(5000, |live| {
+            live["failures"] = json!({"parts[1]": {"error": "too slow", "figures_at": FILLED}});
+        }),
+    );
+    a_minute_on(&mut rt);
+    assert!(shows(&rt, "5199"));
+    assert!(
+        shows(&rt, "Not refreshed: too slow. These figures are from"),
+        "{:?}",
+        texts(&rt)
+    );
+
+    fake.serve(
+        COST,
+        cost(0, |live| {
+            live["role_configured"] = false.into();
+            live["page"] = serde_json::Value::Null;
+        }),
+    );
+    a_minute_on(&mut rt);
+    assert!(shows(&rt, "no longer a role here") && !shows(&rt, "5199"));
+}
+
+/// `yardd` runs a page's queries when it is read, so a page nobody looks at must not be read.
+#[test]
+fn a_page_is_read_each_minute_while_shown_and_never_once_left() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(COST, cost(0, |_| ()));
+    let mut rt = opened(&fake);
+    assert_eq!(asked(&fake, COST), 1);
+    rt.frame(30.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(asked(&fake, COST), 1);
+    a_minute_on(&mut rt);
+    assert_eq!(asked(&fake, COST), 2);
+    click(&mut rt, "pages-reload");
+    until(&mut rt, settled);
+    assert_eq!(asked(&fake, COST), 3);
+
+    click(&mut rt, "home-tickets");
+    for _ in 0..3 {
+        rt.frame(61.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(asked(&fake, COST), 3);
+}
+
+/// Pages is the owner's to turn off, and is not for iPhone until it is measured there.
+#[test]
+fn pages_is_not_offered_or_read_when_off_or_on_iphone() {
+    let off = Arc::new(Fake::console());
+    let nav = include_str!("../../../../yard/console/fixtures/nav.json");
+    let mut nav: serde_json::Value = serde_json::from_str(nav).unwrap();
+    nav["pages"] = false.into();
+    off.serve("/api/nav", nav.to_string());
+    for (fake, size) in [(off, MAC), (Arc::new(Fake::console()), PHONE)] {
+        let mut rt = home_on(&fake, size);
+        assert!(has(&rt, "home-tickets") && !has(&rt, "home-pages"));
+        if size == PHONE {
+            rt.update(|st, _| super::open(st));
+            rt.frame(1.0 / 60.0);
+            assert!(!has(&rt, "pages-page"));
+        }
+        assert_eq!(asked(&fake, "/api/pages"), 0);
+    }
+}
+
+#[test]
+fn the_list_and_an_open_page_are_drawn() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home_on(&fake, MAC);
+    press_pages(&mut rt);
+    until(&mut rt, settled);
+    compare(&mut rt, "pages");
+    click(&mut rt, "pages-open-cost");
+    until(&mut rt, settled);
+    compare(&mut rt, "pages-open");
+}

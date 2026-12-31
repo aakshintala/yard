@@ -11,6 +11,7 @@
 //! reads `journal` only through the view `journal_own`. Its query reads
 //! `decisions` through a view of that name, without the words of a
 //! recorder-only record another role wrote (identities.md section 4a).
+//! Figures no listed table holds have views of their own (`figures`).
 //! A query's `'t-N'` compared with a ticket id reads as `N` (`ticket_ids`).
 //!
 //! Edit it for: What can be searched or queried (`docs/design/roles.md`,
@@ -26,8 +27,10 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 
+mod figures;
 mod ticket_ids;
 
+use self::figures::FIGURE_VIEWS;
 use super::{Store, StoreError};
 use crate::values::ids::{TicketId, Timestamp};
 
@@ -345,6 +348,12 @@ fn refused(
             if (view && db.is_none_or(|db| db == "temp"))
                 || (db == Some("temp") && QUERY_ALIASES.iter().any(|(name, _, _)| *name == table))
             {
+                return None;
+            }
+            if db.is_none_or(|db| db == "temp") && FIGURE_VIEWS.iter().any(|v| table == v.name) {
+                return None;
+            }
+            if table == "quota_readings" && context.accessor == Some(figures::QUOTA) {
                 return None;
             }
             if table == "github_calls" {
@@ -720,6 +729,10 @@ fn schema_on(conn: &Connection, reader: Option<&str>) -> Result<Vec<QueryTable>,
             columns,
         });
     }
+    tables.extend(FIGURE_VIEWS.iter().map(|view| QueryTable {
+        name: view.name.to_string(),
+        columns: view.columns.iter().map(|c| c.to_string()).collect(),
+    }));
     Ok(tables)
 }
 
@@ -796,6 +809,9 @@ fn run_query_try(
              CREATE TEMP VIEW {SESSION_EVENTS_VIEW} AS SELECT * FROM {events};
              "
         ))?;
+        for view in &FIGURE_VIEWS {
+            conn.execute_batch(&format!("CREATE TEMP VIEW {} AS {}", view.name, view.sql))?;
+        }
         if aliases {
             for table in [
                 "posts",

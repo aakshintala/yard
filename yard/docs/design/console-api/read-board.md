@@ -124,6 +124,7 @@ Fixture: `fixtures/nav.json`.
 | `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it (identities.md section 4a), as its confirm card in Needs you or in Settings | decisions, decision_events |
 | `merged_today` | integer | Tickets merged today | events |
 | `open_tickets` | integer | Tickets not closed, in every repo, blocked and held ones included: the count Home draws beside Tickets, so it need not read `GET /api/tickets` (t-1095) | tickets.state |
+| `pages` | boolean | Whether live pages are on (`service.pages`): the app offers Pages only when it is true ([pages.md](../pages.md)) | the config in force |
 | `works[].slug`, `works[].name` | string | The channels | works |
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
 | `works[].keeper`, `works[].kind` | null, string | Compatibility fields: always `null` and `"work"` | constants |

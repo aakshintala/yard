@@ -61,18 +61,21 @@ pub mod tickets;
 /// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
 /// `pub struct Variant` and `pub fn view(&Variant, &Kit, back: bool, &Device) -> El`; `back` is true when a
 /// screen is under it on the stack. A new screen adds two lines: `pub mod <module>;` above, and
-/// `Variant: module` here.
+/// `Variant: module` here. After the `;` are the screens whose content `State` holds, drawn by
+/// `view(&State, &Kit, back, &Device)`.
 macro_rules! screens {
-    ($($variant:ident: $module:ident),* $(,)?) => {
+    ($($variant:ident: $module:ident),* ; $($held:ident: $from:ident),* $(,)?) => {
         // The stack holds few screens; their size does not matter.
         #[allow(clippy::large_enum_variant)]
         pub(crate) enum Screen {
             $($variant($module::$variant),)*
+            $($held($from::$held),)*
         }
 
-        fn draw(screen: &Screen, k: &Kit, back: bool, device: &Device) -> El {
+        fn draw(st: &State, screen: &Screen, k: &Kit, back: bool, device: &Device) -> El {
             match screen {
                 $(Screen::$variant(s) => $module::view(s, k, back, device),)*
+                $(Screen::$held(_) => $from::view(st, k, back, device),)*
             }
         }
 
@@ -80,6 +83,7 @@ macro_rules! screens {
         fn name(screen: &Screen) -> &'static str {
             match screen {
                 $(Screen::$variant(_) => stringify!($variant),)*
+                $(Screen::$held(_) => stringify!($held),)*
             }
         }
     };
@@ -112,7 +116,8 @@ screens! {
     TextFile: text_file,
     Recent: recent,
     TicketSheet: ticket_sheet,
-    Tickets: tickets,
+    Tickets: tickets;
+    Pages: pages,
 }
 
 mod about;
@@ -149,13 +154,12 @@ mod needs;
 mod new_thread;
 mod notify;
 mod owner_cards;
-// Only the feature-gated inspection window draws a page today.
-#[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
 mod page_frame;
 #[cfg(feature = "page-viewer")]
 pub mod page_viewer;
+mod pages;
 mod pause;
 mod phone_box;
 mod placement;
