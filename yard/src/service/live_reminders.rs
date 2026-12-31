@@ -30,6 +30,9 @@ pub(crate) fn start(store: &Store, config: &Config, version: &str) -> Result<(),
             let path = config
                 .clones
                 .join(crate::ports::git::live::repo_path(repo).map_err(|e| e.to_string())?);
+            if !path.is_dir() {
+                return Err("yard's own clone is missing or unreadable".into());
+            }
             let worktree = Worktree {
                 path,
                 branch: configured.base_branch.clone(),
