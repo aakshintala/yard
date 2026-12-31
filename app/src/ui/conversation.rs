@@ -218,6 +218,7 @@ pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit
     };
     (!working.is_empty() || !machines.is_empty()).then(|| {
         let mut out = col()
+            .key("thread-activity-foot")
             .w_full()
             .pt(12.0)
             .gap(8.0)
@@ -232,12 +233,12 @@ pub(crate) fn activity(thread: &crate::client::thread::Thread, now: i64, k: &Kit
     })
 }
 
-/// A line per session, whose route never changes, then one per machine the thread now selects,
-/// with its roles: a role's next session goes there, whatever its sessions run on.
+/// Exceptional session routes, then saved selections that differ from the role default.
 fn machine_lines(machines: &[InThread]) -> Vec<String> {
     let mut out: Vec<String> = machines
         .iter()
         .flat_map(|m| m.sessions.iter().map(|s| (&m.role, s)))
+        .filter(|(_, s)| s.machines.needs_words())
         .map(|(role, s)| {
             format!(
                 "{} A-{} · {}",
@@ -249,6 +250,9 @@ fn machine_lines(machines: &[InThread]) -> Vec<String> {
         .collect();
     let mut now: Vec<(String, Vec<String>)> = Vec::new();
     for m in machines {
+        if m.saved_override.is_none() || m.saved_override == m.default_host {
+            continue;
+        }
         let (host, name) = (m.selected(), home::name(&m.role));
         match now.iter_mut().find(|(h, _)| *h == host) {
             Some((_, names)) => names.push(name),
