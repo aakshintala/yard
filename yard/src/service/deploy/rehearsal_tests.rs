@@ -51,8 +51,14 @@ fn each_answer_of_the_command_is_read_and_said_in_one_line() {
             "Rehearsal failed: new-kind: it broke (total 0.9 s, no migration, copy.db.zst, 41 min old)",
         ),
         (
-            "echo 'unexpected argument' >&2; exit 2".to_string(),
+            // Word for word what a yardd without the command says.
+            r#"printf '%s\n' "error: unexpected argument 'rehearse' found" '' 'Usage: yardd [OPTIONS]' >&2; exit 2"#.to_string(),
             "not rehearsed: this build cannot",
+        ),
+        (
+            // One that has it, and refuses what it was given.
+            r#"printf '%s\n' "error: unexpected argument '--config' found" '' 'Usage: yardd rehearse' >&2; exit 2"#.to_string(),
+            "Rehearsal failed: no-answer: it ended without a report (exit status: 2): error: unexpected argument '--config' found",
         ),
         (
             "echo 'out of luck' >&2; exit 1".to_string(),
@@ -88,10 +94,9 @@ fn a_rehearsal_waits_for_one_that_still_cleans_up() {
     assert!(matches!(state, State::Passed(_)), "{state:?}");
 }
 
-/// A stop asks the command to end, so it cleans up after itself; one over the
-/// limit that does not listen is killed.
+/// A stop asks the command to end, so it cleans up after itself.
 #[test]
-fn a_stopped_rehearsal_is_told_to_end_and_a_deaf_one_is_killed() {
+fn a_stopped_rehearsal_is_told_to_end() {
     let dir = TempDir::new("rehearsal", "stopped");
     let path = yardd(
         &dir,
@@ -121,18 +126,35 @@ fn a_stopped_rehearsal_is_told_to_end_and_a_deaf_one_is_killed() {
     assert_eq!(state, State::Stopped);
     assert!(dir.path().join("cleaned").exists());
     assert_eq!(shown(&database, 7, true), Some(State::Stopped));
+}
 
+/// At the limit the command dies with all it started, though it is stopped
+/// and so is the start, which is in a group of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn at_the_limit_a_hung_rehearsal_and_all_it_started_are_killed() {
+    assert_eq!(LIMITS.whole, Duration::from_secs(300));
+    let dir = TempDir::new("rehearsal", "hung");
     let limits = Limits {
-        whole: Duration::ZERO,
-        ending: Duration::from_millis(200),
+        whole: Duration::from_secs(3),
         ..SHORT
     };
-    let deaf = "trap '' TERM; exec sleep 600";
-    let state = ran(&dir, deaf, &limits, &AtomicBool::new(false));
-    assert!(
-        describe(&state).contains("did not end by itself"),
-        "{state:?}"
+    // The start has a child too, as when it compresses a copy.
+    let hung = r#"setsid sh -c 'sleep 600 & echo $! $$ > pids.new; mv pids.new pids; kill -STOP $$' &
+        while ! [ -e pids ]; do sleep 0.01; done
+        kill -STOP $$"#;
+    let state = ran(&dir, hung, &limits, &AtomicBool::new(false));
+    assert_eq!(
+        describe(&state),
+        "Rehearsal failed: timed-out: it still ran after 3 s, so it and all it started were killed"
     );
+    let pids = std::fs::read_to_string(dir.path().join("pids")).unwrap();
+    assert_eq!(pids.split_whitespace().count(), 2);
+    for pid in pids.split_whitespace() {
+        let runs = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.contains(") Z "));
+        assert!(!runs, "{pid} still runs");
+    }
 }
 
 /// A yardd that dies takes the command with it: the signal comes as the

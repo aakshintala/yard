@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::config_check::reading;
 use crate::config::Live;
+use crate::ports::job_runner::live::kill_tree;
 use crate::service::rehearse::{self, Backup};
 
 /// Runs the rehearsal of the `yardd` at the path until it ends or the flag
@@ -29,18 +30,22 @@ pub(super) type Rehearse = Arc<dyn Fn(&Path, &AtomicBool) -> State + Send + Sync
 /// How often a running rehearsal is looked at.
 const POLL: Duration = Duration::from_millis(100);
 
-/// The exit code of a build that does not know the command.
-const UNKNOWN_COMMAND: i32 = 2;
+/// The exit code of a build that refuses its arguments.
+const BAD_ARGUMENTS: i32 = 2;
+
+/// What a build from before the command says of it on stderr. A build that has
+/// the command never calls its name unexpected, only what follows it.
+const UNKNOWN_COMMAND: &str = "error: unexpected argument 'rehearse' found";
 
 /// The lowest priority a process can have.
 const NICE: libc::c_int = 19;
 
-/// How long each part may take. The command keeps the five minutes itself;
-/// these hold for one that does not.
+/// How long each part may take.
 struct Limits {
-    /// From the command's start until it is told to end.
+    /// From the command's start until it and all it started are killed. The
+    /// command ends itself a little sooner, so this is for one that hangs.
     whole: Duration,
-    /// From then until it is killed.
+    /// From a stop, which tells the command to end, until it is killed.
     ending: Duration,
     /// How long another rehearsal on this store is waited for: one that a
     /// stopped deploy or an ended yardd left is still cleaning up.
@@ -50,9 +55,9 @@ struct Limits {
 }
 
 const LIMITS: Limits = Limits {
-    whole: rehearse::LIMIT.saturating_add(Duration::from_secs(30)),
+    whole: rehearse::WHOLE,
     ending: Duration::from_secs(25),
-    busy: rehearse::LIMIT.saturating_add(Duration::from_secs(30)),
+    busy: rehearse::WHOLE.saturating_add(Duration::from_secs(30)),
     again: Duration::from_secs(2),
 };
 
@@ -63,7 +68,8 @@ pub(crate) enum State {
     Running,
     Passed(Measured),
     Failed {
-        /// The command's own word for it, or `no-answer`.
+        /// The command's own word for it, `timed-out` when it had to be killed
+        /// at the limit, or `no-answer`.
         reason: String,
         detail: String,
         /// Absent when the command gave no report.
@@ -271,12 +277,12 @@ fn once(yardd: &Path, config: &Path, limits: &Limits, cancelled: &AtomicBool) ->
     if cancelled.load(Ordering::Acquire) {
         return State::Stopped;
     }
+    let began = Instant::now();
     let mut child = match spawn(yardd, config) {
         Ok(child) => child,
         Err(error) => return State::no_answer(format!("it did not start: {error}")),
     };
     let (out, err) = (reading(child.stdout.take()), reading(child.stderr.take()));
-    let began = Instant::now();
     let mut told: Option<Instant> = None;
     let status = loop {
         match child.try_wait() {
@@ -287,26 +293,30 @@ fn once(yardd: &Path, config: &Path, limits: &Limits, cancelled: &AtomicBool) ->
                 return State::no_answer(format!("it could not be waited for: {error}"));
             }
         }
-        match told {
-            None if cancelled.load(Ordering::Acquire) || began.elapsed() >= limits.whole => {
-                // SAFETY: a signal to the child, which is not yet waited for.
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-                told = Some(Instant::now());
+        let late = began.elapsed() >= limits.whole;
+        if late || told.is_some_and(|at| at.elapsed() >= limits.ending) {
+            kill(&mut child);
+            if cancelled.load(Ordering::Acquire) {
+                return State::Stopped;
             }
-            Some(at) if at.elapsed() >= limits.ending => {
-                kill(&mut child);
-                break ExitStatus::default();
-            }
-            _ => {}
+            let limit = limits.whole.as_secs();
+            return State::Failed {
+                reason: "timed-out".to_string(),
+                detail: format!(
+                    "it still ran after {limit} s, so it and all it started were killed"
+                ),
+                measured: None,
+            };
+        }
+        if told.is_none() && cancelled.load(Ordering::Acquire) {
+            // SAFETY: a signal to the child, which is not yet waited for.
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            told = Some(Instant::now());
         }
         std::thread::sleep(POLL);
     };
     if cancelled.load(Ordering::Acquire) {
         return State::Stopped;
-    }
-    if told.is_some() {
-        let limit = limits.whole.as_secs();
-        return State::no_answer(format!("it did not end by itself in {limit} seconds"));
     }
     answer(status, &text(out), &text(err))
 }
@@ -344,12 +354,19 @@ fn spawn(yardd: &Path, config: &Path) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// Kill the command. The start it rehearses then finds its pipe closed and
-/// kills itself and all it started, for which it is given a moment.
+/// Kill the command and all it started, and give them a moment to be gone, so
+/// that their directory can be removed. One the disk holds may stay longer.
 fn kill(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-    std::thread::sleep(Duration::from_secs(1));
+    let tree = kill_tree(child.id() as i32);
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        let ended = !matches!(child.try_wait(), Ok(None));
+        // SAFETY: signal 0 only asks whether the process is there.
+        if ended && tree.iter().all(|pid| unsafe { libc::kill(*pid, 0) } != 0) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// What a pipe held, without waiting on a process that kept it open.
@@ -366,7 +383,9 @@ fn text(thread: JoinHandle<Vec<u8>>) -> Vec<u8> {
 
 /// What the ended command's exit and output mean.
 fn answer(status: ExitStatus, out: &[u8], err: &[u8]) -> State {
-    if status.code() == Some(UNKNOWN_COMMAND) && out.is_empty() {
+    let err = String::from_utf8_lossy(err);
+    let unknown = err.lines().any(|line| line.trim() == UNKNOWN_COMMAND);
+    if status.code() == Some(BAD_ARGUMENTS) && out.is_empty() && unknown {
         return State::Cannot;
     }
     match serde_json::from_slice::<Said>(out) {
@@ -381,8 +400,12 @@ fn answer(status: ExitStatus, out: &[u8], err: &[u8]) -> State {
             measured: Some(measured),
         },
         _ => {
-            let err = String::from_utf8_lossy(err);
-            let last = err.lines().rev().find(|line| !line.trim().is_empty());
+            // Refused arguments are named first, before the usage.
+            let mut said = err.lines().filter(|line| !line.trim().is_empty());
+            let last = match status.code() {
+                Some(BAD_ARGUMENTS) => said.next(),
+                _ => said.next_back(),
+            };
             State::no_answer(format!(
                 "it ended without a report ({status}): {}",
                 last.unwrap_or("it gave no reason")
