@@ -20,6 +20,9 @@
   The note is kept with the app's settings, by thread and question, through leaving the thread and the app, and clears once a read shows the card answered, expired or closed, except after a refused close (below), or when a taken write sent an earlier version of the note: the newer note stays while the thread is open.
   The field is read-only while its close or answer is in flight, and editable again if that write fails.
   The same on the Mac and iPhone, in a thread and in a card shown on Home.
+- A thread may hold several open questions (console-api.md, One question's own state; t-3351).
+  Each card is live, with its own pick, note and buttons, whichever was asked last, and writes by its own post's id.
+  A press on a question in Needs you or on its notification opens the thread with that card in sight.
 - A question to the owner can be closed with only a note (console-api.md, The question card; t-1576), on the Mac and iPhone, in a thread and on a card shown on Home.
   It asks for no confirm sheet or Face ID: it approves nothing.
   - Question card: with text in the note and no option picked, "Close with note" stands at the right of the foot, where "Send answer" stands.

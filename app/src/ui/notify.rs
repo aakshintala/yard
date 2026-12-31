@@ -362,7 +362,7 @@ fn forget(st: &mut State) {
 }
 
 /// A press on a notification: the confirm card of the record it names, in Needs you; else its
-/// thread, or Home when it names none. An id means something only to the console that sent it,
+/// thread, at the question inside it that it names, or Home when it names no thread. An id means something only to the console that sent it,
 /// and a press that may be another console's opens Home rather than that id on the wrong one. A
 /// notification names the device registration it was sent to: it is this console's when that id
 /// is one kept for it and none kept for another console (each console counts its own ids,
@@ -371,6 +371,7 @@ fn forget(st: &mut State) {
 pub(super) fn pressed(st: &mut State, press: impl Into<Press>) {
     let Press {
         thread,
+        question,
         confirm,
         device,
     } = press.into();
@@ -394,7 +395,10 @@ pub(super) fn pressed(st: &mut State, press: impl Into<Press>) {
         return;
     }
     match (thread, here) {
-        (Some(id), Some(origin)) if from_here => super::thread::open(st, origin, id, String::new()),
+        (Some(id), Some(origin)) if from_here => match question {
+            Some(post) => super::thread::open_at(st, origin, id, String::new(), post),
+            None => super::thread::open(st, origin, id, String::new()),
+        },
         _ => super::home::go_home(st),
     }
 }
@@ -462,6 +466,7 @@ mod tests {
     fn unnamed(thread: Option<u64>) -> Press {
         Press {
             thread,
+            question: None,
             confirm: None,
             device: None,
         }
@@ -471,6 +476,7 @@ mod tests {
     fn named(device: u64) -> Press {
         Press {
             thread: Some(10),
+            question: None,
             confirm: None,
             device: Some(device),
         }
@@ -1030,6 +1036,27 @@ mod tests {
         );
         rt.update(|st, _| pressed(st, unnamed(None)));
         until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+    }
+
+    /// The notification of a question inside a thread opens the thread at that question.
+    #[test]
+    fn a_press_naming_a_question_opens_its_thread_at_the_question() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        rt.update(|st, _| {
+            let press = Press {
+                thread: Some(10),
+                question: Some(12),
+                ..Press::default()
+            };
+            pressed(st, press)
+        });
+        rt.frame(1.0 / 60.0);
+        let at = |st: &State| match st.top() {
+            Screen::Thread(t) => Some((t.id, t.asked)),
+            _ => None,
+        };
+        assert_eq!(read(&mut rt, at), Some((10, Some(12))));
     }
 
     fn on_thread_10(st: &State) -> bool {

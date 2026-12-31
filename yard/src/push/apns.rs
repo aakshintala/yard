@@ -374,12 +374,12 @@ pub(crate) fn line(notice: &Notice) -> &'static str {
 
 /// The bytes Apple carries to the device: the role's name, the fixed line,
 /// the Needs you count as the badge, `device`, the id of the registration it
-/// is sent to, the thread's id when there is one and, for a record to confirm,
-/// its name as `confirm`, and nothing else in the clear. A press with
+/// is sent to, the thread's id when there is one, the id of a question inside it as
+/// `question` and, for a record to confirm, its name as `confirm`, and nothing else in the clear. A press with
 /// `confirm` opens that card in Needs you; one with neither that nor a thread
 /// opens the app at home. By `device` the app tells a press on this console's
 /// notification from another's: a thread's id or a record's name means
-/// something only to the console that sent it. Both ids are strings: the app
+/// something only to the console that sent it. The ids are strings: the app
 /// reads a press through `rune-notify`, which keeps only the string values of
 /// a notification's user info. With `sealed`, the encrypted title and card id
 /// ride along as `ct` and `enc` with `mutable-content`.
@@ -395,6 +395,9 @@ pub(crate) fn payload(
     });
     if let Some(thread) = notice.thread {
         payload["thread"] = json!(thread.to_string());
+    }
+    if let Some(question) = notice.question {
+        payload["question"] = json!(question.to_string());
     }
     if let Some(record) = &notice.confirm {
         payload["confirm"] = json!(record);
@@ -458,7 +461,8 @@ fn fitted(to: &To<'_>, notice: &Notice) -> Vec<u8> {
 }
 
 /// The HTTP/2 request that carries `notice` to one device. A newer
-/// notification for a thread replaces the older on the device. A key that
+/// notification for a thread, or for a question inside one, replaces the older
+/// on the device. A key that
 /// cannot be sealed to sends the role-only payload, and says so in the log
 /// without the key.
 pub(crate) fn request(
@@ -488,8 +492,8 @@ pub(crate) fn request(
         .header("apns-priority", priority)
         .header("apns-expiration", expires.to_string())
         .header("content-type", "application/json");
-    if let Some(thread) = notice.thread {
-        builder = builder.header("apns-collapse-id", format!("thread-{thread}"));
+    if let Some(replaces) = notice.replaces() {
+        builder = builder.header("apns-collapse-id", replaces);
     }
     builder
         .body(fitted(to, notice))

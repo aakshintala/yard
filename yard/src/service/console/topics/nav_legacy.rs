@@ -216,6 +216,12 @@ fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
         .collect()
 }
 
+/// How many posts wait on the owner in `threads`.
+#[cfg(test)]
+fn owed_in<'a>(threads: impl Iterator<Item = &'a Thread>) -> usize {
+    threads.map(|thread| thread.topic.owed(OWNER).count()).sum()
+}
+
 /// Whether `work` is the channel of `thread`.
 #[cfg(test)]
 fn in_work(thread: &Thread, work: &Work) -> bool {
@@ -245,9 +251,7 @@ fn legacy_nav(
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
-    let needs_you = open.iter().filter(|thread| thread.owed()).count()
-        + owner_parks(store)?.len()
-        + pending_answers;
+    let needs_you = owed_in(open.iter().copied()) + owner_parks(store)?.len() + pending_answers;
     let today = super::super::tickets::start_of_day(store);
     let merged_today = store
         .events_since(today)?
@@ -283,7 +287,7 @@ fn legacy_nav(
                 "scope": work.scope,
                 "keeper": work.keeper,
                 "open": held.len(),
-                "needs_you": held.iter().filter(|thread| thread.owed()).count(),
+                "needs_you": owed_in(held.iter().map(|thread| **thread)),
                 "waiting": waiting,
                 // A hidden channel's row is here, with no unread, for "Hidden channels", the box's
                 // # panel and a slug to resolve against (Amendment 2026-12-06 (10)).
@@ -304,10 +308,11 @@ fn legacy_nav(
     let direct: Vec<Value> = roles
         .iter()
         .map(|role| {
-            let owed = open
-                .iter()
-                .filter(|thread| thread.direct_with(role) && thread.owed())
-                .count();
+            let owed = owed_in(
+                open.iter()
+                    .copied()
+                    .filter(|thread| thread.direct_with(role)),
+            );
             let unread = unread_in(&|thread| thread.direct_with(role));
             // The newest post in any Direct thread with the role, open or
             // closed: none, and the role has no thread with the owner.
@@ -358,7 +363,7 @@ fn legacy_nav(
         "works": works,
         "general": {
             "open": general.len(),
-            "needs_you": general.iter().filter(|thread| thread.owed()).count(),
+            "needs_you": owed_in(general.iter().map(|thread| **thread)),
             "unread": unread_in(&|thread| thread.general(roles)),
             "last_at": general_last,
         },

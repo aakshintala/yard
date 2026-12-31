@@ -54,7 +54,9 @@
       "direct_role": null,
       "direct_thread": null,
       "standup": null,
-      "role_machines": []
+      "role_machines": [],
+      "question": null,
+      "thread_title": null
     },
     {
       "id": 1,
@@ -101,7 +103,9 @@
       "direct_role": null,
       "direct_thread": null,
       "standup": null,
-      "role_machines": []
+      "role_machines": [],
+      "question": null,
+      "thread_title": null
     },
     {
       "id": 60,
@@ -151,7 +155,9 @@
       "direct_role": null,
       "direct_thread": null,
       "standup": null,
-      "role_machines": []
+      "role_machines": [],
+      "question": null,
+      "thread_title": null
     }
   ],
   "unread": [

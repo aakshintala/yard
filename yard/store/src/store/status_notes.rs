@@ -546,15 +546,16 @@ impl Store {
     }
 
     /// What waits on the owner in an open thread (console-api.md, Needs
-    /// you): each oldest unanswered question or unresolved alert, with the
-    /// ticket its thread is about.
+    /// you): each unanswered question and unresolved alert, with the ticket it
+    /// or its thread is about.
     fn owed_to_owner(&self) -> Result<Vec<(Post, Option<TicketId>)>, StoreError> {
         Ok(self
             .open_topics(OWNER)?
             .iter()
-            .filter_map(|topic| {
-                let post = topic.needs(OWNER)?;
-                Some((post.clone(), post.ticket.or(topic.root.ticket)))
+            .flat_map(|topic| {
+                topic
+                    .owed(OWNER)
+                    .map(|post| (post.clone(), post.ticket.or(topic.root.ticket)))
             })
             .collect())
     }

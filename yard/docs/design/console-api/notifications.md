@@ -8,8 +8,8 @@ The key pair and `yard push rotate` stay: an app device is stored under the key'
 
 | Sent | Not sent |
 |---|---|
-| A thread enters Needs you (a question to the owner, a record to confirm), or a post tags the owner | A post that adds nothing to Needs you |
-| | Anything in a thread the owner has unsubscribed from |
+| Something enters Needs you (a question to the owner, a root or inside a thread, or a record to confirm), or a post tags the owner | A post that adds nothing to Needs you |
+| | Anything in a thread the owner has unsubscribed from, save a question to the owner |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
 | A stand-up's summary, and a post for the owner in a stand-up (Stand-ups) | A turn message, a stand-up's reports and the roles' discussion |
@@ -20,13 +20,13 @@ A third, "Every reply in my threads", starts off.
 
 | Item | Rule |
 |---|---|
-| Words | The title is the role's label (Display names), as when it is sent. The body is the thread's title, cut at 120 bytes: a standing topic's is its role's label, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). A record to confirm is sent as "Needs you to confirm an answer: <the question asked>", on one line and cut the same way (with no question asked, the words before the colon), whether or not it names a thread. In what the push service can read, the post's text, a card's fields and the owner's words are never in a notification, the question a record asks being the one exception: a lock screen is read by whoever holds the phone. The app is also sealed the start of the message, which its extension shows under the role and the thread's title; the device's "Show Previews" setting decides whether a locked screen shows it (app.md, Encrypted notifications) |
-| Opening | A press opens the thread; a press of a record to confirm opens Needs you on its card (app.md, Notifications). A notification has no buttons |
-| One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
+| Words | The title is the role's label (Display names), as when it is sent. The body is the thread's title, or for a question inside a thread that question's title, cut at 120 bytes: a standing topic's is its role's label, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). A record to confirm is sent as "Needs you to confirm an answer: <the question asked>", on one line and cut the same way (with no question asked, the words before the colon), whether or not it names a thread. In what the push service can read, the post's text, a card's fields and the owner's words are never in a notification, the question a record asks being the one exception: a lock screen is read by whoever holds the phone. The app is also sealed the start of the message, which its extension shows under the role and the thread's title; the device's "Show Previews" setting decides whether a locked screen shows it (app.md, Encrypted notifications) |
+| Opening | A press opens the thread, at the question's card for a question inside it; a press of a record to confirm opens Needs you on its card (app.md, Notifications). A notification has no buttons |
+| One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds. A question inside a thread is one of its own: it is sent whatever the thread was sent before, and replaces and is replaced by no other post's; the thread's 60 seconds start again with it |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |
 | After the fact | A notification is not taken back when the owner answers on another device |
 | Quiet times | None of yard's own. The phone's focus and schedule settings do this already |
-| The payload | The role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread. The app is also given a record's name, and a keyed app device is sealed the thread's title and the start of the message (app.md, Server) |
+| The payload | The role, the title, the thread's id and, for a question inside the thread, its id as `question`, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread. The app is also given a record's name, and a keyed app device is sealed the thread's title and the start of the message (app.md, Server) |
 | A test | "Send a test" sends one notification to every listed device and skips every rule: the switches, subscription, the 60-second rule and the in-view rule. Its role is `yard`, its title "Test notification", and it has no thread id |
 
 ### How
@@ -66,7 +66,7 @@ A third, "Every reply in my threads", starts off.
   Older or read posts are dropped, as are confirmations no longer pending.
   This also bounds retries while the sender stays up, so an update does not cause a burst of stale alerts.
 - Delivery is at least once: if a provider accepts a send but its answer or the local acknowledgement is lost, the notification may arrive twice.
-  The thread id is the Web Push `Topic` and Apple's `apns-collapse-id`, so a provider that still holds the earlier notification replaces it rather than adding another.
+  The thread id (`thread-<id>`), or for a question inside a thread its own (`question-<id>`), is the Web Push `Topic` and Apple's `apns-collapse-id`, so a provider that still holds the earlier notification replaces it rather than adding another.
 - First key creation writes and syncs a temporary file, then renames it into place under a lock shared with rotation, never over an existing key.
   An empty key file from an interrupted older creation is replaced.
   Any other unreadable or invalid key is reported, not replaced; a valid key is kept unchanged.

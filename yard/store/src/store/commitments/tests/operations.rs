@@ -187,12 +187,11 @@ fn a_withdrawn_question_fires_its_topic_commitment_and_starts_no_activation() {
     assert_eq!(woken(), 1);
 }
 
-/// t-1188: a close withdraws only questions that are thread roots on its
-/// ticket. A question stored as a reply inside another ticket's thread
-/// (an older shape) leaves that thread alone, and an answered root is not
-/// withdrawn because another question in its thread waits.
+/// t-1188, t-3351: a close withdraws each waiting question of its ticket, a
+/// root or one inside a thread, and leaves another ticket's question in the
+/// same thread waiting.
 #[test]
-fn a_withdrawal_settles_only_a_root_question_of_its_ticket() {
+fn a_withdrawal_settles_only_the_questions_of_its_ticket() {
     use crate::store::{NewPost, Post};
 
     let (store, _) = store();
@@ -210,7 +209,7 @@ fn a_withdrawal_settles_only_a_root_question_of_its_ticket() {
             })
             .unwrap()
     };
-    // An older stored shape: a question to the owner posted as a reply.
+    // A question to the owner inside a thread.
     let reply_question = |root: &Post, on: TicketId| {
         store
             .insert_post(Post {
@@ -237,20 +236,10 @@ fn a_withdrawal_settles_only_a_root_question_of_its_ticket() {
             .unwrap()
     };
     let other = ask(two);
-    reply_question(&other, one);
-    let own = ask(one);
-
-    let withdrawn = store
-        .withdraw_questions(one, "Withdrawn: t-1 closed")
-        .unwrap();
-
-    assert_eq!(withdrawn, vec![own.id]);
-    assert!(
-        store.topic(other.id).unwrap().open,
-        "t-2's thread was settled"
-    );
-
-    // An answered root with a second question waiting inside it stays.
+    let inside_other = reply_question(&other, one);
+    let shared = ask(one);
+    let kept = reply_question(&shared, two);
+    // An answered root's thread is settled: a question in it is not owed.
     let answered = ask(one);
     store
         .new_post(&NewPost {
@@ -263,38 +252,20 @@ fn a_withdrawal_settles_only_a_root_question_of_its_ticket() {
         })
         .unwrap();
     reply_question(&answered, one);
-    assert!(
-        store
-            .withdraw_questions(one, "Withdrawn: t-1 closed")
-            .unwrap()
-            .is_empty()
-    );
+
+    let withdrawn = store
+        .withdraw_questions(one, "Withdrawn: t-1 closed")
+        .unwrap();
+
+    assert_eq!(withdrawn, vec![inside_other.id, shared.id]);
+    for (thread, waits) in [(&other, &other), (&shared, &kept)] {
+        let topic = store.topic(thread.id).unwrap();
+        assert!(topic.open, "the thread was settled");
+        let owed: Vec<i64> = topic.owed("owner").map(|post| post.id).collect();
+        assert_eq!(owed, vec![waits.id]);
+    }
     let events = store.topic(answered.id).unwrap().replies;
     assert!(events.iter().all(|post| post.kind != PostKind::Event));
-
-    // A waiting root on t-1 whose thread also holds a waiting question
-    // on t-2, or on no ticket, is left whole: one event would settle both.
-    let shared = ask(one);
-    let inner = reply_question(&shared, two);
-    let bare = ask(one);
-    let untied = reply_question(&bare, one);
-    store
-        .conn
-        .execute("UPDATE posts SET ticket = NULL WHERE id = ?1", [untied.id])
-        .unwrap();
-    assert!(
-        store
-            .withdraw_questions(one, "Withdrawn: t-1 closed")
-            .unwrap()
-            .is_empty()
-    );
-    for (root, question) in [(&shared, &inner), (&bare, &untied)] {
-        let topic = store.topic(root.id).unwrap();
-        assert!(topic.open, "the thread was settled");
-        assert!(!topic.resolved);
-        assert!(!topic.is_answered(question));
-        assert!(topic.needs("owner").is_some(), "it left Needs you");
-    }
 }
 
 #[test]

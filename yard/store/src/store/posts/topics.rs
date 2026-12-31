@@ -16,9 +16,10 @@ fn live_listable() -> String {
         format!("COALESCE((SELECT d.{column} FROM reads d WHERE d.topic = r.id), 0)")
     };
     let (settled_id, settled_at) = (settled("id"), settled("at"));
+    let closed = question_state::settled();
     let (read_post, read_at) = (mark("post"), mark("at"));
     format!(
-        "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+        "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {closed})
          OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
               WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
          OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
@@ -165,7 +166,7 @@ impl Store {
     /// ([`Store::settle_question`]): its thread, the thread's read mark and
     /// every other question stay as they are. One already dismissed,
     /// answered, resolved or closed changes nothing. Returns how many roots
-    /// left Needs you and how many questions inside a thread were dismissed.
+    /// and how many questions inside a thread were dismissed.
     pub fn dismiss_waiting(&self, ids: &[i64]) -> Result<usize, StoreError> {
         if ids.is_empty() {
             return Err(StoreError::Board(
@@ -201,12 +202,8 @@ impl Store {
             }
             let mut done = std::collections::HashSet::new();
             for topic in topics {
-                if !done.insert(topic.root.id)
-                    || !topic.open
-                    || topic.resolved
-                    || topic.dismissed
-                    || topic.needs(OWNER).is_none()
-                {
+                let root = topic.root.id;
+                if !done.insert(root) || topic.owed(OWNER).all(|post| post.id != root) {
                     continue;
                 }
                 let event = if topic.root.kind == PostKind::Question {
@@ -222,12 +219,11 @@ impl Store {
                     )?
                 };
                 // Seen: dismissed from the list, it is not unread (t-1143).
-                self.mark_read(topic.root.id, event.id)?;
-                // Count only a thread that left: one still owed through
-                // another obligation (an open question) stays in Needs you.
-                if self.topic(topic.root.id)?.needs(OWNER).is_none() {
-                    dismissed += 1;
+                // Another question that waits in the thread may be.
+                if self.topic(root)?.needs(OWNER).is_none() {
+                    self.mark_read(root, event.id)?;
                 }
+                dismissed += 1;
             }
             Ok(dismissed)
         })
@@ -442,6 +438,7 @@ impl Store {
         if let Some(standup) = standup {
             self.close_standup(standup)?;
         }
+        self.keep_open_for_questions(&root, event.id)?;
         self.alert_closed(&root, by, text)?;
         self.fire_on_post_waking(&event, wake)?;
         if let Some(tx) = tx {
@@ -562,6 +559,25 @@ impl Store {
         self.reading(|| self.topic_after_in_snapshot(id, after))
     }
 
+    /// The post that settled the root of the open thread `root`, when the
+    /// thread was reopened since.
+    fn settled_before_reopening(&self, root: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT c.id FROM posts c WHERE c.topic = ?1
+                       AND EXISTS (SELECT 1 FROM posts o WHERE o.topic = ?1 AND {})
+                       AND {CLOSES}
+                     ORDER BY c.id DESC LIMIT 1",
+                    question_state::REOPENS
+                ),
+                [root],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     fn topic_after_in_snapshot(&self, id: i64, after: i64) -> Result<(Topic, i64), StoreError> {
         let root = self.topic_root(id)?;
         let mut statement = self.conn.prepare(&format!(
@@ -577,7 +593,12 @@ impl Store {
         let mut topic = self.topic_with(root, replies)?;
         topic.open = closed.is_none();
         // What settled it may be before `after`, and the root's state is read from it.
-        topic.settled_by = closed.map(|id| self.post(id)).transpose()?;
+        // A thread reopened since keeps it, and only then is it looked for.
+        let settled = match closed {
+            Some(id) => Some(id),
+            None => self.settled_before_reopening(topic.root.id)?,
+        };
+        topic.settled_by = settled.map(|id| self.post(id)).transpose()?;
         Ok((topic, newest))
     }
 
@@ -654,8 +675,9 @@ impl Store {
                 "SELECT {columns}
                  FROM {from} JOIN subscriptions m ON m.topic = r.id AND m.name = ?1
                  WHERE r.topic IS NULL
-                   AND ?2 = NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                 ORDER BY r.id"
+                   AND ?2 = NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})
+                 ORDER BY r.id",
+                question_state::settled()
             ))?
             .query_map(params![name, open], row_post)?
             .collect::<Result<_, _>>()?;
@@ -972,42 +994,35 @@ impl Store {
         Ok(())
     }
 
-    /// Withdraw, as `yardd`, every question to the owner on `ticket`, itself a
-    /// thread root, that is still waiting for an answer, `keep_list` ones
-    /// included: its thread is resolved with `yardd`'s card-resolved event,
+    /// Withdraw, as `yardd`, every question to the owner on `ticket` that is
+    /// still waiting for an answer, `keep_list` ones included. A root's thread
+    /// is resolved with `yardd`'s card-resolved event,
     /// `text` its line, so it leaves Needs you, an answer to it is refused as
     /// settled, and nothing is recorded as an answer (console-api.md, Kinds,
-    /// `question`). An `event` starts no activation. A thread that also
-    /// holds a waiting question from another ticket or none is left as it is,
-    /// as its event would take that question out of Needs you too. A question
-    /// inside a thread stays open. Returns the roots withdrawn.
+    /// `question`). One inside a thread is settled alone
+    /// ([`Store::settle_question`]). An `event` starts no activation, and
+    /// every other question stays as it is. Returns the questions withdrawn.
     pub fn withdraw_questions(&self, ticket: TicketId, text: &str) -> Result<Vec<i64>, StoreError> {
-        let roots: Vec<i64> = self
+        let questions: Vec<i64> = self
             .conn
             .prepare(
                 "SELECT id FROM posts
                  WHERE kind = 'question' AND addressee = ?1 AND ticket = ?2
-                   AND topic IS NULL
                  ORDER BY 1",
             )?
             .query_map(params![OWNER, ticket.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut withdrawn = Vec::new();
-        for root in roots {
-            let topic = self.topic(root)?;
-            // The event settles the thread: a waiting question in it
-            // from another ticket (an older shape, a reply inside this
-            // thread) keeps the thread, so the root stays in Needs you.
-            let shared = topic.said().any(|post| {
-                post.kind == PostKind::Question
-                    && post.addressee == OWNER
-                    && post.ticket != Some(ticket)
-                    && topic.awaits_answer(post)
-            });
-            if question_waiting(&topic) && !shared {
-                self.resolve_topic_waking(root, YARDD, Some(text), None, false)?;
-                withdrawn.push(root);
-            }
+        for id in questions {
+            let topic = self.topic(id)?;
+            let Some(question) = topic.owed(OWNER).find(|post| post.id == id) else {
+                continue;
+            };
+            match question.topic {
+                None => self.resolve_topic_waking(id, YARDD, Some(text), None, false)?,
+                Some(_) => self.settle_question(question, QuestionState::Withdrawn, text)?,
+            };
+            withdrawn.push(id);
         }
         Ok(withdrawn)
     }
@@ -1089,15 +1104,6 @@ fn not_dismissable(id: i64) -> StoreError {
         "post {id} is not an alert or a question to the owner: only those leave Needs you by a \
          dismiss"
     ))
-}
-
-/// Whether `topic` is open and its root is a question to the owner with no
-/// answer. Only the root counts: a question inside the thread is withdrawn
-/// alone and never makes its thread withdrawable.
-fn question_waiting(topic: &Topic) -> bool {
-    topic.root.kind == PostKind::Question
-        && topic.root.addressee == OWNER
-        && topic.awaits_answer(&topic.root)
 }
 
 /// `by` as a thread's event names it: "The owner", or the role's name

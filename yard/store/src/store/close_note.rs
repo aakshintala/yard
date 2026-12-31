@@ -57,7 +57,7 @@ impl Store {
             self.closing_note.replace(was);
             let post = written?;
             // The rest of an unsettled thread may hold posts the owner has not read.
-            if !inside {
+            if !inside && self.topic(id)?.needs(OWNER).is_none() {
                 self.mark_read(id, post.id)?;
             }
             Ok(post)
