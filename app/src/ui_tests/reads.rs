@@ -99,7 +99,7 @@ fn a_list_shorter_than_its_view_can_be_pulled_to_read_again() {
 /// Reads Home again and waits for its answer to land.
 fn reread(rt: &mut Runtime<State>) {
     rt.update(|st, _| ui::home::refresh(st));
-    until(rt, |st| !ui::home::reading(st));
+    until(rt, home_settled);
 }
 
 #[test]
@@ -136,10 +136,8 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "needs-error"), "never read: {:?}", texts(&rt));
     console.fail(&[]);
-    console.delay_needs(true);
     reread(&mut rt);
     console.fail(&["/api/needs-you"]);
-    console.delay_needs(false);
     reread(&mut rt);
     crate::ui_tests::inbox(&mut rt);
     rt.frame(1.0 / 60.0);

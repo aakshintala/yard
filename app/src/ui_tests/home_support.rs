@@ -98,7 +98,6 @@ pub(crate) const WIDE: (f32, f32) = (1200.0, 800.0);
 pub(crate) struct Console {
     edit: fn(&str, &mut serde_json::Value),
     failing: Mutex<Vec<&'static str>>,
-    delay_needs: std::sync::atomic::AtomicBool,
 }
 
 impl Console {
@@ -106,12 +105,7 @@ impl Console {
         Arc::new(Console {
             edit,
             failing: Mutex::default(),
-            delay_needs: std::sync::atomic::AtomicBool::new(false),
         })
-    }
-
-    pub(crate) fn delay_needs(&self, delay: bool) {
-        self.delay_needs.store(delay, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn fail(&self, paths: &[&'static str]) {
@@ -121,9 +115,6 @@ impl Console {
 
 impl Fetch for Console {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if url.ends_with("/api/needs-you") && self.delay_needs.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
         if self
             .failing
             .lock()
