@@ -23,6 +23,29 @@ enum Stage {
     Done,
 }
 
+fn emit(figures: Vec<(String, f64)>) {
+    #[cfg(target_os = "macos")]
+    super::app_measure::emit(figures);
+    #[cfg(not(target_os = "macos"))]
+    let _ = figures;
+}
+
+fn reason_line(label: &str, reason: &str) -> String {
+    format!("yard-app-scroll-unmeasured {label}: {reason}")
+}
+
+fn unmeasured(label: &str, reason: &str) {
+    let line = reason_line(label, reason);
+    eprintln!("{line}");
+    #[cfg(test)]
+    REASONS.with(|lines| lines.borrow_mut().push(line));
+}
+
+#[cfg(test)]
+thread_local! {
+    static REASONS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct Capture {
     label: &'static str,
     pos: f32,
@@ -59,6 +82,22 @@ impl Capture {
         }
         self.previous = Some(at);
         self.previous_pos = self.pos;
+    }
+
+    fn failure(&self, timed_out: bool) -> Option<&'static str> {
+        if timed_out && !self.done {
+            Some(if self.moved {
+                "capture timed out before reaching the top"
+            } else {
+                "capture timed out without movement"
+            })
+        } else if self.done && !self.moved {
+            Some("capture saw no movement")
+        } else if self.done && self.intervals.len() < 2 {
+            Some("capture had fewer than two frame intervals")
+        } else {
+            None
+        }
     }
 
     // The position read on the next poll belongs to the last submitted frame.
@@ -148,6 +187,11 @@ impl Run {
         match self.stage {
             Stage::Start => {
                 let Some(nav) = home::nav_now(st) else {
+                    if self.timed_out() {
+                        unmeasured("channel", "Home navigation timed out");
+                        unmeasured("thread", "Home navigation timed out");
+                        self.finish(st);
+                    }
                     return false;
                 };
                 self.places = measure::by_length(nav);
@@ -196,6 +240,14 @@ impl Run {
             }
             Stage::OpenChannel => {
                 if self.incomplete || self.best.as_ref().is_none_or(|(n, _)| *n == 0) {
+                    unmeasured(
+                        "channel",
+                        if self.incomplete {
+                            "channel scan timed out"
+                        } else {
+                            "no channel rows"
+                        },
+                    );
                     self.set(Stage::OpenThreadPlace);
                     return false;
                 }
@@ -206,6 +258,7 @@ impl Run {
             }
             Stage::LoadChannel => {
                 if self.timed_out() {
+                    unmeasured("channel", "loading channel timed out");
                     self.set(Stage::OpenThreadPlace);
                     return false;
                 }
@@ -217,6 +270,7 @@ impl Run {
                     return false;
                 }
                 if max <= 1.0 {
+                    unmeasured("channel", "channel list is too short to scroll");
                     self.set(Stage::OpenThreadPlace);
                     return false;
                 }
@@ -226,6 +280,7 @@ impl Run {
             }
             Stage::PositionChannel => {
                 if self.timed_out() {
+                    unmeasured("channel", "positioning channel timed out");
                     self.set(Stage::OpenThreadPlace);
                     return false;
                 }
@@ -243,9 +298,16 @@ impl Run {
             Stage::CaptureChannel => {
                 let pos = channel::list_reach(st).map(|(p, _)| p[0]);
                 if let (Some(c), Some(pos)) = (&mut self.capture, pos) {
-                    super::app_measure::emit(c.position(pos));
+                    emit(c.position(pos));
                 }
                 if self.capture.as_ref().is_some_and(|c| c.done) || self.timed_out() {
+                    if let Some(reason) = self
+                        .capture
+                        .as_ref()
+                        .and_then(|c| c.failure(self.timed_out()))
+                    {
+                        unmeasured("channel", reason);
+                    }
                     self.capture = None;
                     self.set(Stage::OpenThreadPlace);
                 }
@@ -254,6 +316,14 @@ impl Run {
             Stage::OpenThreadPlace => {
                 let Some((_, _, _, place)) = self.long_thread.clone().filter(|_| !self.incomplete)
                 else {
+                    unmeasured(
+                        "thread",
+                        if self.incomplete {
+                            "channel scan timed out"
+                        } else {
+                            "no thread with at least 10 replies"
+                        },
+                    );
                     self.finish(st);
                     return false;
                 };
@@ -264,6 +334,7 @@ impl Run {
             }
             Stage::OpenThread => {
                 if self.timed_out() {
+                    unmeasured("thread", "opening thread channel timed out");
                     self.finish(st);
                     return false;
                 }
@@ -271,10 +342,12 @@ impl Run {
                     return false;
                 }
                 let Some((_, id, title, _)) = self.long_thread.clone() else {
+                    unmeasured("thread", "selected thread is unavailable");
                     self.finish(st);
                     return false;
                 };
                 let Some(origin) = home::origin(st) else {
+                    unmeasured("thread", "console origin is unavailable");
                     self.finish(st);
                     return false;
                 };
@@ -287,6 +360,7 @@ impl Run {
             }
             Stage::LoadThread => {
                 if self.timed_out() {
+                    unmeasured("thread", "loading thread timed out");
                     self.finish(st);
                     return false;
                 }
@@ -298,6 +372,7 @@ impl Run {
                     return true;
                 }
                 if pos.max[1] <= 1.0 {
+                    unmeasured("thread", "thread is too short to scroll");
                     self.finish(st);
                     return false;
                 }
@@ -307,6 +382,7 @@ impl Run {
             }
             Stage::PositionThread => {
                 if self.timed_out() {
+                    unmeasured("thread", "positioning thread timed out");
                     self.finish(st);
                     return false;
                 }
@@ -324,9 +400,16 @@ impl Run {
             Stage::CaptureThread => {
                 let pos = thread::measure_position(st).map(|p| p.offset[1]);
                 if let (Some(c), Some(pos)) = (&mut self.capture, pos) {
-                    super::app_measure::emit(c.position(pos));
+                    emit(c.position(pos));
                 }
                 if self.capture.as_ref().is_some_and(|c| c.done) || self.timed_out() {
+                    if let Some(reason) = self
+                        .capture
+                        .as_ref()
+                        .and_then(|c| c.failure(self.timed_out()))
+                    {
+                        unmeasured("thread", reason);
+                    }
                     self.capture = None;
                     self.finish(st);
                 }
@@ -425,6 +508,185 @@ mod tests {
             started.elapsed() < Duration::from_secs(20),
             "scroll timed out"
         );
+    }
+
+    #[test]
+    fn aborted_stages_report_the_reason_for_each_scroll() {
+        use crate::ui_tests::{MAC, kept, runtime};
+        use std::sync::Arc;
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let mut rt = runtime(&fake, kept("http://console.test"), MAC);
+        for (stage, expected) in [
+            (
+                Stage::OpenChannel,
+                "yard-app-scroll-unmeasured channel: no channel rows",
+            ),
+            (
+                Stage::LoadChannel,
+                "yard-app-scroll-unmeasured channel: loading channel timed out",
+            ),
+            (
+                Stage::PositionChannel,
+                "yard-app-scroll-unmeasured channel: positioning channel timed out",
+            ),
+            (
+                Stage::OpenThreadPlace,
+                "yard-app-scroll-unmeasured thread: no thread with at least 10 replies",
+            ),
+            (
+                Stage::OpenThread,
+                "yard-app-scroll-unmeasured thread: opening thread channel timed out",
+            ),
+            (
+                Stage::LoadThread,
+                "yard-app-scroll-unmeasured thread: loading thread timed out",
+            ),
+            (
+                Stage::PositionThread,
+                "yard-app-scroll-unmeasured thread: positioning thread timed out",
+            ),
+        ] {
+            let mut run = Run::new();
+            run.stage = stage;
+            run.since = Instant::now() - Duration::from_secs(21);
+            REASONS.with(|lines| lines.borrow_mut().clear());
+            rt.update(|st, tx| {
+                run.step(st, 0.0, tx);
+            });
+            REASONS.with(|lines| assert_eq!(&*lines.borrow(), &[expected]));
+        }
+        for (stage, expected) in [
+            (
+                Stage::OpenChannel,
+                "yard-app-scroll-unmeasured channel: channel scan timed out",
+            ),
+            (
+                Stage::OpenThreadPlace,
+                "yard-app-scroll-unmeasured thread: channel scan timed out",
+            ),
+        ] {
+            let mut run = Run::new();
+            run.stage = stage;
+            run.incomplete = true;
+            REASONS.with(|lines| lines.borrow_mut().clear());
+            rt.update(|st, tx| {
+                run.step(st, 0.0, tx);
+            });
+            REASONS.with(|lines| assert_eq!(&*lines.borrow(), &[expected]));
+        }
+    }
+
+    #[test]
+    fn scan_timeout_explains_both_missing_scrolls() {
+        use crate::ui_tests::{MAC, kept, runtime};
+        use std::sync::Arc;
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let mut rt = runtime(&fake, kept("http://console.test"), MAC);
+        let mut run = Run::new();
+        run.places.push(channel::Place::Role("surveyor".into()));
+        run.stage = Stage::Scan;
+        run.since = Instant::now() - Duration::from_secs(21);
+        REASONS.with(|lines| lines.borrow_mut().clear());
+        rt.update(|st, tx| {
+            run.step(st, 0.0, tx);
+        });
+        rt.update(|st, tx| {
+            run.step(st, 0.0, tx);
+        });
+        rt.update(|st, tx| {
+            run.step(st, 0.0, tx);
+        });
+        REASONS.with(|lines| {
+            assert_eq!(
+                &*lines.borrow(),
+                &[
+                    "yard-app-scroll-unmeasured channel: channel scan timed out",
+                    "yard-app-scroll-unmeasured thread: channel scan timed out",
+                ]
+            )
+        });
+    }
+
+    #[test]
+    fn short_lists_report_why_they_cannot_scroll() {
+        use std::sync::Arc;
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        fake.serve("/api/topics/500", serde_json::json!({
+            "id": 500, "title": "Short", "state": "open", "members": ["surveyor"],
+            "posts": [{"id": 1, "at": 1796209800000_i64, "sender": "surveyor", "kind": "reply", "text": "Short"}]
+        }).to_string());
+        let mut rt = thread::tests::opened(&fake, (2000.0, 4000.0), 500);
+        let mut run = Run::new();
+        run.stage = Stage::LoadThread;
+        REASONS.with(|lines| lines.borrow_mut().clear());
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            rt.update(|st, tx| {
+                run.step(st, 0.0, tx);
+            });
+            if run.stage == Stage::Done {
+                break;
+            }
+        }
+        REASONS.with(|lines| {
+            assert_eq!(
+                &*lines.borrow(),
+                &["yard-app-scroll-unmeasured thread: thread is too short to scroll"]
+            )
+        });
+
+        let mut rt = channel::tests::opened(&fake, (2000.0, 4000.0), "channel-general");
+        let mut run = Run::new();
+        run.stage = Stage::LoadChannel;
+        REASONS.with(|lines| lines.borrow_mut().clear());
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            rt.update(|st, tx| {
+                run.step(st, 0.0, tx);
+            });
+            if run.stage == Stage::OpenThreadPlace {
+                break;
+            }
+        }
+        REASONS.with(|lines| {
+            assert_eq!(
+                &*lines.borrow(),
+                &["yard-app-scroll-unmeasured channel: channel list is too short to scroll"]
+            )
+        });
+    }
+
+    #[test]
+    fn capture_failures_explain_missing_figures() {
+        for label in ["channel", "thread"] {
+            let mut c = Capture::new(label, 100.0);
+            assert_eq!(
+                reason_line(label, c.failure(true).unwrap()),
+                format!("yard-app-scroll-unmeasured {label}: capture timed out without movement")
+            );
+            c.moved = true;
+            assert_eq!(
+                reason_line(label, c.failure(true).unwrap()),
+                format!(
+                    "yard-app-scroll-unmeasured {label}: capture timed out before reaching the top"
+                )
+            );
+            let mut c = Capture::new(label, 0.0);
+            assert!(c.position(0.0).is_empty());
+            assert_eq!(
+                reason_line(label, c.failure(false).unwrap()),
+                format!("yard-app-scroll-unmeasured {label}: capture saw no movement")
+            );
+            let mut c = Capture::new(label, 100.0);
+            assert!(c.position(0.0).is_empty());
+            assert_eq!(
+                reason_line(label, c.failure(false).unwrap()),
+                format!(
+                    "yard-app-scroll-unmeasured {label}: capture had fewer than two frame intervals"
+                )
+            );
+        }
     }
 
     #[test]

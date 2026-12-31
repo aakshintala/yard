@@ -21,6 +21,28 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(report.summary(runs, "start"), (6, 10))
         self.assertIsNone(report.summary(runs[:4], "start"))
 
+    def test_report_keeps_scroll_reasons_in_each_run(self):
+        text = ('other log\n'
+                'yard-app-scroll-unmeasured channel: channel scan timed out\n'
+                'yard-app-scroll-unmeasured thread: channel scan timed out\n'
+                'yard-app-measure {"figure":"start","value":4,"signal":"frame_drawn"}\n')
+        self.assertEqual(runner.timing_lines(text), [
+            'yard-app-scroll-unmeasured channel: channel scan timed out',
+            'yard-app-scroll-unmeasured thread: channel scan timed out',
+            'yard-app-measure {"figure":"start","value":4,"signal":"frame_drawn"}',
+        ])
+
+    def test_unfinished_or_malformed_run_names_each_missing_scroll(self):
+        channel_reason = 'yard-app-scroll-unmeasured channel: channel scan timed out'
+        self.assertEqual(runner.missing_scroll_lines(channel_reason), [
+            'yard-app-scroll-unmeasured thread: missing or invalid scroll output; run may not have finished'])
+        self.assertEqual(len(runner.missing_scroll_lines('')), 2)
+        complete = '\n'.join(
+            f'yard-app-measure {{"figure":"{label}.scroll.{stat}","value":1,"signal":"frame_drawn"}}'
+            for label in ('channel', 'thread')
+            for stat in ('median_ms', 'p95_ms', 'slowest_ms', 'over_16_7'))
+        self.assertEqual(runner.missing_scroll_lines(complete), [])
+
     def test_resource_samples_require_a_complete_series(self):
         rows = ["42 1.0 9.0 0 10M 4"] + ["42 2.0 3.0 0 10M 4"] * 30
         result = runner.resource_values({"footprint": "  phys_footprint: 12 MB\n",
