@@ -10,7 +10,7 @@ use std::time::Duration;
 /// The longest one query of a page may run.
 pub(crate) const QUERY_TIME: Duration = Duration::from_secs(1);
 
-type Results = BTreeMap<String, Result<QueryRows, String>>;
+pub(crate) type Results = BTreeMap<String, Result<QueryRows, String>>;
 
 /// [`fill_with`] the rights of `store`'s caller.
 pub fn fill(page: &Page, store: &Store) -> Result<Value, String> {
@@ -33,16 +33,15 @@ fn fill_at(
     })
 }
 
-/// Evaluate each declared query once through `run` and fill its parts,
-/// retaining errors locally. `now` is the time the figures are given.
-pub(crate) fn fill_with(
-    page: &Page,
-    now: i64,
+/// Evaluate each query once through `run`, holding one to 500 rows and all
+/// of them to 512 KiB.
+pub(crate) fn run_all(
+    queries: &BTreeMap<String, String>,
     run: impl Fn(&str) -> Result<QueryRows, String>,
-) -> Result<Value, String> {
+) -> Results {
     let mut results = Results::new();
     let mut bytes = 0;
-    for (name, sql) in &page.queries {
+    for (name, sql) in queries {
         let result = run(sql).and_then(|rows| {
             if rows.more {
                 return Err("query returned more than 500 rows".into());
@@ -56,6 +55,17 @@ pub(crate) fn fill_with(
         });
         results.insert(name.clone(), result);
     }
+    results
+}
+
+/// Evaluate each declared query once through `run` and fill its parts,
+/// retaining errors locally. `now` is the time the figures are given.
+pub(crate) fn fill_with(
+    page: &Page,
+    now: i64,
+    run: impl Fn(&str) -> Result<QueryRows, String>,
+) -> Result<Value, String> {
+    let results = run_all(&page.queries, run);
     let mut result = serde_json::to_value(page).map_err(|e| e.to_string())?;
     let parts = result["parts"].as_array_mut().ok_or("page parts missing")?;
     fill_parts(parts, &results)?;

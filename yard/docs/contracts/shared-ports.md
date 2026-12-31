@@ -124,9 +124,9 @@ A page whose role has left the config stays until admin removes it.
 
 ## Live pages
 
-`src/service/console/pages.rs` owns the figures of the named pages, in memory; nothing writes them to the store (`design/pages.md`, "Filling an open page").
+`src/service/console/pages.rs` owns the figures of the named pages and of the HTML files that name queries, in memory; nothing writes them to the store (`design/pages.md`, "Filling an open page" and "HTML with live figures").
 
-- Only `GET /api/pages/{name}` starts a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
+- Only `GET /api/pages/{name}` and `GET /api/files/{id}/figures` start a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
 - The read never waits for a fill.
   It answers with the figures held, `filling` while newer ones are being read, and `refresh_secs` until the next read that may start a fill.
 - Queries run through `store::query_at` as the page's role, so they have the views and refusals of that role's `yard query`, one second and 500 rows each.
@@ -139,6 +139,10 @@ A page whose role has left the config stays until admin removes it.
 - Limits are on the JSON text held: 512 KiB a page, 8 MiB in all, the least recently opened dropped first.
   At most two fills run at once.
 - A failed part keeps the last figures it filled with under the same definition; `failures` gives the reason and those figures' time by the part's place, such as `parts[1]` or `parts[0].items[2].parts[0]`.
+- A file's figures follow every rule here: its role is the one that added the file, its definition is the queries it names, and it is held as `file:<id>`, which no page's name can be.
+  The owner's own upload has no role and runs nothing.
+  A failed query keeps the last `columns`, `rows` and `figures_at` it gave, with its `error` beside them.
+- `pages::html::is_live` alone decides both that a file is given figures and that it is served sealed from every host; the two are never decided apart.
 - A fill holds neither the dispatcher's lock nor a write to the store.
 
 ## Query views for figures
