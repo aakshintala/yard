@@ -25,6 +25,8 @@ mod jobs;
 /// Git with no repository behind it. Commits are named `c1`, `c2`, and so on,
 /// and `c0` is the base the branch starts from.
 pub struct FakeGit {
+    named_saved_missing: RefCell<Vec<String>>,
+    named_saved_bodies: RefCell<Vec<String>>,
     commits: Cell<u32>,
     head: RefCell<Option<CommitSha>>,
     /// Each commit's parent. `BASE` has none.
@@ -407,6 +409,8 @@ impl FakeGit {
             scratch_gone: Cell::new(false),
             on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
+            named_saved_missing: RefCell::new(Vec::new()),
+            named_saved_bodies: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
             tracking: RefCell::new(HashMap::new()),
             conflicted: RefCell::new(HashMap::new()),
@@ -654,6 +658,16 @@ impl FakeGit {
     /// From now on `scratch_checkout` finds no commit on the remote.
     pub fn lose_scratch(&self) {
         self.scratch_gone.set(true);
+    }
+
+    /// Set the saved refs a build is told have expired.
+    pub fn set_named_saved_missing(&self, refs: Vec<String>) {
+        *self.named_saved_missing.borrow_mut() = refs;
+    }
+
+    /// Ticket bodies sent to the saved-ref preflight.
+    pub fn named_saved_bodies(&self) -> Vec<String> {
+        self.named_saved_bodies.borrow().clone()
     }
 
     /// The remote branch each `worktree_on` started a worktree from.
@@ -1269,6 +1283,14 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn fetch_named_saved(
+        &self,
+        _worktree: &Worktree,
+        body: &str,
+    ) -> Result<Vec<String>, PortError> {
+        self.named_saved_bodies.borrow_mut().push(body.to_string());
+        Ok(self.named_saved_missing.borrow().clone())
+    }
     fn job_worktree_path(&self, repo: &str, job: i64) -> Result<PathBuf, PortError> {
         self.job_dir(repo, job)
     }

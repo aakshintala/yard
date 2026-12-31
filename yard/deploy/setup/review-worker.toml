@@ -1,0 +1,19 @@
+# The review worker's config on a new install: `yard-setup base` writes it to
+# /etc/yard/review-worker.toml when there is none, and never over one that is
+# there (docs/design/setup.md, section 1). The review worker and its runner
+# both read it. worker.example.toml explains every key; deploy/INSTALL.md
+# section 12 says what differs here. There is no `url`: yardd refuses this
+# worker's token over the network.
+yardd = "127.0.0.1:7879"
+host = "worker:review"
+token_file = "/var/lib/yard-review/review.token"
+socket = "/run/yard/yardd.sock"
+yard = "/usr/local/bin/yard"
+state = "/var/lib/yard-review-run/jobs"
+check_tmp = "/var/lib/yard-review-run/tmp"
+clones = "/var/lib/yard-review-run/clones"
+worktrees = "/var/lib/yard-review-run/worktrees"
+path = "/var/lib/yard-review-run/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+review = true
+runner = "/run/yard-review-runner/runner.sock"
+lease = "/var/lib/yard-review/lease"

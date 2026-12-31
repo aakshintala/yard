@@ -1,12 +1,79 @@
 //! Sending a request: the App and token it goes as, rate-limit waits and
 //! retries, the call log, and the review gate's time bound.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::ports::github::reader::reader;
 
 /// The route of the merge request, the one call whose lost answer matters
 /// after the call: see [`PortError::Unknown`].
 pub(super) const MERGE_ROUTE: &str = "/repos/{owner}/{repo}/pulls/{pull_number}/merge";
+
+/// The route a token is made at. Its call-log row says so when the answer
+/// gave other permissions than were asked for.
+const TOKEN_ROUTE: &str = "/app/installations/{installation_id}/access_tokens";
+/// The outcome of such a row.
+const WRONG_PERMISSIONS: &str = "wrong_permissions";
+
+/// The conductor's permission set (identities.md section 5): what a lane-host
+/// worker, a role and admin get from `yard gh-token`, and what `yardd`'s
+/// working token has.
+pub(crate) fn conductor_permissions() -> Value {
+    json!({
+        "contents": "write",
+        "pull_requests": "write",
+        "issues": "write",
+        "actions": "write",
+        "checks": "read",
+        "statuses": "read",
+    })
+}
+
+/// What `yardd`'s working token is asked for: the conductor's set and
+/// `workflows` write, each no wider than the installation's `granted`.
+fn working_permissions(granted: &BTreeMap<String, String>) -> Value {
+    let mut wanted = conductor_permissions();
+    if granted
+        .get("workflows")
+        .is_some_and(|level| level == "write")
+    {
+        wanted["workflows"] = json!("write");
+    }
+    if let Some(wanted) = wanted.as_object_mut() {
+        wanted.retain(|name, _| granted.contains_key(name));
+        for (name, level) in wanted {
+            if granted[name] == "read" {
+                *level = json!("read");
+            }
+        }
+    }
+    wanted
+}
+
+/// Why a token answered with `body` may not be used, when it was asked for
+/// with `asked`: it lists no permissions, or more than those. `metadata` read
+/// comes with every token.
+fn wrong_permissions(asked: &Value, body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Given {
+        permissions: BTreeMap<String, String>,
+    }
+    let Ok(given) = serde_json::from_str::<Given>(body) else {
+        return Some("GitHub's answer does not list its permissions".to_string());
+    };
+    let extra: Vec<String> = (given.permissions.iter())
+        .filter(|(name, level)| {
+            let asked = asked[name.as_str()].as_str();
+            let within = asked == Some(level.as_str())
+                || (asked == Some("write") && *level == "read")
+                || (*name == "metadata" && *level == "read");
+            !within
+        })
+        .map(|(name, level)| format!("{name} {level}"))
+        .collect();
+    (!extra.is_empty()).then(|| format!("it has more than was asked for: {}", extra.join(", ")))
+}
 
 /// Only installation core responses describe the installation's allowance.
 pub(super) enum RequestAuth<'a> {
@@ -91,7 +158,10 @@ impl LiveGitHub {
     }
 
     /// The installation token for `app` on `repo`: the cached one until it is
-    /// near its hour, then a new one.
+    /// near its hour, then a new one. The agents App's is the working token,
+    /// asked for within the installation's grant, which is read afresh for
+    /// each; the reviewer App's is the posting token, which can write commit
+    /// statuses and nothing else. They stay two tokens when both are one App.
     pub(super) fn token(&self, app: App, repo: &str) -> Result<String, PortError> {
         let key = (app, repo.to_string());
         let fresh = || {
@@ -111,7 +181,11 @@ impl LiveGitHub {
             return Ok(value);
         }
         let now = self.clock.now();
-        let value = self.access_token(app, repo, None)?.token;
+        let permissions = match app {
+            App::Agents => working_permissions(&self.find_installation(app, repo)?),
+            App::Reviewer => json!({ "statuses": "write" }),
+        };
+        let value = self.access_token(app, repo, &permissions)?.token;
         let token = Token {
             value: value.clone(),
             renew_at: now.plus(TOKEN_LIFE),
@@ -129,12 +203,18 @@ impl LiveGitHub {
     /// permissions is reused until it is near its hour. Needs the key. Its
     /// value is also kept for [`GitHub::held_tokens`].
     /// A token whose issuing calls could not be logged is withheld: every
-    /// token has an actor-attributed record.
+    /// token has an actor-attributed record. One that could write a review or
+    /// CI result, or change the rule that requires them, is refused.
     pub(crate) fn scoped_token(
         &self,
         repo: &str,
         permissions: &Value,
     ) -> Result<GhToken, PortError> {
+        for name in ["statuses", "checks", "administration"] {
+            if permissions.get(name).is_some_and(|level| level != "read") {
+                return Err(failed(format!("no token is handed out with {name} write")));
+            }
+        }
         let key = ScopedKey {
             actor: self.actor.clone(),
             repo: repo.to_string(),
@@ -160,7 +240,7 @@ impl LiveGitHub {
             return Ok(token);
         }
         *self.log_error.borrow_mut() = None;
-        let issued = self.access_token(App::Agents, repo, Some(permissions))?;
+        let issued = self.access_token(App::Agents, repo, permissions)?;
         if let Some(error) = self.log_error.borrow_mut().take() {
             return Err(failed(format!(
                 "a token was issued for {repo} but its calls cannot be logged, so it is withheld: {error}"
@@ -192,10 +272,24 @@ impl LiveGitHub {
         if let Some(installation) = self.caches().installations.get(&key).cloned() {
             return Ok(installation);
         }
+        self.find_installation(app, repo)?;
+        (self.caches().installations.get(&key).cloned())
+            .ok_or_else(|| failed(format!("no installation is kept for {repo}")))
+    }
+
+    /// Ask GitHub for the App's installation on `repo`, keep it, and give the
+    /// permissions it was granted now.
+    pub(super) fn find_installation(
+        &self,
+        app: App,
+        repo: &str,
+    ) -> Result<BTreeMap<String, String>, PortError> {
         #[derive(Deserialize)]
         struct Found {
             id: i64,
             app_slug: String,
+            #[serde(default)]
+            permissions: BTreeMap<String, String>,
         }
         let what = format!("find the {} App's installation on {repo}", app.name());
         let answer = self
@@ -214,34 +308,40 @@ impl LiveGitHub {
         };
         self.caches()
             .installations
-            .insert(key, installation.clone());
-        Ok(installation)
+            .insert((app, repo.to_string()), installation);
+        Ok(found.permissions)
     }
 
-    /// A new installation token for `app` on `repo` alone, with
-    /// `permissions` when given and the installation's own otherwise.
-    pub(super) fn access_token(
+    /// A new installation token for `app` on `repo` alone, with `permissions`
+    /// and no more: a token GitHub answers with others is dropped.
+    fn access_token(
         &self,
         app: App,
         repo: &str,
-        permissions: Option<&Value>,
+        permissions: &Value,
     ) -> Result<GhToken, PortError> {
+        let what = format!("make a token for the {} App", app.name());
+        // GitHub reads a request that names none as one for all of them.
+        if permissions.as_object().is_none_or(|set| set.is_empty()) {
+            return Err(failed(format!(
+                "{what}: its installation on {repo} grants none of the permissions yard needs"
+            )));
+        }
         let installation_id = self.installation(app, repo)?.id;
         let name = repo.rsplit('/').next().unwrap_or(repo);
-        let mut body = json!({ "repositories": [name] });
-        if let Some(permissions) = permissions {
-            body["permissions"] = permissions.clone();
-        }
-        let what = format!("make a token for the {} App", app.name());
+        let body = json!({ "repositories": [name], "permissions": permissions });
         let answer = self
             .send_as_app(
                 app,
                 "POST",
-                "/app/installations/{installation_id}/access_tokens",
+                TOKEN_ROUTE,
                 &format!("/app/installations/{installation_id}/access_tokens"),
                 Some(&body),
             )?
             .expect_ok(&what)?;
+        if let Some(why) = wrong_permissions(permissions, &answer.body) {
+            return Err(failed(format!("{what}: the token is dropped: {why}")));
+        }
         answer.json::<GhToken>(&what)
     }
 
@@ -284,6 +384,14 @@ impl LiveGitHub {
                 )));
             }
             let sent = self.send_once(bearer, method, &url, body);
+            let asked = body.filter(|_| route == TOKEN_ROUTE);
+            let outcome = match (asked, &sent.result) {
+                (Some(asked), Ok((answer, _))) if answer.ok() => {
+                    wrong_permissions(&asked["permissions"], &answer.body)
+                        .map(|_| WRONG_PERMISSIONS.to_string())
+                }
+                _ => None,
+            };
             self.log_call(GithubCall {
                 caller: reader().map(str::to_string),
                 app: app.name().to_string(),
@@ -297,7 +405,7 @@ impl LiveGitHub {
                 installation_token: Some(installation_token),
                 ticket: self.ticket.get(),
                 actor: self.actor.clone(),
-                outcome: None,
+                outcome,
             });
             let merges = route == MERGE_ROUTE;
             let (answer, wait) = match sent.result {
