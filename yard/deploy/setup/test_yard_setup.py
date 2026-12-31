@@ -528,6 +528,19 @@ class SetupTests(unittest.TestCase):
         other.write_text('chief = true\nactivations = false\n')
         self.refused('chief already exists as other')
 
+    def test_base_without_tomllib(self):
+        (self.temp / 'sitecustomize.py').write_text(
+            'import builtins\n'
+            '_import = builtins.__import__\n'
+            'def blocked(name, *args, **kwargs):\n'
+            '    if name == "tomllib":\n'
+            '        raise ModuleNotFoundError("No module named tomllib")\n'
+            '    return _import(name, *args, **kwargs)\n'
+            'builtins.__import__ = blocked\n'
+        )
+        self.base(PYTHONPATH=str(self.temp))
+        self.base(PYTHONPATH=str(self.temp))
+
     def test_first_run_installs_and_second_changes_nothing(self):
         out = self.base()
         self.assert_installed()
