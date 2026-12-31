@@ -128,6 +128,94 @@ fn unparseable_overlap_history_does_not_stop_other_tickets() {
 }
 
 #[test]
+fn requested_close_finishes_without_a_lane_during_or_after_a_merge_wait() {
+    use crate::conductor::Conductor;
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeCodeHost;
+    use crate::ports::job_runner::fake::FakeJobRunner;
+
+    for (overlap, phase) in [(true, 0), (true, 1), (false, 0), (false, 1), (false, 2)] {
+        let mut rig = rig_with(&format!("close-merge-{overlap}-{phase}"), 1, |_| {});
+        let id = ticket(&rig.store, "waiting", &[]).id;
+        let ahead = ticket(&rig.store, "ahead", &[]).id;
+        let on = if overlap {
+            rig.store
+                .append_event(
+                    id,
+                    "merge.overlap_wait",
+                    &json!({"behind": ahead.to_string(), "files": ["src/x"]}),
+                )
+                .unwrap();
+            Wait::Overlap("waits".into())
+        } else {
+            rig.store
+                .set_merge_hold(id, true, "admin", Some("ship order"))
+                .unwrap();
+            Wait::MergeHeld("held".into())
+        };
+        rig.script(id, vec![wait(on); 9]);
+        rig.tick();
+        assert_eq!(lanes(&rig).1, vec![id]);
+        let filler = rig.filler("fills lane");
+        assert_eq!(lanes(&rig).0, vec![filler]);
+        rig.store
+            .request_close(
+                id,
+                "close.requested",
+                &json!({"reason": "abandon", "by": "owner"}),
+            )
+            .unwrap();
+        if phase > 0 {
+            if overlap {
+                rig.store
+                    .append_event(ahead, "merge.done", &json!({"pr": 1, "commit": "c1"}))
+                    .unwrap();
+            } else {
+                rig.store.set_merge_hold(id, false, "admin", None).unwrap();
+            }
+        }
+        if phase == 2 {
+            rig.store
+                .wait_set(
+                    id,
+                    &Waiting::new(Reason::Merge)
+                        .cause("hold_over")
+                        .holding(false),
+                )
+                .unwrap();
+        }
+        let git = FakeGit::new();
+        let code_host = FakeCodeHost::new();
+        let jobs = FakeJobRunner::new();
+        let retake = || take_lane_back(&rig.store, &rig.config, &rig.shared, id);
+        let conductor = Conductor {
+            store: &rig.store,
+            code_host: &code_host,
+            jobs: &jobs,
+            git: &git,
+            holder: holder(&rig.config.service.host),
+            host: rig.config.service.host.clone(),
+            passes: crate::testing::temp_path("close-merge-pass"),
+            repo: rig.store.ticket(id).unwrap().repo,
+            config: Arc::new(rig.config.clone()),
+            fresh: None,
+            hosts: None,
+            others: None,
+            retake: Some(&retake),
+            told_main_red: Default::default(),
+        };
+        let report = conductor.run(id).unwrap();
+        assert_eq!(
+            rig.store.ticket(id).unwrap().state,
+            TicketState::Closed,
+            "overlap {overlap}, phase {phase}: {report:?}"
+        );
+        assert!(jobs.started().is_empty());
+        assert_eq!(lanes(&rig).0, vec![filler]);
+    }
+}
+
+#[test]
 fn stale_failure_returns_a_reviewed_waiter_to_a_lane() {
     let mut rig = rig_with("merge-released-failed", 2, |_| {});
     let ahead = rig.filler("ahead");

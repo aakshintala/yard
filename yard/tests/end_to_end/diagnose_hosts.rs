@@ -40,6 +40,7 @@ fn run_on(world: &World, ticket: TicketId, on: &str, marks: &[(&str, Option<&str
             .map(|(host, why)| (host.to_string(), why.map(str::to_string)))
             .collect::<BTreeMap<_, _>>(),
         kinds: BTreeMap::new(),
+        only_marked: Default::default(),
     };
     let read = || facts.clone();
     conductor.hosts = Some(&read);
@@ -254,6 +255,7 @@ fn the_diagnose_brief_names_each_hosts_os() {
             ("mac".to_string(), Some(HostKind::Mac)),
             ("box".to_string(), None),
         ]),
+        only_marked: Default::default(),
     };
     let read = || facts.clone();
     conductor.hosts = Some(&read);

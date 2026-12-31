@@ -57,15 +57,15 @@ pub(super) fn ticket_facts(store: &Store, one: &Commitment) -> Result<String, Br
     let Some(id) = one.about_ticket else {
         return Ok(String::new());
     };
-    let events = store.events(id)?;
     let state = match store.ticket(id)?.state {
         TicketState::Closed => "closed",
-        TicketState::Open => match crate::dispatcher::stopped(&events) {
+        TicketState::Open => match store.kept_stop(id)? {
             Some(_) => "parked",
             None => "open",
         },
     };
     let step = store.step_words(id)?;
+    let events = store.last_events(id, 1)?;
     let last = match events.last() {
         Some(event) => format!(
             "last event E-{} {} {}: {}",

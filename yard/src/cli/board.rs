@@ -705,7 +705,10 @@ pub(super) fn answer_command(
             )),
         }
     };
-    let (park, reason) = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+    store.ticket(*ticket)?;
+    let open = store.kept_stop(*ticket)?;
+    let rows: Vec<_> = open.into_iter().map(|stop| stop.row).collect();
+    let (park, reason) = last_park(&rows).map_err(CliError::Service)?;
     // A default answer runs the node that asked again: it is
     // recorded as that node, so a head an earlier send-back left
     // standing cannot read the node as done.
@@ -751,12 +754,20 @@ pub(super) fn answer_command(
     let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
     // Checked again in the write's transaction: the park read above
     // may have been released since.
-    let before = |rows: &[EventRow]| match last_park(rows) {
-        Ok(now) if now == (park, reason) => Ok(Vec::new()),
-        Ok(_) => Err(format!(
-            "{ticket}'s park changed while the answer was written"
-        )),
-        Err(error) => Err(error),
+    let before = |_: &[EventRow]| {
+        let rows: Vec<_> = store
+            .kept_stop(*ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|stop| stop.row)
+            .collect();
+        match last_park(&rows) {
+            Ok(now) if now == (park, reason) => Ok(Vec::new()),
+            Ok(_) => Err(format!(
+                "{ticket}'s park changed while the answer was written"
+            )),
+            Err(error) => Err(error),
+        }
     };
     let events = |_: &crate::store::Decision| vec![answered, unparked];
     let decision = match said {

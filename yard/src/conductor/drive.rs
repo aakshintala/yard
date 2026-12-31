@@ -170,6 +170,8 @@ pub struct HostFacts {
     /// host not heard from yet or too old to say: the diagnose brief's
     /// Hosts section names it.
     pub kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
+    /// Hosts that do not take unmarked work.
+    pub only_marked: std::collections::BTreeSet<String>,
 }
 
 pub struct Conductor<'a> {
@@ -1100,9 +1102,17 @@ impl Conductor<'_> {
                     // Before a relocation, a tier raise or a PR body write
                     // changes the record the stop must leave as it is.
                     .and_then(|()| Ok(self.needs_yardd(step, ticket)?))
-                    .and_then(|()| match self.takes_lane_back()? {
-                        true => Ok(()),
-                        false => Err(Halt::Wait(step, Wait::Lane)),
+                    .and_then(|()| {
+                        // Closing starts no lane work; in particular, a
+                        // hold_over row must not stop the close itself.
+                        if step == Step::AfterMerge && facts.close_reason.is_some() {
+                            Ok(())
+                        } else {
+                            match self.takes_lane_back()? {
+                                true => Ok(()),
+                                false => Err(Halt::Wait(step, Wait::Lane)),
+                            }
+                        }
                     })
                     .and_then(|()| self.relocate(&mut located, step, ticket, &facts))
                     .and_then(|moved| match moved {

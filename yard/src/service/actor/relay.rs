@@ -51,16 +51,20 @@ fn resolve_attested(
         .scope
         .get("relay")
         .and_then(|r| serde_json::from_value(r.clone()).ok());
+    // A mapping that is gone answers for no route.
+    let Ok(mapping) = config.role_mapping(&route.role, &route.host) else {
+        return Ok(None);
+    };
     if bound.as_ref() != Some(route)
         || row.bind_uid != Some(peer_uid)
         || if cleanup {
             row.identity != format!("helper:{}", route.key)
                 || row.scope.get("job").and_then(|key| key.as_str()) != Some(&route.key)
                 || row.claim_gen.is_some()
-                || !store.relay_route_matches(&config.role_mapping(&route.role), route)?
+                || !store.relay_route_matches(&mapping, route)?
         } else {
             !row.live(store.now())
-                || !store.relay_route_lives(&config.role_mapping(&route.role), route)?
+                || !store.relay_route_lives(&mapping, route)?
                 || !claim_holds(store, &row)?
                 || !store.token_used(
                     row.id,

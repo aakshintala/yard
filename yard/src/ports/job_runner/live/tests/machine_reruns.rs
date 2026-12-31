@@ -38,7 +38,7 @@ fn a_named_remote_failure_uses_the_local_rerun_and_base_verdict() {
                 send_mid_run: false,
                 accounts: Default::default(),
                 role_of: Box::new(|_| Ok(None)),
-                remote: Default::default(),
+                remote: Box::new(|_| Ok(None)),
                 workers: None,
             };
             Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {

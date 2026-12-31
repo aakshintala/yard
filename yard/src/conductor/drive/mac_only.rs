@@ -1,28 +1,156 @@
-//! A CI failure only in the repo's `mac_checks` (repos.md section 2; t-940):
-//! the next fix job goes to a connected Mac host, by the mark and move a
-//! diagnosis that names a host makes (review-rounds.md, section 2c), and its
-//! brief names the macOS-only failure. With no Mac host to take it, the
-//! ticket parks naming the missing platform.
+//! CI failures limited to a repo's platform checks (repos.md section 2):
+//! route a fix to the platform where it can reproduce, respecting role marks
+//! and saved work, and explain the choice in its brief.
 //!
-//! Holds: `Conductor::to_mac`, `mac_only_checks`.
+//! Holds: `Conductor::ci_platform`, `to_mac`, `to_linux`, `platform_only_checks`.
 //!
-//! Edit it for: Which CI failure goes to a Mac host, and what its fix job is
-//! told of it.
+//! Edit it for: Which CI failure moves a fix between Mac and Linux, and what
+//! its fix job is told of it.
 
 use super::*;
 use crate::config::HostKind;
 
-/// `failed`, when every one of them is in `mac_checks`; `None` when
-/// another failed too, or none did.
-pub(super) fn mac_only_checks<'a>(
+/// Match a whole check name: `*` alone is special, everything else literal.
+fn check_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*').peekable();
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    if parts.peek().is_none() {
+        return rest.is_empty();
+    }
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    false
+}
+
+/// Only route when every failed name matches this platform and not the other.
+fn platform_only_checks<'a>(
     failed: &'a [String],
-    mac_checks: &[String],
+    platform: &[String],
+    other: &[String],
 ) -> Option<&'a [String]> {
-    let only = !failed.is_empty() && failed.iter().all(|check| mac_checks.contains(check));
-    only.then_some(failed)
+    let matches = |patterns: &[String], name: &str| {
+        patterns.iter().any(|pattern| check_matches(pattern, name))
+    };
+    (!failed.is_empty()
+        && failed
+            .iter()
+            .all(|name| matches(platform, name) && !matches(other, name)))
+    .then_some(failed)
 }
 
 impl Conductor<'_> {
+    /// Route CI fixes according to the failed platform, when configured.
+    pub(super) fn ci_platform(
+        &self,
+        ticket: &Ticket,
+        failed: &[String],
+    ) -> Result<Option<String>, Halt> {
+        match self.to_mac(ticket, failed)? {
+            Some(note) => Ok(Some(note)),
+            None => self.to_linux(ticket, failed),
+        }
+    }
+
+    /// Route Linux-only CI failures away from a Mac when an unmarked Linux
+    /// host can take the ticket. A refusal leaves the Mac fix runnable.
+    pub(super) fn to_linux(
+        &self,
+        ticket: &Ticket,
+        failed: &[String],
+    ) -> Result<Option<String>, Halt> {
+        let checks = self.settings().linux_checks();
+        let mac_checks = self.settings().mac_checks();
+        if platform_only_checks(failed, &checks, &mac_checks).is_none() {
+            return Ok(None);
+        }
+        let facts = self.host_facts();
+        let names = failed
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let on_mac = facts.kinds.get(&self.host).copied().flatten() == Some(HostKind::Mac);
+        if !on_mac {
+            let events = self.store.events(ticket.id)?;
+            let moved_here = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "placement.moved" || event.name == "fix.done")
+                .is_some_and(|event| {
+                    event.name == "placement.moved"
+                        && event.payload["why"] == "linux_ci"
+                        && event.payload["to"] == self.host
+                });
+            return Ok(moved_here.then(|| format!("## CI fails only on Linux\n\nCI failed only in {names}, which run on Linux; this job moved here to reproduce them.\n")));
+        }
+        let note = format!(
+            "## CI fails only on Linux\n\nCI failed only in {names}, which run on Linux and may not reproduce here.\n"
+        );
+        let mut unmarked = self.store.ticket(ticket.id)?;
+        unmarked.host_mark = None;
+        let config = self.settings().config();
+        let rule = crate::dispatcher::kind_rule(&config, &unmarked);
+        let target = facts
+            .marks
+            .iter()
+            .find(|(host, refusal)| {
+                refusal.is_none()
+                    && !facts.only_marked.contains(*host)
+                    && facts.kinds.get(*host).copied().flatten() == Some(HostKind::Linux)
+                    && rule.admits(Some(HostKind::Linux))
+            })
+            .map(|(host, _)| host.clone());
+        let Some(target) = target else {
+            return Ok(Some(note));
+        };
+        let result = self.store.write_held(self.held(ticket.id), || {
+            let current = self.store.ticket(ticket.id)?;
+            let events = self.store.events(ticket.id)?;
+            if current.host_mark.is_some() {
+                if current.host_mark.as_deref() != Some(self.host.as_str()) {
+                    return Ok(false);
+                }
+                let by = events
+                    .iter()
+                    .rev()
+                    .find(|event| event.name == "ticket.marked")
+                    .and_then(|event| event.payload["by"].as_str());
+                if by != Some(crate::store::YARDD) {
+                    return Ok(false);
+                }
+                self.store
+                    .set_host_mark(ticket.id, None, crate::store::YARDD)?;
+            }
+            match self.store.move_off(
+                ticket.id,
+                &self.host,
+                &target,
+                crate::store::MoveWhy::LinuxCi,
+            )? {
+                crate::store::LaneMove::Moved(_) => Ok(true),
+                _ => Err(StoreError::Refused {
+                    ticket: ticket.id,
+                    reason: "work is not saved".to_string(),
+                }),
+            }
+        });
+        match result {
+            Ok(true) => Err(Halt::Wait(Step::Fix, Wait::Marked(target))),
+            Ok(false) | Err(StoreError::Refused { .. }) => Ok(Some(note)),
+            Err(error) => Err(Halt::Error(error.into())),
+        }
+    }
+
     /// Before a fix job for CI that failed in `failed`: when they are all
     /// `mac_checks`, the ticket is marked for a connected Mac host and
     /// moved there if this pass runs elsewhere, and the section its brief
@@ -35,7 +163,8 @@ impl Conductor<'_> {
         failed: &[String],
     ) -> Result<Option<String>, Halt> {
         let mac_checks = self.settings().mac_checks();
-        let Some(checks) = mac_only_checks(failed, &mac_checks) else {
+        let linux_checks = self.settings().linux_checks();
+        let Some(checks) = platform_only_checks(failed, &mac_checks, &linux_checks) else {
             return Ok(None);
         };
         let named = checks
@@ -160,10 +289,10 @@ mod tests {
     #[test]
     fn a_failure_is_mac_only_when_every_failed_check_is_a_mac_check() {
         let mac = names(&["check-macos"]);
-        assert!(mac_only_checks(&names(&["check-macos"]), &mac).is_some());
-        assert!(mac_only_checks(&names(&["check-macos", "check"]), &mac).is_none());
-        assert!(mac_only_checks(&names(&["check"]), &mac).is_none());
-        assert!(mac_only_checks(&[], &mac).is_none());
-        assert!(mac_only_checks(&names(&["check-macos"]), &[]).is_none());
+        assert!(platform_only_checks(&names(&["check-macos"]), &mac, &[]).is_some());
+        assert!(platform_only_checks(&names(&["check-macos", "check"]), &mac, &[]).is_none());
+        assert!(platform_only_checks(&names(&["check"]), &mac, &[]).is_none());
+        assert!(platform_only_checks(&[], &mac, &[]).is_none());
+        assert!(platform_only_checks(&names(&["check-macos"]), &[], &[]).is_none());
     }
 }

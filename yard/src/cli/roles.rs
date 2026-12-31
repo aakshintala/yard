@@ -165,6 +165,9 @@ pub(crate) fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: DiagnoseCommand::Again { by, .. },
         }
         | Command::Note(NoteArgs { by, .. })
+        | Command::Page {
+            command: PageCommand::Put { by, .. } | PageCommand::Remove { by, .. },
+        }
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }

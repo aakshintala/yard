@@ -513,7 +513,7 @@ fn new_on_park(
         ),
         false => String::new(),
     };
-    let rows = store.events(event.ticket)?;
+    let rows = store.ticket_events_after(event.ticket, after)?;
     let rows: Vec<&crate::store::EventRow> = rows
         .iter()
         .filter(|row| row.seq > after && row.seq != event.seq)

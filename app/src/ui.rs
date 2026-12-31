@@ -119,6 +119,10 @@ mod about;
 #[cfg(test)]
 mod about_tests;
 pub(crate) mod answers;
+#[cfg(target_os = "macos")]
+mod app_measure;
+#[cfg(target_os = "macos")]
+mod app_scroll_measure;
 pub(crate) mod attach;
 pub(crate) mod bar;
 pub(crate) mod card;
@@ -300,6 +304,7 @@ pub(crate) fn app_with(
     };
     // Whether the owner can see the window decides whether a post drawn is seen (app.md, Direct).
     let mut app = App::new(spec)
+        .release_surface_when_hidden(std::time::Duration::from_secs(5))
         .on_key_capture(keys)
         .on_visibility(shown)
         .on_focus(front)
@@ -328,6 +333,17 @@ pub(crate) fn app_with(
     if cfg!(target_os = "macos") {
         app = app.color_scheme(chosen);
     }
+    #[cfg(target_os = "macos")]
+    let timing = flags.measure_app.then(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(app_measure::Timing::new(
+            crate::platform::process_start::process_start(),
+            flags.measure.is_none(),
+        )))
+    });
+    #[cfg(target_os = "macos")]
+    if let Some(timing) = timing.clone() {
+        app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
+    }
     let handle = app.handle();
     let ready = handle.clone();
     let clock = handle.clone();
@@ -341,6 +357,10 @@ pub(crate) fn app_with(
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
         st.keep_session = flags.data_dir.is_none();
         st.measure = flags.measure.map(|m| measure::Run::new(m, Some(handle)));
+        #[cfg(target_os = "macos")]
+        {
+            st.app_measure = timing;
+        }
         st
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.
@@ -354,6 +374,21 @@ pub(crate) fn app_with(
             mac::keep_count_fresh(count.clone());
         }
     })
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::fixtures::Fake;
+
+    #[test]
+    fn app_requests_surface_release_after_five_seconds() {
+        let app = app(Arc::new(Fake::console()), Prefs::memory(), Device::this());
+        assert_eq!(
+            app.release_surface_hidden,
+            Some(std::time::Duration::from_secs(5))
+        );
+    }
 }
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
