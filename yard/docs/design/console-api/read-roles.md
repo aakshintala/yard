@@ -5,6 +5,17 @@ Each skill has `name`, `description` and `bytes` (the size of `SKILL.md`).
 Without `[skills]`, `configured` is false, `version` and `read_at` are null and `skills` is empty.
 When configured but not yet read, `configured` is true with the same empty values.
 
+Fixture: `fixtures/skills.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `configured` | bool | Whether the config has `[skills]` | config |
+| `version` | string or null | The pack version of the last read | the skills pack |
+| `read_at` | ms or null | When the pack was last read | the skills pack |
+| `skills[].name` | string | The skill's name | the pack's index |
+| `skills[].description` | string | Its description | the pack's index |
+| `skills[].bytes` | int | The size of its `SKILL.md` | the pack's index |
+
 ### GET /api/roles
 
 Built by t-3059: [role-machines.md](../role-machines.md), section 9's placement reads separate selected and actual machines, including unreachable, waiting-for-machine and stop-pending states.
