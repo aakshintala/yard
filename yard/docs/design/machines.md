@@ -3,9 +3,10 @@
 Status: rented lane-host settings, validation and storage are built; the four host commands, their owner questions and the record of each yes are built, for the chief of staff and admin only and never over the network.
 Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
 The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
-Making a machine, all nine setup steps, joining and the check at each start are built and tested with the fakes, but nothing calls them yet; leaving and the rest of orchestration remain unbuilt.
+Making a machine, all nine setup steps, joining and the check at each start are built and tested with the fakes, but nothing calls them yet; the rest of orchestration remains unbuilt.
+Leaving is built behind the switch too and tested with the fakes (`src/service/machines/pass/leave.rs`): the pass takes a machine through its four steps after the yes to delete it, and through the first three when it vanished.
 Sleep after the idle minutes and the wake for a ticket already placed there are built behind it too (`src/service/machines/pass/idle.rs`, `src/dispatcher/rented_need.rs`).
-Also not built: placement of a new ticket on an asleep host, the monthly limit and deleting.
+Also not built: placement of a new ticket on an asleep host and the monthly limit.
 So outside tests no machine is made, started, stopped or deleted yet.
 No setup script has run on a real rented machine yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
@@ -225,7 +226,7 @@ It writes the answer to the same row.
 After a lost answer or a restart of `yardd`, an open row says what may have happened, and yard reads the machine's state before it sends anything again.
 The answer to a `start` is written in one transaction with the fact that the machine ran, so a later stop is never read as a machine that never started.
 One machine has one open row at a time.
-The store enforces this with a partial unique index; the pass over lane hosts writes it for `start`, `stop` and `set_deadline`, and the callers for `make` and `delete` are not built yet.
+The store enforces this with a partial unique index; the pass over lane hosts writes it for `start`, `stop`, `set_deadline` and `delete`, and setup writes it for `make`.
 
 | Operation | Takes | Returns | Fails | Safe to repeat because |
 |---|---|---|---|---|
@@ -379,6 +380,7 @@ The person adds them once:
   The same check at a start runs step 3 again if the network identity is lost.
   The worker reads its token file at each connection, so a new token needs no restart.
   No admin is needed.
+- No token is issued for a machine that is wanted deleted, is leaving or is gone, so none outlives step 2 of leaving.
 
 ### Leaving
 
@@ -389,12 +391,20 @@ Then, in this order:
    Tickets placed on it park `host_lost`, as after `yard host forget`.
    The question lists them first, with any commit not pushed.
 2. The worker token is revoked, which closes the connection at once.
-3. The machine is removed from the private network.
+3. The machine is removed from the private network, where its entry is found by the machine's label.
+   A second machine found under a host's label never joined, so its leaving does not touch the host's entry.
 4. The service deletes the machine, and yard reads until it is gone.
 
 Each step is recorded, and a restart goes on from the one it was in.
+What a step had finished is not done twice: a ticket it parked is not parked again.
 Steps 2 and 3 come first so that a service that fails to delete keeps a machine that can reach nothing of the person's.
-If step 4 cannot finish, the person is told what to delete on the service's own page.
+Steps 1 to 3 ask the rental service nothing, so they run while it is silent.
+A step that fails is tried again at the next look, and step 4 waits for step 3.
+The person is told when step 3 has not finished in ten minutes.
+If step 4 cannot finish, the person is told what to delete on the service's own page: at once when the service refuses or is no longer set up, and after ten minutes otherwise.
+A refused delete is sent again after an hour; yard goes on reading in between, and ends the alert once a read finds the machine gone.
+A machine whose id was never recorded, because the answer to `make` was lost, is found by its label.
+Nothing yard writes later undoes a yes to delete.
 
 A machine that vanished by itself goes through steps 1 to 3 with no question: no disk is left to lose.
 
@@ -457,7 +467,7 @@ A machine that slept through a deploy is refused for its old version and updated
 | `up` | `up` | Away for longer | Down, as any host today: worker.md section 5, with its alert after `host_alert_secs` |
 | `up` | `stopped` | Away | Stopped by the deadline, the person or the service. Yard writes `asleep` with that reason, ends its jobs as lost, and wakes it when a ticket needs it. A second time within an hour is an alert, and yard stops waking it |
 | Any | `failed` | Away | Down, with the alert at once. Yard tries one stop and one start first |
-| Any | `Gone` | Away | Lost. "Leaving", steps 1 to 3, and an alert |
+| Any | `Gone` | Any | Lost, also while the worker's connection is still open. "Leaving", steps 1 to 3, and an alert |
 | Any | No answer | Connected | Up. The reading is late, not the host |
 | Any | No answer | Away | Unknown. Not started. An alert after `host_alert_secs` |
 
@@ -757,7 +767,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
 | 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, has the runner stop its build daemons and flush the disk before a stop, keeps its deadline and finds forgotten or unused machines is built, and so are sleep when idle and waking for a ticket already placed there; placement of a new ticket on an asleep host is not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `src/dispatcher/rented_need.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
-| 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, the nine setup steps, the stop after three failures, joining, the worker token under the yes and its renewal at a start; leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
+| 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, the nine setup steps, the stop after three failures, joining, the worker token under the yes and its renewal at a start, and leaving; integration remains unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/`, `src/service/machines/pass/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
