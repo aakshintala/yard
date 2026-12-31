@@ -199,9 +199,11 @@ impl Dispatcher {
             let config = self.config.clone();
             let lanes = self.lanes.clone();
             let clock = self.clock.clone();
+            let work = self.shared.work.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("edit-job-{}", id.0))
                 .spawn(move || {
+                    let _cpu = work.cpu_span("edit job finish");
                     let finished = Store::open(&config.database, clock)
                         .map_err(|error| error.to_string())
                         .and_then(|store| {
@@ -520,6 +522,7 @@ impl Dispatcher {
             }
             let (lanes, shared, name) = (self.lanes.clone(), self.shared.clone(), repo.clone());
             let sync = crate::service::named_thread("issue-sync", move || {
+                let _cpu = shared.work.cpu_span("issue sync");
                 if let Err(error) = lanes.sync_issues(&name, poll, &shared) {
                     eprintln!("yardd: syncing the issues of {name}: {error}");
                 }

@@ -303,6 +303,40 @@ fn a_branch_changing_an_entry_to_name_its_own_ticket_is_refused_at_merge() {
 }
 
 #[test]
+fn an_added_or_changed_entry_naming_a_missing_ticket_is_refused_but_unchanged_is_not() {
+    let missing = "t-999999999\n";
+    let path = format!("{}/{FLAKY}", app_dir());
+
+    for changing in [false, true] {
+        let world = World::new();
+        let fixing = listed(&world);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let old = format!("{fixing}\n");
+        let main = if changing {
+            vec![(FLAKY, old.as_str())]
+        } else {
+            vec![]
+        };
+        let outcome = merge_with(&world, ticket, &main, &[(FLAKY, missing)]);
+        let seen = refused_at_merge(&outcome);
+        assert!(
+            seen.contains(&format!("{path} names t-999999999, which does not exist")),
+            "{seen}"
+        );
+        assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    }
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let entries = [(FLAKY, missing)];
+    let branch = [
+        (FLAKY, missing),
+        ("widgets::unticketed", "no ticket here\n"),
+    ];
+    assert_eq!(merge_with(&world, ticket, &entries, &branch), Outcome::Done);
+}
+
+#[test]
 fn a_branch_adding_an_entry_that_names_an_open_ticket_merges() {
     let world = World::new();
     let fixing = listed(&world);

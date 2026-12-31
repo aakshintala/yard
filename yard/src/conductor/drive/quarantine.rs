@@ -11,8 +11,8 @@ use crate::store::entry_ticket;
 
 impl Conductor<'_> {
     /// Refuse the merge when the pushed head adds or changes a quarantine
-    /// entry whose first line names a closed ticket or `ticket` itself,
-    /// which closes when it merges: either leaves the test skipped with no
+    /// entry whose first line names a closed or nonexistent ticket or `ticket`
+    /// itself, which closes when it merges: each leaves the test skipped with no
     /// one to bring it back. The ticket parks `job_failed` naming each such
     /// file and its ticket. Main's entries naming a closed ticket are recorded for the
     /// repo instead, which `yard status` lists. An entry is the branch's own
@@ -54,13 +54,6 @@ impl Conductor<'_> {
             }
             branch.extend(at(self.git.dir_at(worktree, pushed, &dir)?));
         }
-        let closed = |id: TicketId| -> Result<bool, StoreError> {
-            match self.store.ticket(id) {
-                Ok(named) => Ok(named.state == TicketState::Closed),
-                Err(StoreError::NoTicket(_)) => Ok(false),
-                Err(error) => Err(error),
-            }
-        };
         // Every entry on main that names a ticket is recorded; `yard status`
         // lists those whose ticket is closed when it is read.
         let stale: Vec<_> = main
@@ -83,8 +76,17 @@ impl Conductor<'_> {
                 refused.push(format!(
                     "{path} names {named}, this ticket, which closes when it merges"
                 ));
-            } else if closed(named)? {
-                refused.push(format!("{path} names {named}, which is closed"));
+            } else {
+                match self.store.ticket(named) {
+                    Ok(found) if found.state == TicketState::Closed => {
+                        refused.push(format!("{path} names {named}, which is closed"));
+                    }
+                    Err(StoreError::NoTicket(_)) => {
+                        refused.push(format!("{path} names {named}, which does not exist"));
+                    }
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => {}
+                }
             }
         }
         if refused.is_empty() {

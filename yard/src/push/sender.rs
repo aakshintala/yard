@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::StoreConfig;
+use crate::service::work_log::WorkLog;
 use serde::{Deserialize, Serialize};
 
 /// A send to try again.
@@ -109,13 +110,16 @@ impl Pusher {
         self
     }
 
-    pub(crate) fn run(mut self) {
+    /// Run until `yardd` ends, counting its CPU in `work`.
+    pub(crate) fn run(mut self, work: &WorkLog) {
         loop {
+            let cpu = work.cpu_span("notifications");
             let done = Store::open_configured(&self.config, self.clock.clone())
                 .and_then(|store| self.tick(&store));
             if let Err(error) = done {
                 eprintln!("yardd: notifications: {error}");
             }
+            drop(cpu);
             std::thread::sleep(EVERY);
         }
     }

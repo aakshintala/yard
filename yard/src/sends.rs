@@ -31,6 +31,7 @@ use crate::config::Config;
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::ports::job_runner::JobHandle;
+use crate::service::work_log::WorkLog;
 use crate::store::{Store, StoreError, author_side, frame};
 use crate::types::TicketId;
 
@@ -182,6 +183,8 @@ pub(crate) struct Deliverer {
     pub(crate) lanes: Arc<dyn crate::service::Lanes>,
     /// The jobs a thread is delivering to now.
     pub(crate) busy: Arc<Mutex<BTreeSet<String>>>,
+    /// Where its threads' CPU is counted.
+    pub(crate) work: Arc<WorkLog>,
 }
 
 /// How often the deliverer looks for what to send.
@@ -190,8 +193,11 @@ const EVERY: Duration = Duration::from_secs(2);
 impl Deliverer {
     pub(crate) fn run(self) {
         loop {
-            if let Err(error) = self.tick() {
-                eprintln!("yardd: sending to running jobs: {error}");
+            {
+                let _cpu = self.work.cpu_span("message sends");
+                if let Err(error) = self.tick() {
+                    eprintln!("yardd: sending to running jobs: {error}");
+                }
             }
             std::thread::sleep(EVERY);
         }
@@ -237,13 +243,15 @@ impl Deliverer {
             {
                 continue;
             }
-            let (config, clock, lanes, busy) = (
+            let (config, clock, lanes, busy, work) = (
                 self.config.get(),
                 self.clock.clone(),
                 self.lanes.clone(),
                 self.busy.clone(),
+                self.work.clone(),
             );
             crate::service::named_thread("deliver-job", move || {
+                let _cpu = work.cpu_span("message delivery");
                 let sent = Self::store(&config, &clock).and_then(|store| {
                     deliver_durable_job(&store, &job, &|ticket, handle, delivery, text| {
                         lanes.send_durable(
@@ -395,6 +403,7 @@ mod tests {
             clock,
             lanes: Arc::new(Noting(sent)),
             busy: Default::default(),
+            work: Default::default(),
         };
 
         deliverer.tick().unwrap();

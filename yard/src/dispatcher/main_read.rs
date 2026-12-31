@@ -130,11 +130,13 @@ impl Dispatcher {
             {
                 state.last_start = Some(now);
                 let lanes = self.lanes.clone();
+                let work = self.shared.work.clone();
                 let name = repo.clone();
                 let (send, recv) = mpsc::channel();
                 match std::thread::Builder::new()
                     .name("main-ci".into())
                     .spawn(move || {
+                        let _cpu = work.cpu_span("main CI read");
                         let _ = send.send(lanes.main_reading(&name));
                     }) {
                     Ok(_) => state.pending = Some(recv),

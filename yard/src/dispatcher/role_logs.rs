@@ -43,9 +43,11 @@ impl Dispatcher {
         }
         let config = self.config.clone();
         let clock = self.clock.clone();
+        let work = self.shared.work.clone();
         match std::thread::Builder::new()
             .name("role-session-logs".into())
             .spawn(move || {
+                let _cpu = work.cpu_span("role session log read");
                 let result = (|| -> Result<(), String> {
                     let store =
                         Store::open_configured(&config, clock).map_err(|e| e.to_string())?;

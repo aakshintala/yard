@@ -19,7 +19,7 @@ helper" below.
 
 ## Checking the role accounts
 
-Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
+Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities/unix-users.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
 
 ```sh
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>

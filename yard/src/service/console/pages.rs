@@ -429,9 +429,13 @@ impl Console {
                     config: self.config.clone(),
                     clock: self.clock.clone(),
                 };
+                let work = self.shared.work.clone();
                 let spawned = std::thread::Builder::new()
                     .name("page-fill".to_string())
-                    .spawn(move || fill.run(&reads, &definition));
+                    .spawn(move || {
+                        let _cpu = work.cpu_span("page fill");
+                        fill.run(&reads, &definition);
+                    });
                 // The closure that was not run ended its fill as it dropped.
                 if let Err(error) = spawned {
                     eprintln!("yardd: no thread to fill page {name}: {error}");
