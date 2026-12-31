@@ -1,5 +1,6 @@
 //! Starting `yardd`: its socket, its checks, and the threads it runs.
 
+use crate::StoreConfig;
 use crate::ports::github::reader::reading;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};

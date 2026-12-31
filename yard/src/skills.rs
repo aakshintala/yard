@@ -20,77 +20,13 @@ use crate::ports::job_runner::SkillText;
 use crate::ports::job_runner::supervise::write_atomic;
 use crate::types::Timestamp;
 use crate::values::pipeline::SkillUse;
-
-/// A file over this is listed and not served.
-pub(crate) const FILE_MAX_BYTES: u64 = 256 * 1024;
+pub(crate) use crate::values::skills::{Index, Pin, Problem, Skill, SkillFile};
 
 /// The file that makes a folder a skill.
 pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
-/// How many names an unknown one is answered with.
-const NEAREST: usize = 3;
-
 /// How much of a `useful` skill's description a brief gives.
 const DESCRIPTION_CHARS: usize = 200;
-
-/// What one job was given: the skills its node named, at the pack version
-/// it started on. Kept on the job's row (`store/job_skills.rs`), so its
-/// resumes and its `yard skill show` read that version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Pin {
-    /// The node whose names these are.
-    pub(crate) node: String,
-    /// The repository of the pack, whose clone holds the files.
-    pub(crate) repo: String,
-    /// The pack's commit; empty when the pack had not been read.
-    pub(crate) version: String,
-    /// In order of name.
-    pub(crate) skills: Vec<PinnedSkill>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PinnedSkill {
-    pub(crate) always: bool,
-    pub(crate) skill: Skill,
-}
-
-impl Pin {
-    /// The skills of `named` that `index` holds, and the names it does not.
-    /// With no pack read yet, every name is missing.
-    pub(crate) fn of(
-        repo: &str,
-        node: &str,
-        named: &BTreeMap<String, SkillUse>,
-        index: Option<&Index>,
-    ) -> (Pin, Vec<String>) {
-        let mut pin = Pin {
-            node: node.to_string(),
-            repo: repo.to_string(),
-            version: index.map(|index| index.version.clone()).unwrap_or_default(),
-            skills: Vec::new(),
-        };
-        let mut missing = Vec::new();
-        for (name, how) in named {
-            match index.and_then(|index| index.skill(name)) {
-                Some(skill) => pin.skills.push(PinnedSkill {
-                    always: *how == SkillUse::Always,
-                    skill: skill.clone(),
-                }),
-                None => missing.push(name.clone()),
-            }
-        }
-        (pin, missing)
-    }
-
-    /// The pack as this job may read it.
-    pub(crate) fn index(&self) -> Index {
-        Index {
-            version: self.version.clone(),
-            skills: self.skills.iter().map(|held| held.skill.clone()).collect(),
-            problems: Vec::new(),
-        }
-    }
-}
 
 /// Where the pack of the repo in `[skills]` is kept. Each repo has its own
 /// folder, so a change of `repo` never serves the old one's skills.
@@ -118,103 +54,6 @@ pub(crate) struct Failing {
     pub(crate) why: String,
     /// Whether the role in `alerts.host` was told.
     pub(crate) alerted: bool,
-}
-
-/// One version of the pack.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Index {
-    /// The commit.
-    pub(crate) version: String,
-    /// In order of name.
-    pub(crate) skills: Vec<Skill>,
-    pub(crate) problems: Vec<Problem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Skill {
-    pub(crate) name: String,
-    /// On one line.
-    pub(crate) description: String,
-    /// Of its `SKILL.md`: what loading it costs.
-    pub(crate) size: u64,
-    pub(crate) files: Vec<SkillFile>,
-}
-
-/// A file of a skill, at any depth of its folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SkillFile {
-    /// From the skill's folder.
-    pub(crate) path: String,
-    /// As git writes it.
-    pub(crate) mode: String,
-    pub(crate) size: u64,
-    pub(crate) blob: String,
-}
-
-/// A folder left out of the pack.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Problem {
-    pub(crate) folder: String,
-    pub(crate) problem: String,
-}
-
-impl SkillFile {
-    /// Why its bytes are not handed over, if they are not.
-    pub(crate) fn withheld(&self) -> Option<&'static str> {
-        match self.mode.as_str() {
-            "120000" => Some("a link, which is not followed"),
-            "160000" => Some("another repository, which is not read"),
-            _ if self.size > FILE_MAX_BYTES => Some("over 256 KB"),
-            _ => None,
-        }
-    }
-}
-
-impl Index {
-    pub(crate) fn skill(&self, name: &str) -> Option<&Skill> {
-        self.skills.iter().find(|skill| skill.name == name)
-    }
-
-    /// The skills whose name or description holds every one of `words`,
-    /// ignoring case.
-    pub(crate) fn search(&self, words: &[String]) -> Vec<&Skill> {
-        let words: Vec<String> = words
-            .iter()
-            .flat_map(|word| word.split_whitespace())
-            .map(str::to_lowercase)
-            .collect();
-        self.skills
-            .iter()
-            .filter(|skill| {
-                let name = skill.name.to_lowercase();
-                let description = skill.description.to_lowercase();
-                words
-                    .iter()
-                    .all(|word| name.contains(word) || description.contains(word))
-            })
-            .collect()
-    }
-
-    /// The names nearest `name`, the closest first.
-    pub(crate) fn nearest(&self, name: &str) -> Vec<&str> {
-        let wanted = name.to_lowercase();
-        let mut names: Vec<(usize, &str)> = self
-            .skills
-            .iter()
-            .map(|skill| {
-                let held = skill.name.to_lowercase();
-                let part = !wanted.is_empty() && (held.contains(&wanted) || wanted.contains(&held));
-                let far = if part { 0 } else { distance(&wanted, &held) };
-                (far, skill.name.as_str())
-            })
-            .collect();
-        names.sort();
-        names
-            .into_iter()
-            .take(NEAREST)
-            .map(|(_, name)| name)
-            .collect()
-    }
 }
 
 impl Pack {
@@ -466,20 +305,4 @@ fn front_matter(text: &str) -> Option<String> {
         front.push(line);
     }
     None
-}
-
-/// How many letters to add, drop or change to make `a` into `b`.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let changed = diagonal + usize::from(x != *y);
-            diagonal = row[j + 1];
-            row[j + 1] = changed.min(diagonal + 1).min(row[j] + 1);
-        }
-    }
-    row[b.len()]
 }

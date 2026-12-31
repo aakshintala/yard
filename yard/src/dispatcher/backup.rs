@@ -8,6 +8,7 @@
 //! Edit it for: The backup schedule, its copies' names and pruning, what runs
 //! beside what.
 
+use crate::StoreConfig;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

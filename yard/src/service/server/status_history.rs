@@ -4,6 +4,7 @@
 //!
 //! Edit it for: What the history shows.
 
+use crate::StoreConfig;
 use std::sync::Arc;
 
 use serde_json::{Value, json};

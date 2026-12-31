@@ -31,7 +31,7 @@ The app workspace and t-2576's compiler settings are unchanged.
 
 ## 1. Evidence and limits
 
-Read README.md, AGENTS.md, the module headers, contracts.md, spec.md, journeys.md, pipeline.md section 5, ci-throughput.md sections 1 and 4, Cargo.toml, tests/suite.rs, scripts/local-check.sh, scripts/check-select.sh, and .github/workflows/yard.yml.
+Read README.md, AGENTS.md, the module headers, contracts.md, spec.md, journeys.md, pipeline.md section 5, ci-throughput.md sections 1 and 4, Cargo.toml, tests/suite.rs, the then-existing local check scripts, and .github/workflows/yard.yml.
 The app remains outside this split.
 
 The ticket supplies these measurements at `775bd9110c5a`: 8,666 tests and 2,791 summed test-seconds in run 52163808246; suite 1,163, service 464, ports 318, store 236, worker 207, CLI 123 seconds.
@@ -191,10 +191,58 @@ A move is reconsidered only when a measurement shows that smaller crates make bu
   This is reason to prepare a memory experiment, not evidence that extraction meets the slot limit.
 
 For the memory route, keep every CI test and measure store and the remaining library on the same host, cold and after one-line edits in each.
-Stop if store's test compile is not below 3 GB or a combined one-line rebuild is more than 20% slower than its unsplit baseline.
+Stop if store's test compile is not below 3 GB, a yard-root edit exceeds **1.20x** its unsplit baseline, or the median of at least five paired store edits, including dependent yard, exceeds **1.75x** its same-host unsplit median (D-3057-5).
 A temporary store crate is allowed only as that full-test experiment, not as the permanent selection umbrella forbidden in section 2.
 No ports extraction ticket is justified yet: require store's measured pass and a remaining bottleneck first.
 The reference audit and preparation do not authorize reduced checks or waive second-role approval.
+
+The t-3057 extraction captured an unsplit same-host baseline at `500968c864701d65c01f4a05b99da03e1436b45c`.
+D-3057-1 permits yard-owned extension traits for Config-taking methods and preserves the same type/module definitions; the former inherent-impl compatibility stop is resolved.
+After resuming the saved move, D-3057-3 closed access-only lookup with a plain set of repo names supplied at opening; daemon-version assembly also stays in a yard-owned extension trait.
+D-3057-4 accepts the first 1.624x store-edit result for memory saved: cold yard test rustc 7.251 to 5.747 GiB, root edit 14.7 to 13.7 seconds, and store edit 5.325 to 3.945 GiB at about ten seconds' cost.
+Memory limits concurrent builds; no other cut is known to avoid rebuilding yard's tests after a store edit.
+Only that store-edit gate changes to 1.75x median; yard-root remains 1.20x and store remains below 3,000,000,000 bytes.
+Ports still needs its own decision.
+Undo: revert the PR.
+
+On `6c56c79a2` plus the resumed edits, store's cold test rustc is 2,100,518,912 bytes (1.956 GiB); the complete cold build with all test programs takes 150.551 seconds and samples a 6,565,208,064-byte peak every 0.5 seconds, below 7 GB.
+No concurrency cap is required by that measured case.
+But the repeated root append paths take 20.344 / 26.073 seconds against the saved unsplit 14.726 / 14.673; both miss 1.20x.
+Store append paths take 24.222 / 41.583 seconds, median 32.9025 against 16.4505, **2.000x**, above the amended 1.75x.
+Yard's test rustc takes 21.17 / 36.22 seconds after store edits; store's library takes 2.59 / 4.64.
+The dependent yard test compile remains the time bottleneck.
+
+D-3057-5 supersedes that historical stop: the old unpaired ratios cannot decide the gate.
+The original compiled-inventory audit mapped all 1,481 store/integration tests at main `e7476d657ac8`, retaining historical names in 1,494 identity rows.
+The refreshed audit after main `44f184e5f` maps all 1,532 unsplit identities to compiled split tests, with 1,482 store tests, 52 application integration tests and one feature-gated production-runtime regression.
+Its 1,548 map rows retain history and explicitly name the three split-only additions.
+Main's two ignored manual store-state measurements remain ignored, not omitted from the map; no store library identity is platform-gated.
+Exact privileged and template-child filters still match; quarantine is empty.
+A store-only local check includes the literal-main scan alongside both library filters.
+The focused helper, fixture, discovery and 44 store integration tests pass, as does final all-target clippy.
+New paired measurements use main `e7476d657ac8` against split `838530cc5` plus these follow-ups, with five alternating pairs per case, one slot per pair, warmed private targets, individual wall/CPU/load records and median comparison.
+The unsplit top-insert comparison is no longer required.
+No assertion or test was removed or weakened; these figures authorize no later extraction or reduced checks.
+
+The earlier five pairs passed: root medians were 12.161 s split versus 18.735 s unsplit (**0.649x**, limit 1.20x); store including dependent yard was 14.174 s versus 18.834 s (**0.753x**, limit 1.75x).
+Those observations and their 2.10 GB store and 6.57 GB whole-build results remain historical.
+
+After merging main `2bf70024f0ea4c3bd21372bd25b01cd1947aeebd`, historical measurements compare its unsplit archive with split `b6a2e1796`.
+Five alternating pairs per case, warmed private targets and one slot per pair give root medians 24.811 s split / 44.253 s unsplit (**0.561x**, limit 1.20x), and store including dependent yard 37.017 / 53.773 s (**0.688x**, limit 1.75x).
+Store test rustc peaks at 2,114,142,208 bytes; the complete cold split build samples 6,277,783,552 bytes and takes 204.044 s.
+All four gates pass; no cap is needed for that historical head.
+The historical F-9592 refresh uses main `3168078a6ddbc23d44e57c05b0da38b1ec83c1c6` and split `9590b22cd` plus F-9589–F-9591 fixes, after all checks.
+Five alternating pairs per case give root 23.447 / 36.341 s = **0.645x** (limit 1.20x), and store including yard 27.874 / 35.458 s = **0.786x** (limit 1.75x).
+Standalone store test rustc is **2,036,617,216 bytes**; whole cold split peak **6,740,951,040 bytes**, taking **193.055 s**.
+Those four gates passed without a cap.
+The F-9777 gate evidence uses main `44f184e5f3f9aafe1232020037ba407a699937e8` and split `e8313f201` plus the release-path/documentation fixes.
+Five alternating pairs per case give root 15.260 / 25.099 s = **0.608x** (limit 1.20x) and store including yard 18.892 / 27.836 s = **0.679x** (limit 1.75x).
+Standalone store test rustc peaks at **2,199,965,696 bytes**; the whole cold split peak is **6,788,411,392 bytes**, taking **195.984 s**.
+All four gates passed at those commits without a cap.
+D-3057-9 retains these pairs across later main merges unless this ticket changes the crate boundary, dependencies, features or build profile; one final cold split sample checks the close memory gate.
+The final F-9789 cold sample (`3d29a6a4780d` plus the fix) peaks at **6,757,351,424 bytes** in **122.723 s**, below 7 GB without a cap; store test rustc peaks at **2,252,554,240 bytes**.
+Every observation, start load, command and per-rustc CPU record is in [compile-memory.md](compile-memory.md).
+These results finish this memory experiment, not the separate approval or evidence needed for a ports cut.
 
 Tickets 2 to 12 remain unfiled on the preflight's evidence.
 Reconsider a move only with the applicable measured result above; do not treat the unmeasured memory estimates as a passing profitability or memory gate.
@@ -323,9 +371,8 @@ No new selection ticket is filed until the initial second-role agreement is reco
 
 ### Local check
 
-The **live** yard.toml check runs source scans, fmt and clippy, plus app tests for app changes; it runs no server tests.
-`local-check.sh` and `check-select.sh` exist but are not the live configured command.
-Section 4 of ci-throughput.md is corrected with that distinction in this PR.
+The live yard.toml check runs source scans, fmt and clippy, plus app tests for app changes; it runs no server tests.
+The tracked replacement is `scripts/lane-check.sh`; the chief switches the private configuration after it lands (ci-throughput.md section 4).
 
 Once extraction makes selection reliable, propose using the **same crate selector** locally, with receipt identity including base and selector/map version.
 Do not revive top-level module filters.

@@ -279,6 +279,10 @@ pub struct LaneJob {
     /// Whether a job with a `restore` runs in a session that ends with it (a
     /// `fresh` node's), which is never recorded as the lane's.
     pub(crate) fresh: bool,
+    /// For a `fix_ci` job: the whole logs its brief cuts from. The runner
+    /// writes them beside the job and names the file in place of
+    /// [`UNSENT_CHECK_LOG`].
+    pub ci_log: Option<String>,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
     /// For a review or verify job: whether a push already carried its head

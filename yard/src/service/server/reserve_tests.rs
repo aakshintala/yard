@@ -3,6 +3,7 @@
 //! for a ticket (worker.md section 6).
 
 use super::*;
+use crate::StoreConfig;
 use crate::cli::CapsArgs;
 use crate::conductor::ConductorError;
 use crate::config::Config;

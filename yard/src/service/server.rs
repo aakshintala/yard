@@ -9,6 +9,7 @@
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
 //! error answer and is closed.
 
+use crate::StoreConfig;
 use crate::ports::github::reader::reading;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

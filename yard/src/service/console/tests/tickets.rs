@@ -2,6 +2,7 @@
 //! store seeded with the shapes of the fixtures' t-41 (flight), t-49
 //! (parked), t-39 (done) and a ready ticket.
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use super::passkey::request;

@@ -274,7 +274,10 @@ pub(crate) fn run(
         // has to have one.
         if !matches!(
             driver,
-            harness::Driver::Claude | harness::Driver::Grok | harness::Driver::Fiber
+            harness::Driver::Claude
+                | harness::Driver::Grok
+                | harness::Driver::Fiber
+                | harness::Driver::Antigravity
         ) {
             return Err(invalid(format!(
                 "{} cannot start an activation yet",
@@ -338,10 +341,12 @@ pub(crate) fn run(
         if let Some(text) = &order.system {
             spec.prompt = format!("{text}{}", spec.prompt);
         }
-        // Grok and Fiber use startup as the marker of a role launch.
-        if order.kind == super::JobKind::Activation
-            && matches!(driver, harness::Driver::Grok | harness::Driver::Fiber)
-        {
+        // These role launches take nothing but the fact that they are one.
+        let marked = matches!(
+            driver,
+            harness::Driver::Grok | harness::Driver::Fiber | harness::Driver::Antigravity
+        );
+        if order.kind == super::JobKind::Activation && marked {
             spec.startup = Some(harness::Startup::default());
         }
     }
@@ -491,7 +496,14 @@ pub(crate) fn run(
         .format
         .as_ref()
         .and_then(|_| super::format::head(&order.worktree));
-    let restore = order.restore.as_deref().map(restored);
+    // A harness that keeps the person's messages whole through a compaction
+    // still holds the ticket: putting it back would pile up a copy each time
+    // (`docs/design/harness.md`, section 1).
+    let restore = order
+        .restore
+        .as_deref()
+        .filter(|_| !driver.keeps_person_messages())
+        .map(restored);
     // The order's token limit: once the turns' input plus output reach it,
     // the run is stopped (a summary job's reserve, console-api.md).
     let mut used = 0u64;

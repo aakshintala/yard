@@ -3,6 +3,7 @@
 //! raises each `tools_failed` as an alert, and posts the deploy's note once
 //! every host answered or after [`NOTE_AFTER`].
 
+use crate::StoreConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
