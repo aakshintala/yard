@@ -1137,6 +1137,99 @@ impl LiveGit {
         self.snapshot(&worktree.path, &message)
     }
 
+    /// Prepare a close without moving the worktree. Main's workflow files replace
+    /// only files unchanged by the ticket since its merge base.
+    pub(super) fn prepare_closed(
+        &self,
+        worktree: &Worktree,
+        ticket: TicketId,
+        snapshot: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let path = &worktree.path;
+        let _clone = self.lock_clone_of(worktree)?;
+        self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let result = self.run(path, &["merge-base", &snapshot.0, &main])?;
+        if !result.success {
+            return if result.code == Some(1) {
+                Ok(Some(snapshot.clone()))
+            } else {
+                Err(result.failure(&["merge-base", &snapshot.0, &main]))
+            };
+        }
+        let base = result.stdout.trim();
+        let tree = self.git(path, &["rev-parse", &format!("{}^{{tree}}", snapshot.0)])?;
+        let base_tree = self.git(path, &["rev-parse", &format!("{base}^{{tree}}")])?;
+        if tree == base_tree {
+            return Ok(None);
+        }
+        let head_files = self.workflow_entries(path, &snapshot.0)?;
+        let base_files = self.workflow_entries(path, base)?;
+        let main_files = self.workflow_entries(path, &main)?;
+        let mut paths: Vec<_> = head_files
+            .keys()
+            .chain(base_files.keys())
+            .chain(main_files.keys())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        let changed: Vec<_> = paths
+            .into_iter()
+            .filter(|file| {
+                head_files.get(*file) == base_files.get(*file)
+                    && head_files.get(*file) != main_files.get(*file)
+            })
+            .collect();
+        if changed.is_empty() {
+            return Ok(Some(snapshot.clone()));
+        }
+        let dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
+        let index = dir.join("yard-closed-index");
+        let _ = fs::remove_file(&index);
+        let env = [("GIT_INDEX_FILE", index.as_os_str())];
+        let made = (|| {
+            self.git_env(path, &["read-tree", &snapshot.0], &env)?;
+            for file in changed {
+                self.git_env(path, &["update-index", "--force-remove", "--", file], &env)?;
+                if main_files.contains_key(file) {
+                    let listed = self.git(path, &["ls-tree", "-z", &main, "--", file])?;
+                    let (meta, _) = listed
+                        .split_once('\t')
+                        .ok_or_else(|| failed("cannot read main workflow entry".to_string()))?;
+                    let mut parts = meta.split_whitespace();
+                    let mode = parts
+                        .next()
+                        .ok_or_else(|| failed("missing workflow mode".to_string()))?;
+                    let _kind = parts.next();
+                    let object = parts
+                        .next()
+                        .ok_or_else(|| failed("missing workflow object".to_string()))?;
+                    self.git_env(
+                        path,
+                        &["update-index", "--add", "--cacheinfo", mode, object, file],
+                        &env,
+                    )?;
+                }
+            }
+            let tree = self.git_env(path, &["write-tree"], &env)?;
+            let message = format!("yard: {ticket} as it stood when it was closed");
+            self.git(
+                path,
+                &[
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    &self.head(path)?.0,
+                    "-m",
+                    &message,
+                ],
+            )
+            .map(CommitSha)
+        })();
+        let _ = fs::remove_file(index);
+        made.map(Some)
+    }
+
     /// The paths of the uncommitted files in the worktree at `dir`, untracked
     /// ones included and ignored ones left out.
     pub(super) fn uncommitted(&self, dir: &Path) -> Result<Vec<String>, PortError> {
@@ -2033,6 +2126,28 @@ impl LiveGit {
 
     /// Each file under `.github/workflows/` at `commit`, by path, with its
     /// blob id.
+    /// Workflow entries include mode so a ticket's mode-only change is never
+    /// overwritten when preparing a close.
+    fn workflow_entries(
+        &self,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
+        let args = ["ls-tree", "-r", "-z", commit, "--", ".github/workflows/"];
+        let output = self.run(dir, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let (meta, path) = entry.split_once('\t')?;
+                Some((path.to_string(), meta.to_string()))
+            })
+            .collect())
+    }
+
     pub(super) fn workflow_blobs(
         &self,
         dir: &Path,

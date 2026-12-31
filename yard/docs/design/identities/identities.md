@@ -304,11 +304,15 @@ The stop a `ticket close` makes records `job.stopped` with reason `ticket closed
 
 ### Closing a ticket saves its work
 
-`ticket close` on a ticket that has not merged first saves the work.
-The close stops any job of the ticket that has not ended, commits the worktree as it stands, uncommitted and untracked files included (ignored files left out), as the conductor does for `refs/yard/wip/<branch>`, and pushes that commit to `refs/yard/closed/<ticket>` on the remote, before the PR is closed and before after-merge removes the worktree, the branch and the wip ref.
+`ticket close` on a ticket that has not merged first saves any work of its own.
+The close stops any job of the ticket that has not ended, snapshots the worktree as it stands, uncommitted and untracked files included (ignored files left out), as the conductor does for `refs/yard/wip/<branch>`, and when there is work to save pushes a commit to `refs/yard/closed/<ticket>` on the remote before the PR is closed and before after-merge removes the worktree, the branch and the wip ref.
 A try saves again while the worktree is there, so a retry after a later step failed puts what changed since in the ref.
 A PR GitHub shows merged outside yardd has its work on main and saves nothing.
 The commit is made as the wip commit is, without moving the branch, the index or any file.
+
+If the snapshot has the same tree as its newest main ancestor, the ticket has no work of its own to save: nothing is pushed and ticket show names no saved work.
+Otherwise the saved commit takes current main's version of each workflow the ticket did not change since that ancestor, including additions and deletions, while preserving its own work and leaving the branch and worktree untouched.
+A workflow the ticket changed still follows the workflow-edit park rule.
 
 When the branch or either saved-work ref is deleted, yard names the commit it inspected in a lease.
 If the ref moved, yard keeps it and reports the ref and its new commit; a retry does not silently adopt the new commit as its deletion target.
@@ -322,7 +326,7 @@ When `yardd` requested the close, the park uses normal `job_failed` routing inst
 A second `ticket close` tries the close again, and `yard unpark` ends the close request: the stopped job's step runs again, and a later `ticket close` asks for the close anew.
 A ticket with no worktree has nothing to save.
 `yardd` deletes a `refs/yard/closed/` ref 30 days after the close completes (`after_merge.done`), not after the save.
-`yard ticket show` on the closed ticket prints the ref.
+`yard ticket show` on the closed ticket prints the ref when work was saved.
 On startup the cleanup reads all due saves; later ticks read completions newly past the retention cutoff and retry failed deletions after checking they are still due.
 A ticket reopened and closed without a new completion event may keep its ref until the next yardd start (D-2434-3).
 

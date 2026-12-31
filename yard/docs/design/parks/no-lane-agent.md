@@ -319,7 +319,8 @@ So a ticket parked `workflow_edit` could not be closed: the save failed, and the
 | Step | Rule |
 |---|---|
 | Before the save's push | `yardd` runs the push step's compare on the commit to be saved, against the remote branch's head and the base branch |
-| No workflow change | The save is pushed as today |
+| No work of its own | When the snapshot tree matches its newest main ancestor, nothing is pushed or named as saved work |
+| No workflow change | The save uses current main's versions of workflows the ticket did not change, without moving the branch or worktree, and is pushed |
 | A workflow change | `yardd` does not try the push. The ticket parks `workflow_edit` for that reason's taker, with `seen` naming `refs/yard/closed/<ticket>`, the commit and the paths, and the commit kept in `yardd`'s clone as `refs/yard/parked/closed/<ticket>` with the push from there (D-816-1); when the clone could not keep it, `seen` names `yard park bundle` instead. The close request stands |
 | The taker's move | Push the commit `seen` names to that ref with a `workflows` token, then `yard unpark`. `yardd` then saves again with its own token, as any retried close does: once the workflow change is on the remote, GitHub accepts a later commit that holds the same change from a token without `workflows`, so the save need not be the commit the taker pushed. An accepted save appends `close.saved` and the close goes on. A refused one leaves the park, with GitHub's message |
 | A refusal GitHub gives anyway | A save refused for want of `workflows` that the compare did not foresee parks the same way, with GitHub's message in `seen` |
