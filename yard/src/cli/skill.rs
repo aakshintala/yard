@@ -59,7 +59,9 @@ pub(crate) fn skill_command(
     };
     let mut state = pack.state();
     if let Some(pin) = pin {
-        state.index = Some(pin.index());
+        // An activation pinned before the first fetch must not see a later
+        // version, or report an empty pack as a successfully read version.
+        state.index = (!pin.version.is_empty()).then(|| pin.index());
         state.failing = None;
     }
     let Some(index) = &state.index else {

@@ -212,7 +212,10 @@ fn activation_brief(
         for (name, how, said) in text.skills {
             match how {
                 crate::values::pipeline::SkillUse::Always => {
-                    section.push_str(&format!("\n### Skill: {name}\n\n{}\n", said.trim_end()));
+                    section.push_str(&format!(
+                        "\n### Skill: {name}\n\n{}\n",
+                        crate::brief::plain(said.trim_end())
+                    ));
                 }
                 crate::values::pipeline::SkillUse::Useful => {
                     let word = if name
@@ -229,10 +232,17 @@ fn activation_brief(
         }
         section.push('\n');
         brief.stable_bytes += section.len();
-        if let Some(cache) = &mut brief.cache_bytes {
-            *cache += section.len();
-        }
-        brief.parts[0].text.insert_str(0, &section);
+        // Shared charters cache the first three parts across roles. Skills
+        // belong to the role-specific fixed frame, never that common prefix.
+        let at = if brief.cache_bytes.is_some() { 3 } else { 0 };
+        brief.parts.insert(
+            at,
+            crate::brief::Part {
+                name: "Role skills",
+                budget: section.len(),
+                text: section,
+            },
+        );
     }
     // Every skill of the thread: this conversation starts from here.
     crate::brief::with_thread_skills(store, subject, brief).map_err(|error| error.to_string())

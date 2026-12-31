@@ -478,6 +478,24 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
 }
 
 #[test]
+fn an_activation_pinned_before_the_first_fetch_reports_an_unread_pack() {
+    let world = World::new("role-unread");
+    let config = world.refresher.config.get();
+    let (pin, _) = Pin::for_role("example/skills", "surveyor", &Default::default(), None);
+    let list = SkillCommand::List { words: vec![] };
+    let error = |config: &crate::config::Config| {
+        skill_command(&list, config, world.clock.now(), None, Some(&pin))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(error(&config).contains("has not been read yet"));
+    world.file("tables/SKILL.md", &skill("tables", "Tables"));
+    world.push();
+    world.refresher.round();
+    assert!(error(&config).contains("has not been read yet"));
+}
+
+#[test]
 fn a_job_of_no_skill_is_refused_and_no_skills_table_says_the_pack_is_not_set_up() {
     let world = World::new("refused");
     let list = || Command::Skill {
