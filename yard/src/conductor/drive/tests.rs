@@ -1989,6 +1989,9 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
         }
         add("questions.done", json!({"job": 9, "questions": []}));
         let job = review("c1");
+        for started in [JobId(9), job] {
+            add("job.started", json!({"job": started.0, "revision": 1}));
+        }
         add(
             "job.retried",
             json!({"job": job.0, "kind": "review", "rule": "no_verdict"}),
@@ -2011,6 +2014,8 @@ fn choosing_work_reads_no_more_of_a_longer_history() {
         });
         let baseline = build_baseline(&store, ticket.id).unwrap();
         assert_eq!(baseline, Some(CommitSha("b1".into())), "{case}");
+        // What the write that starts a job reads of its earlier starts.
+        assert_eq!(store.job_starts(ticket.id, job).unwrap().len(), 1, "{case}");
         operation.taken().event_rows
     };
     for (trusted, longer) in [

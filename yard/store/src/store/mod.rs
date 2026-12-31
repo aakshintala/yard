@@ -348,9 +348,7 @@ pub use local_time::instant_of;
 pub use local_time::{shown_at, shown_trigger};
 pub use major::DecisionStanding;
 pub use marks::{RoleMark, mark_set};
-pub use overrides::{
-    OVERRIDE_RAN, OverrideRequest, open_denied_park, pending_override, pushed_source,
-};
+pub use overrides::{OVERRIDE_RAN, OverrideRequest, open_denied_park, pushed_source};
 #[cfg(any(test, feature = "test-support"))]
 pub use owner::MAX_CHALLENGES;
 pub use owner::{Consumed, OwnerAnswer, OwnerCredential};
