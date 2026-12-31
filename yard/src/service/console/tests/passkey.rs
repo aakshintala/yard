@@ -717,6 +717,7 @@ fn two_assertions_checked_against_one_stored_passkey_each_update_the_newest() {
                 file_name: None,
                 visible: None,
                 bearer: false,
+                host: None,
                 body: b"{}",
             })
             .unwrap()
@@ -1034,6 +1035,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 file_name: None,
                 visible: None,
                 bearer: false,
+                host: None,
                 body: signed_body.as_bytes(),
             })
             .unwrap();

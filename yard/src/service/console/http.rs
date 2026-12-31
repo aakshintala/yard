@@ -36,6 +36,9 @@ pub(super) struct Answer {
     pub(super) csp: Option<String>,
     /// An `X-Frame-Options` in place of `DENY`.
     pub(super) frame: Option<&'static str>,
+    /// `Connection-Allowlist: ()`: a browser that knows it opens no
+    /// connection for the document, not even one its policy misses.
+    pub(super) no_connections: bool,
     /// `Retry-After: 1`: a cap was full, and nothing has run.
     pub(super) retry: bool,
     /// A `Location`, for a 303.
@@ -72,6 +75,8 @@ pub(super) struct Request<'a> {
     /// Whether the session came as a bearer token. Its request was not
     /// held to the `Origin` rule, and no answer to it sets a cookie.
     pub(super) bearer: bool,
+    /// The `Host` header, one of the names the console answers to.
+    pub(super) host: Option<&'a str>,
     pub(super) body: &'a [u8],
 }
 
@@ -89,6 +94,7 @@ impl Answer {
             disposition: None,
             csp: None,
             frame: None,
+            no_connections: false,
             retry: false,
             location: None,
             read_job: None,
@@ -489,6 +495,9 @@ pub(super) fn write(
         answer.csp.as_deref().unwrap_or(CSP),
         answer.frame.unwrap_or("DENY"),
     );
+    if answer.no_connections {
+        out += "Connection-Allowlist: ()\r\n";
+    }
     if let Some(cache) = answer.cache {
         out += &format!("Cache-Control: {cache}\r\n");
     } else if api {

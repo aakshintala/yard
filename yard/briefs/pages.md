@@ -29,6 +29,17 @@ Use written figures or a query in a part, never both. `format` is `money`, `numb
 
 Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. A query returning more than 500 rows fails; it is not cut. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series, donuts: 8 slices; stats: 8 items and 64 trend points; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
 
+## HTML with live figures
+
+For what no part can draw. Post it with `--file page.html`; every script, style and image goes inside.
+
+```html
+<p id="n"></p><script type="application/json" id="yard-queries">{"q":"SELECT COUNT(*) FROM tickets"}</script>
+<script>onmessage = e => { if (e.data.type === "yard-figures") n.textContent = e.data.queries.q.rows?.[0][0] }</script>
+```
+
+Your rights and the query limits apply. A message comes each minute; a query has `columns`, `rows`, `figures_at` and, if it failed, `error` beside its last figures.
+
 ## Written figures
 
 ```json

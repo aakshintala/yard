@@ -23,6 +23,7 @@ routes! {
     EnrolScript => "/enrol.js",
     OriginScript => "/origin.js",
     ViewerScript => "/viewer.js",
+    LiveFileScript => "/live_file.js",
     System => "/api/system",
     Status => "/api/status",
     Settings => "/api/settings",
@@ -45,6 +46,7 @@ routes! {
     Origin => "/auth/origin",
     File => "/api/files/{id}",
     FileText => "/api/files/{id}/text",
+    FileFigures => "/api/files/{id}/figures",
     Push => "/api/push",
     SessionList => "/api/tickets/{id}/sessions",
     SessionEvents => "/api/sessions/{run}/events",
@@ -139,7 +141,7 @@ impl Console {
         }
         match route {
             Route::Origin => self.auth("origin", request),
-            Route::File | Route::FileText => self.files(request, None),
+            Route::File | Route::FileText | Route::FileFigures => self.files(request, None),
             Route::Push => self.push(request, None),
             Route::Pages => self.pages(),
             Route::Page => self.page(path.strip_prefix(PAGES).unwrap_or_default()),
@@ -149,6 +151,7 @@ impl Console {
             Route::EnrolScript => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             Route::OriginScript => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             Route::ViewerScript => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
+            Route::LiveFileScript => Answer::asset("text/javascript; charset=utf-8", LIVE_FILE_JS),
             Route::Pause | Route::PauseScript => self.pause_page(request),
             Route::System => match self.system() {
                 Ok(value) => {

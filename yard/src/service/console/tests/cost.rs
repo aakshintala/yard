@@ -73,6 +73,7 @@ struct Fixture {
     topic: i64,
     paged: i64,
     file: i64,
+    live_file: i64,
     /// The body of the last request measured.
     answer: Vec<u8>,
 }
@@ -215,6 +216,16 @@ impl Fixture {
             )
             .unwrap()
             .id;
+        // It names no query, so its fill runs none.
+        let live_file = store
+            .add_file(
+                "cost.html",
+                br#"<script type="application/json" id="yard-queries">{}</script>"#,
+                "flywheel",
+                &world.config.file_limits(),
+            )
+            .unwrap()
+            .id;
         // A page with written figures alone: its fill runs no query.
         store
             .put_live_page("cost", r#"{"v":1,"title":"Cost","parts":[]}"#, "flywheel")
@@ -244,6 +255,7 @@ impl Fixture {
             topic,
             paged,
             file,
+            live_file,
             answer: Vec::new(),
         }
     }
@@ -265,6 +277,7 @@ impl Fixture {
             Route::Viewer => format!("/files/{}", self.file),
             Route::File => format!("/api/files/{}", self.file),
             Route::FileText => format!("/api/files/{}/text", self.file),
+            Route::FileFigures => format!("/api/files/{}/figures", self.live_file),
             Route::PostHistory => format!("/api/posts/{}/history", self.topic),
             Route::PostPage => format!("/api/posts/{}/page", self.paged),
             Route::Topic => format!("/api/topics/{}", self.topic),
@@ -276,6 +289,7 @@ impl Fixture {
             | Route::EnrolScript
             | Route::OriginScript
             | Route::ViewerScript
+            | Route::LiveFileScript
             | Route::System
             | Route::Status
             | Route::Settings
@@ -325,6 +339,7 @@ impl Fixture {
             file_name: None,
             visible: Some("1"),
             bearer: false,
+            host: None,
             body: b"",
         });
         let taken = counted.taken();

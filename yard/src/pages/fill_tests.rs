@@ -74,6 +74,9 @@ fn guide_examples_check_and_spend_fills() {
         .map(|s| s.split("\n```").next().unwrap())
         .collect();
     assert_eq!(examples.len(), 3);
+    let (_, html) = guide.split_once("```html\n").unwrap();
+    let html = html.split("\n```").next().unwrap();
+    assert_eq!(super::html::queries(html.as_bytes()).unwrap().len(), 1);
     let pages: Vec<_> = examples
         .iter()
         .map(|s| parse(s.as_bytes()).unwrap())
