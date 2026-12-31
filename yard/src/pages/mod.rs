@@ -258,6 +258,7 @@ mod fill_tests;
 mod fill;
 mod text;
 pub use fill::fill;
+pub(crate) use fill::{QUERY_TIME, fill_with};
 pub use text::plain_text;
 
 /// Parse and validate a page without evaluating its queries.

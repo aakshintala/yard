@@ -613,6 +613,11 @@ impl Config {
             .map_or(DEFAULT_STUCK_MINUTES, |console| console.stuck_minutes)
     }
 
+    /// `[console] pages`: on by default and with no console.
+    pub(crate) fn pages_on(&self) -> bool {
+        self.console.as_ref().is_none_or(|console| console.pages)
+    }
+
     /// `[console] start_command`, or none.
     pub(crate) fn start_command(&self) -> Option<&str> {
         self.console

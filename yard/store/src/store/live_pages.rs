@@ -1,6 +1,7 @@
 //! Named live pages: the definitions roles keep, each owned by one role
 //! (`docs/design/pages.md`, "Named pages"). The text is checked before it
-//! reaches the store; no query of it is run here and no figure is kept.
+//! reaches the store; no query of it is run here and no figure is
+//! kept: `yardd` fills a page in memory while someone has it open.
 //!
 //! Edit it for: what the store keeps of a named page, or who may change one.
 
@@ -120,6 +121,20 @@ impl Store {
                 "SELECT page FROM live_pages WHERE name = ?1",
                 [name],
                 |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The page `name` with its definition, read together, so the two are of
+    /// one revision.
+    pub fn live_page(&self, name: &str) -> Result<Option<(LivePage, String)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT name, role, revision, created_at, updated_at, page
+                 FROM live_pages WHERE name = ?1",
+                [name],
+                |row| Ok((from_row(row)?, row.get(5)?)),
             )
             .optional()?)
     }

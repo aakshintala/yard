@@ -75,6 +75,12 @@ The first wait and both logs survive the fallback; `check_machine.wait` and `che
 Their payloads and the exact-head rule are owned by machines.md, Fallback evidence.
 A worker exposes the combined remote and local output as its ordinary `stdout` or `rerun/stdout` job file, leaving the raw logs unchanged.
 
+## Live build history
+
+`Git::build_history` reads the complete local ancestry of a build only when the build is in the locally held main and the clone is not shallow; it fetches nothing and reports an error when the history cannot be trusted.
+Before starting a yardd run, the service supplies the result to the store outside its transaction.
+The run keeps the repo and commit set (or an unavailable marker) so startup firing and later add-time checks use the same fact across store connections; other repos retain their event-order rule.
+
 ## Page check
 
 `yard page fill <file> [--out <path>]` checks the page, then runs each named query once through the caller's `yard query` rights and views.
@@ -119,3 +125,22 @@ An invalid page is refused with locations and reasons, and the page kept before 
 The rows are in `live_pages` (t-3345, migration `202612310750_live_pages`), written only by `store/src/store/live_pages.rs`; the migration adds the table and changes no other.
 `yard query` does not read that table.
 A page whose role has left the config stays until admin removes it.
+
+## Live pages
+
+`src/service/console/pages.rs` owns the figures of the named pages, in memory; nothing writes them to the store (t-3346, `design/pages.md`, "Filling an open page").
+
+- Only `GET /api/pages/{name}` starts a fill, and only when `[console] pages` is on, the page's role is configured, and the page's last fill started 60 seconds ago or more by the monotonic clock.
+- The read never waits for a fill.
+  It answers with the figures held, `filling` while newer ones are being read, and `refresh_secs` until the next read that may start a fill.
+- Queries run through `store::query_at` as the page's role, so they have the views and refusals of that role's `yard query`, one second and 500 rows each.
+  They leave no lookup record.
+- The setting and the role are checked again before each query and before the result is kept.
+- `yard config reload` drops the held figures as it puts the config in force: all of them with pages off, else those of roles the config no longer names.
+  A fill under way for a dropped page keeps nothing.
+- Held figures belong to one name, role, revision and pair of times.
+  A fill of a definition that was since replaced or removed is thrown away.
+- Limits are on the JSON text held: 512 KiB a page, 8 MiB in all, the least recently opened dropped first.
+  At most two fills run at once.
+- A failed part keeps the last figures it filled with under the same definition; `failures` gives the reason and those figures' time by the part's place, such as `parts[1]` or `parts[0].items[2].parts[0]`.
+- A fill holds neither the dispatcher's lock nor a write to the store.

@@ -557,6 +557,21 @@ fn stop_lane_empty_reason_draws_question() {
 }
 
 #[test]
+fn selecting_role_clears_pick_validation() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = settings(&fake);
+    reach(&mut rt, "settings-restart-role");
+    click(&mut rt, "settings-restart-role");
+    click(&mut rt, "act-confirm");
+    assert!(texts(&rt).contains(&"Pick one first".to_owned()));
+    click(&mut rt, "pick-design");
+    assert!(
+        !texts(&rt).contains(&"Pick one first".to_owned()),
+        "validation remains after picking a role"
+    );
+}
+
+#[test]
 fn the_stopping_controls_send_nothing_until_confirm() {
     let fake = Arc::new(Fake::console());
     let mut rt = settings(&fake);
@@ -570,11 +585,22 @@ fn the_stopping_controls_send_nothing_until_confirm() {
     assert!(fake.written().is_empty(), "a pick sends nothing");
     click(&mut rt, "act-confirm");
     settled(&mut rt);
+    assert!(texts(&rt).contains(&"Done".to_owned()));
+    click(&mut rt, "pick-design");
+    assert!(
+        texts(&rt).contains(&"Done".to_owned()),
+        "a sent action stays reported"
+    );
     click(&mut rt, "back");
 
     stop_lane(&mut rt);
-    click(&mut rt, "pick-t-41");
     click(&mut rt, "act-confirm");
+    assert!(texts(&rt).contains(&"Pick one first".to_owned()));
+    click(&mut rt, "pick-t-41");
+    assert!(!texts(&rt).contains(&"Pick one first".to_owned()));
+    click(&mut rt, "act-confirm");
+    assert!(texts(&rt).contains(&"Say why you are stopping it".to_owned()));
+    click(&mut rt, "pick-t-41");
     assert!(texts(&rt).contains(&"Say why you are stopping it".to_owned()));
     fill(&mut rt, "act-why", "wrong plan");
     compare(&mut rt, "stop-lane-phone");
@@ -680,6 +706,18 @@ fn a_passkey_the_owner_closes_sends_no_stopping_write_and_says_so() {
         "{:?}",
         texts(&rt)
     );
+    click(&mut rt, "back");
+    reach(&mut rt, "settings-restart-role");
+    click(&mut rt, "settings-restart-role");
+    click(&mut rt, "pick-design");
+    click(&mut rt, "act-confirm");
+    settled(&mut rt);
+    let refusal = texts(&rt)
+        .into_iter()
+        .find(|t| t.contains("passkey was not given"))
+        .expect("refusal shown");
+    click(&mut rt, "pick-design");
+    assert!(texts(&rt).contains(&refusal), "a refusal stays reported");
 }
 
 #[test]

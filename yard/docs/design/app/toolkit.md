@@ -36,6 +36,8 @@ The app pins one commit of its `dev` branch, with the patch entries Rune's READM
 The 2026-12-30 move pins `d7dad815d5e35bc05a3c5def6b700a8564f1ce88`; Rune's Rust version remains 1.99.1.
 A bump of the pin is its own pull request.
 It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
+The app opts into `App::release_surface_when_hidden` with a five-second delay; Rune handles the surface, and the option has an effect only on the Mac.
+macOS can retain the last frame even after release, especially when the window goes soon after drawing (`app-footprint.md`, Hidden and minimised).
 
 yard pins the Rust version the app pins, in `yard/rust-toolchain.toml` and `app/rust-toolchain.toml`.
 A pin move that changes the version changes both files and carries the fixes yard needs on the new one.
