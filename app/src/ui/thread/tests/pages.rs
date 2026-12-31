@@ -23,6 +23,15 @@ const PLAIN: &str = "Weekly spend\n\nSpent: $12.50, in the plain form";
 /// Thread 10 with a page on message 16 and on question 18; `on` is false with pages turned off.
 fn posted(on: bool) -> Arc<Fake> {
     let fake = Arc::new(Fake::console());
+    offer(&fake, on);
+    for post in [16, 18] {
+        fake.serve(&format!("/api/posts/{post}/page"), PAGE.to_owned());
+    }
+    fake
+}
+
+/// What thread 10's next read says, with pages turned on or off.
+fn offer(fake: &Fake, on: bool) {
     let mut v: Value =
         serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
     for p in v["posts"].as_array_mut().unwrap() {
@@ -38,10 +47,6 @@ fn posted(on: bool) -> Arc<Fake> {
         p["page_text"] = if on { json!(PLAIN) } else { Value::Null };
     }
     fake.serve("/api/topics/10", v.to_string());
-    for post in [16, 18] {
-        fake.serve(&format!("/api/posts/{post}/page"), PAGE.to_owned());
-    }
-    fake
 }
 
 fn drawn(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
@@ -163,6 +168,48 @@ fn a_pages_link_shows_its_whole_address_and_opens_only_when_told() {
     link(&mut rt);
     click(&mut rt, "page-link-open");
     assert_eq!(rt.take_url_requests(), [address]);
+}
+
+#[test]
+fn turning_pages_off_closes_what_a_page_has_over_the_window() {
+    let fake = posted(true);
+    let mut rt = drawn(&fake, TALL);
+    let turn = |rt: &mut Runtime<State>, on: bool| {
+        offer(&fake, on);
+        rt.update(|st, _| refresh(st, 10));
+        until(rt, |st| {
+            shown(st).is_some_and(|t| {
+                let Read::Ready(thread) = &t.read else {
+                    return false;
+                };
+                t.idle() && thread.posts.iter().any(|p| p.page) == on
+            })
+        });
+        frames(rt);
+    };
+    for (press, over) in [
+        ("page-full-16", "page-whole"),
+        ("page-16.4.diagram", "diagram.full"),
+        ("the notes", "page-link-open"),
+    ] {
+        if press == "the notes" {
+            // Both posts show the link in the thread; over the window there is only one.
+            click(&mut rt, "page-full-16");
+            frames(&mut rt);
+            let pressed = rt.accessibility_action_by_role("link", press, Action::Click, None);
+            assert_eq!(pressed, Ok(true));
+        } else {
+            click(&mut rt, press);
+        }
+        frames(&mut rt);
+        assert!(has(&rt, over), "{over}");
+        turn(&mut rt, false);
+        assert!(!has(&rt, over), "{over} stayed with pages off");
+        assert_eq!(count(&rt, "$12.50, in the plain form"), 2);
+        // Back on, the page is under its message again and nothing opens by itself.
+        turn(&mut rt, true);
+        assert!(has(&rt, "page-16") && !has(&rt, over), "{over} came back");
+    }
 }
 
 #[test]

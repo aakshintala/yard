@@ -132,6 +132,7 @@ On the Mac the app draws the page under the message's text, or in the question's
   It sends nothing.
 - A link shows its full address in a dialog, and only Open there opens it, in the browser.
   Only an `http` or `https` address has Open.
+- When `service.pages` is turned off, the next read of the thread puts the plain form back and closes a page, diagram or link dialog that is open over the window.
 - The card's options, note and send button are the same with a page or without one.
 
 ## Named pages

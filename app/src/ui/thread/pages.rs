@@ -89,8 +89,22 @@ fn shown(st: &State) -> Vec<(&Thread, &Post)> {
     all
 }
 
-/// A thread was read: reads the pages it shows that are not held, one after another.
+/// A thread was read: closes what a page no longer offered (pages turned off) has over the window,
+/// then reads the pages it shows that are not held, one after another.
 pub(super) fn landed(st: &mut State) {
+    if st
+        .posted
+        .full
+        .is_some_and(|post| offered(st, post).is_none())
+    {
+        st.posted.full = None;
+    }
+    let held: Vec<u64> = st.posted.held.keys().copied().collect();
+    for post in held {
+        if offered(st, post).is_none() {
+            held_mut(st, post).dismiss();
+        }
+    }
     st.posted.tried.clear();
     fetch(st);
 }
@@ -155,9 +169,9 @@ fn trim(st: &mut State) {
     }
 }
 
-/// The post whose page is over the whole window: only while its thread is the one in front.
-fn full(st: &State) -> Option<(&Thread, &Post)> {
-    let post = st.posted.full?;
+/// Post `post` while its page may be over the window: the thread in front has it, with its page
+/// still offered.
+fn offered(st: &State, post: u64) -> Option<(&Thread, &Post)> {
     let Screen::Thread(t) = st.conversation_top() else {
         return None;
     };
@@ -165,7 +179,13 @@ fn full(st: &State) -> Option<(&Thread, &Post)> {
         return None;
     };
     let p = thread.posts.iter().find(|p| p.id == post && p.page)?;
-    st.posted.held.contains_key(&post).then_some((t, p))
+    let held = st.posted.held.get(&post)?;
+    (held.origin == t.origin).then_some((t, p))
+}
+
+/// The post whose page is over the whole window.
+fn full(st: &State) -> Option<(&Thread, &Post)> {
+    offered(st, st.posted.full?)
 }
 
 /// Draws the frame's pages for the posts to take.
@@ -286,8 +306,11 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, top: f32, layer:
     if let Some((t, p)) = full(st) {
         layer.push(whole(st, t, p, (w, h), top, k));
     }
-    let diagram = st.posted.held.iter().find(|(_, h)| h.view.diagram_open());
-    if let Some((&post, _)) = diagram {
+    let over = || {
+        let held = st.posted.held.iter();
+        held.filter(|(id, _)| offered(st, **id).is_some())
+    };
+    if let Some((&post, _)) = over().find(|(_, h)| h.view.diagram_open()) {
         layer.extend(PageView::full_screen(
             st,
             getter(move |st: &State| &st.posted.held[&post].view),
@@ -296,11 +319,7 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, top: f32, layer:
             (w, h),
         ));
     }
-    let link = st
-        .posted
-        .held
-        .iter()
-        .find_map(|(id, h)| Some((*id, h.view.link.clone()?)));
+    let link = over().find_map(|(id, h)| Some((*id, h.view.link.clone()?)));
     if let Some((post, url)) = link {
         ask_link(post, url, w, k, layer);
     }

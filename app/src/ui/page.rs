@@ -96,6 +96,12 @@ impl PageView {
         self.full.is_some()
     }
 
+    /// Closes what the page has open over the window: a diagram, or the question about a link.
+    pub(crate) fn dismiss(&mut self) {
+        self.full = None;
+        self.link = None;
+    }
+
     /// Gives the page its own control keys when several pages share a window.
     pub(crate) fn set_root(&mut self, root: String) {
         self.root = root;
