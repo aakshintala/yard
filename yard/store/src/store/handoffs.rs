@@ -1375,6 +1375,29 @@ impl Store {
             .optional()?)
     }
 
+    /// The handoffs of the ticket's `fix_ci` rounds, in the order the rounds
+    /// ended: of each `fix.done` that names `node`, each suspected flake and
+    /// each blocked job. No event is loaded.
+    pub fn fix_ci_handoffs(
+        &self,
+        ticket: TicketId,
+        node: &str,
+    ) -> Result<Vec<Handoff>, StoreError> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {HANDOFF_COLUMNS} FROM (
+                 SELECT h.*, (SELECT MIN(e.seq) FROM events e INDEXED BY events_key_job
+                     WHERE e.ticket_id = h.ticket
+                     AND json_extract(e.payload, '$.job') = h.job
+                     AND (e.name IN ('fix_ci.flake', 'fix_ci.blocked')
+                          OR (e.name = 'fix.done'
+                              AND json_extract(e.payload, '$.node') = ?2))) AS ended
+                 FROM handoffs h WHERE h.ticket = ?1)
+             WHERE ended IS NOT NULL ORDER BY ended"
+        ))?;
+        let rows = statement.query_map(params![ticket.0, node], handoff_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The ticket's newest handoff from a `build`, `fix` or `repair` node
     /// that ended `done` and whose job did not then fail: the one the PR's
     /// description is built from.

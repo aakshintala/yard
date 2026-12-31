@@ -9,7 +9,7 @@ An encrypted one adds the thread's title and the start of the message (Encrypted
 | Item | In the app |
 |---|---|
 | Words | The role's label (console-api.md, "Display names"), and one of two fixed lines: "Test notification" for "Send a test" (whose role is `yard`), and "needs you" for every other, a thread-less alert to all and a record naming no thread included. Unencrypted, never the thread's title, never an alert's headline. Never the post's text (D-301-1): that rule is for this unencrypted line; an encrypted notification shows the start of the message |
-| Opening | A press opens the thread; a press of a record to confirm opens Needs you on its card, with no thread open over or beside it (On the Mac, "A place keeps its thread"). A notification with neither (the test, an alert to all) opens the app at home |
+| Opening | A press opens the thread, at the question's card for a question inside it; a press of a record to confirm opens Needs you on its card, with no thread open over or beside it (On the Mac, "A place keeps its thread"). A notification with neither (the test, an alert to all) opens the app at home |
 | Buttons | None, encrypted or not: a press opens the thread, or a record's card |
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre, once a Rune pin carries its hooks (The toolkit) |
@@ -38,6 +38,7 @@ An encrypted one adds the thread's title and the start of the message (Encrypted
   A device of the console in use is never given up on.
 - A press on a notification opens its thread, named by the notification's `thread` field or its id `thread-<n>`, whether the app is running, in the background or closed.
   `rune-notify` keeps only string values of a notification's user info, so the push service sends `thread` and `device` as strings (`yard/src/push/apns.rs`).
+  A question inside a thread also carries its post's id as `question`, a string, and a press opens the thread with that card in sight.
   A record to confirm also carries the record's name as `confirm`, and a press of it opens Needs you instead, scrolled to that card once the read draws it; a record no longer waiting has no card, so Needs you just opens.
   On the Mac a press brings the app to the front first.
 - A thread's id and a record's name mean something only to the console that sent them.
@@ -87,7 +88,7 @@ How `yardd` encrypts (D-311-1, t-1122):
 - The plaintext is JSON: `{"title", "card_id", "origin", "subtitle", "text"}`.
   `title` is what the console's notification shows as its body, and what an app from before `text` shows: the thread's title cut at 120 bytes (for a standing topic its role's label, for a post in a thread inside one that thread's headline, with `card_id` that thread, never the standing topic's root note, t-1257), "Needs you to confirm an answer: <the question asked>" for a record to confirm (console-api.md, Notifications), "Test notification" for the test; `card_id` is the thread's id as a string, or null with no thread; `origin` is the console's `[console] origin` as an origin (lower case, no default port), or null while that is unset.
   `text` and `subtitle` are below; the test has neither.
-- The payload to a keyed device adds `"mutable-content": 1` in `aps`, so the extension runs, and `ct` (the ciphertext) and `enc` (the encapsulated key), both in standard base64, beside `thread`, `device` and `confirm`.
+- The payload to a keyed device adds `"mutable-content": 1` in `aps`, so the extension runs, and `ct` (the ciphertext) and `enc` (the encapsulated key), both in standard base64, beside `thread`, `question`, `device` and `confirm`.
   Every payload, to a keyed device or not, has `device`, the subscription's id as a string, in the clear, so the app reads it with no extension (t-1504).
   No notification has a category.
   The visible alert stays the role-only line (Words), which the device shows when the extension does not run.

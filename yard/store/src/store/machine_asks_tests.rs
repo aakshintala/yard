@@ -189,3 +189,42 @@ fn nobody_else_can_file_change_or_answer_one() {
     assert!(answer(&store, OWNER, id, "A. Yes, rent it").is_err());
     assert_eq!(store.live_rented_machine("rented-1").unwrap(), None);
 }
+
+/// A question asked inside a machine question's thread is another question:
+/// the same words said to it rent nothing, and it holds no ended one open.
+#[test]
+fn a_question_inside_its_thread_neither_answers_it_nor_keeps_it_open() {
+    let store = store();
+    let id = ask(&store, rent().question()).unwrap();
+    let body = serde_json::json!({
+        "topic": "Plan", "keep_list": true, "title": "Is this the plan?",
+        "context": [],
+        "options": [
+            {"key": "A", "label": "Yes, rent it", "recommended": false, "body": ["Go on."]},
+            {"key": "B", "label": "No", "recommended": false, "body": ["Stop."]}
+        ],
+        "recommendation": "Either."
+    });
+    let inside = || {
+        let question = NewPost {
+            sender: "surveyor".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: Some(id),
+            body: body.to_string(),
+        };
+        store.new_post(&question).unwrap().id
+    };
+    answer(&store, OWNER, inside(), "A. Yes, rent it").unwrap();
+    let approved = store.approves(AnswerSubject::Topic(id), KeepItem::Spend);
+    assert!(!approved.unwrap());
+    assert_eq!(store.live_rented_machine("rented-1").unwrap(), None);
+    let open = || store.open_machine_ask(KeepItem::Spend, "rented-1").unwrap();
+    assert_eq!(open(), Some(id));
+
+    answer(&store, OWNER, id, "B. No").unwrap();
+    inside();
+    assert!(store.topic(id).unwrap().open);
+    assert_eq!(open(), None);
+}

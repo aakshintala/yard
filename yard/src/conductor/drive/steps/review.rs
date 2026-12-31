@@ -272,30 +272,12 @@ impl Conductor<'_> {
         // job started up to the last first review the record names, a
         // failed attempt on a family included. Jobs after it are this
         // round's second review's own attempts.
-        let events = self.events(ticket.id)?;
-        let reviews = |second: bool| {
-            events.iter().filter_map(move |event| match event {
-                Event::Reviewed {
-                    job, node, kind, ..
-                } if (node
-                    .as_deref()
-                    .unwrap_or(crate::conductor::event::default_review_node(*kind))
-                    == SECOND_REVIEW)
-                    == second =>
-                {
-                    Some(*job)
-                }
-                _ => None,
-            })
-        };
-        let last_first = reviews(false).max();
-        let earlier_seconds: Vec<JobId> = reviews(true).collect();
         let mut firsts: Vec<String> = Vec::new();
         for job in self.store.jobs(ticket.id)? {
             if let Some(family) = job.family
                 && matches!(job.kind, JobKind::Review | JobKind::Behaviour)
-                && Some(job.id) <= last_first
-                && !earlier_seconds.contains(&job.id)
+                && Some(job.id) <= facts.last_first_review
+                && !facts.second_reviews.contains(&job.id)
                 && !firsts.contains(&family)
             {
                 firsts.push(family);

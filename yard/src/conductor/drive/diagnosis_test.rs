@@ -65,11 +65,10 @@ impl Conductor<'_> {
         ticket: TicketId,
         worktree: &Worktree,
     ) -> Result<bool, ConductorError> {
-        let events = self.store.events(ticket)?;
-        let newest = events
-            .iter()
-            .rev()
-            .find(|event| event.name == WIP_SAVED || event.name == WIP_FAILED);
+        let newest = self
+            .store
+            .newest_named(ticket, &[WIP_SAVED, WIP_FAILED], i64::MAX)?
+            .pop();
         let Some(newest) = newest else {
             return Ok(true);
         };

@@ -171,6 +171,9 @@ pub(crate) struct Thread {
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
+    /// The post it was last opened at, kept once shown: Next that needs you goes on from the
+    /// question it is.
+    pub(super) asked: Option<u64>,
     lit: Option<(u64, f64)>,
     /// What the owner has done to the thread's question and form cards.
     pub(super) cards: super::cards::Cards,
@@ -359,6 +362,7 @@ fn open_with(
         if find.is_some() || goto.is_some() {
             t.find = find.or(t.find.take());
             t.goto = goto;
+            t.asked = goto.or(t.asked);
             refresh(st, id);
         }
         return;
@@ -447,6 +451,7 @@ pub(in crate::ui) fn build(
         mention,
         picked,
         goto,
+        asked: goto,
         lit: None,
         cards,
         owner: Default::default(),

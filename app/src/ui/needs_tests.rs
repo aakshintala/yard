@@ -362,6 +362,60 @@ fn a_swipe_left_on_a_question_dismisses_it_alone() {
     );
 }
 
+/// Two questions inside thread 10, which waits on its own account too.
+fn two_inside(fake: &Fake) {
+    let mut list: Value = serde_json::from_str(NEEDS_YOU).unwrap();
+    let topics = list["topics"].as_array_mut().unwrap();
+    let mut asked = topics.iter().find(|t| t["id"] == 2).unwrap().clone();
+    asked["id"] = 10.into();
+    asked["kind"] = "reply_question".into();
+    asked["thread_title"] = "The thread".into();
+    topics.clear();
+    for (question, title) in [(18, "Which hosts?"), (900, "Which lanes?")] {
+        asked["question"] = question.into();
+        asked["title"] = title.into();
+        topics.push(asked.clone());
+    }
+    list["recorded_answers"] = json!([]);
+    fake.serve("/api/needs-you", list.to_string());
+}
+
+/// t-3351: each question inside a thread is a row of its own, dismissed by its own id.
+#[test]
+fn dismissing_one_question_of_a_thread_leaves_the_others_row() {
+    let fake = Arc::new(Fake::console());
+    two_inside(&fake);
+    let mut rt = opened(&fake, PHONE);
+    let shown = texts(&rt);
+    for title in ["Which hosts?", "Which lanes?"] {
+        assert!(shown.contains(&title.to_owned()), "{shown:?}");
+    }
+    fake.answer_writes(200, OK);
+    swipe_left(&mut rt, 900);
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [900]})]);
+    assert!(has(&rt, "dismissed-900") && has(&rt, "owed-18"));
+}
+
+/// t-3351: a press on a question's row opens its thread with that question's card in sight.
+#[test]
+fn a_press_on_a_question_inside_a_thread_opens_at_its_card() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        two_inside(&fake);
+        let mut rt = opened(&fake, size);
+        click(&mut rt, "owed-18");
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t)
+                if t.id == 10 && t.asked == Some(18) && t.idle())
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let [_, y, _, h] = rect(&rt, "question-18");
+        assert!(y < size.1 && y + h > 0.0, "{size:?}: {y} {h}");
+    }
+}
+
 /// F-5309: Select chooses a question as it does an alert, and the one write names both.
 #[test]
 fn select_dismisses_a_question_with_an_alert_in_one_write() {

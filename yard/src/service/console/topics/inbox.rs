@@ -13,7 +13,7 @@ use crate::store::{OWNER, Store, StoreError};
 /// `GET /api/inbox`: `{needs, unread, mark}`, `mark` the newest unread mark
 /// made before the read, which its Mark all read sends back. `needs` is Needs you in the order
 /// `GET /api/needs-you` fills its `topics`, each thread as the thread list
-/// gives it with `place` and `asked_by`; an entry that is no thread (a park)
+/// gives it with `place`, `asked_by` and, for a question inside it, that question's own fields; an entry that is no thread (a park)
 /// is passed on as that fill gives it. `unread` is every other thread that
 /// is unread (followed with an unread post, or marked), the latest post first, each with
 /// `place` and `last: {by, line}`.
@@ -38,7 +38,15 @@ pub(crate) fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> 
         owed.insert(root);
         let mut value = thread_summary_with(store, roles, thread, Some(&jobs))?;
         value["place"] = json!(thread.place());
-        value["asked_by"] = entry["asked_by"].clone();
+        // A question inside the thread is a row of its own over the thread's.
+        if !entry["question"].is_null() {
+            for field in ["kind", "title", "from", "to", "at", "label", "keep_list"] {
+                value[field] = entry[field].clone();
+            }
+        }
+        for field in ["question", "thread_title", "asked_by"] {
+            value[field] = entry[field].clone();
+        }
         direct(&mut value);
         needs.push(value);
     }

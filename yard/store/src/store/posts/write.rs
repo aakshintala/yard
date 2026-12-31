@@ -203,7 +203,7 @@ impl Store {
     /// role's or lane's question title over 140 bytes
     /// ([`check_question_title`]), an unknown ticket or
     /// post, a reply, answer or question that the topic rules refuse (a
-    /// reply given `--to`, a question that is not a root to the owner, an
+    /// reply given `--to`, a question that is not to the owner, an
     /// answer with an addressee other than its question's writer), a tag
     /// the rules refuse (contracts.md, Board), a `work` or `key`
     /// [`Store::new_post_placed`] refuses, and a reach the rules refuse. An
@@ -511,16 +511,21 @@ impl Store {
                 let (addressee, root) = self.answer_rules(new, id, seen)?;
                 (addressee, Some(root))
             }
-            // A question is a root to the owner (console-api.md, Kinds).
+            // A question goes to the owner, as a root or inside the thread it
+            // is about (console-api.md, Kinds).
             (PostKind::Question, reply_to) => {
-                if new.addressee.as_deref() != Some(OWNER) || reply_to.is_some() {
+                if new.addressee.as_deref() != Some(OWNER) {
                     return Err(StoreError::Board(
-                        "a question is a root to the owner only: write --to owner and no \
-                         --reply-to; to ask a role, post to it"
+                        "a question is to the owner only: write --to owner; to ask a role, \
+                         post to it"
                             .into(),
                     ));
                 }
-                (OWNER.to_string(), None)
+                let topic = match reply_to {
+                    Some(id) => Some(self.question_thread(new, id, seen)?),
+                    None => None,
+                };
+                (OWNER.to_string(), topic)
             }
             // A post in a thread goes to everyone subscribed to it: it names
             // no addressee (console-api.md, The board).
@@ -723,6 +728,16 @@ impl Store {
         // The names this write brought in are among the post's recipients
         // (D-891-1, 2).
         self.record_recipients(&post)?;
+        // An answer to the root settles that question, not another one.
+        if post.kind == PostKind::Answer
+            && let Some(root) = topic
+            && self
+                .topic(root)?
+                .settled_by
+                .is_some_and(|by| by.id == post.id)
+        {
+            self.keep_open_for_questions(&self.post(root)?, post.id)?;
+        }
         self.fire_on_post(&post)?;
         self.outside_handoff(&post)?;
         self.machine_ask_handoff(&post)?;
@@ -785,6 +800,36 @@ impl Store {
         }
     }
 
+    /// The thread of post `id`, in which `new` asks the owner a question,
+    /// reopened when it was settled. `seen` holds as on any reply, and the
+    /// question may name a ticket where the root names none.
+    fn question_thread(
+        &self,
+        new: &NewPost,
+        id: i64,
+        seen: Option<i64>,
+    ) -> Result<i64, StoreError> {
+        if new.sender == super::super::commitments::YARDD {
+            return Err(StoreError::Board(
+                "a question yardd asks is a root of its own".into(),
+            ));
+        }
+        let root = self.topic_root(id)?;
+        if let (Some(ticket), Some(of_root)) = (new.ticket, root.ticket)
+            && ticket != of_root
+        {
+            return Err(StoreError::Board(format!(
+                "question names ticket {ticket}, but the thread's root names {of_root}: \
+                 drop --ticket or match the root's ticket"
+            )));
+        }
+        // Before the reopening event: a refusal rolls it back, and its id
+        // must not be offered as the retry's `--seen`.
+        self.check_seen(&new.sender, Some(root.id), seen)?;
+        self.reopen_for_question(&root, &new.sender)?;
+        Ok(root.id)
+    }
+
     /// The addressee and topic of an answer replying to post `id`, or why
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any
@@ -808,12 +853,6 @@ impl Store {
             (false, PostKind::Question) => root.clone(),
             (false, _) => return Err(StoreError::NotAQuestion(id)),
         };
-        if (super::super::outside::outside_question(&question.body)
-            || super::super::machine_asks::machine_question(&question.body))
-            && !self.topic(root.id)?.open
-        {
-            return Err(StoreError::Settled(root.id));
-        }
         if inner {
             let answered: bool = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE kind = 'answer' AND reply_to = ?1)",
@@ -866,6 +905,11 @@ impl Store {
                     "question {} is answered already",
                     root.id
                 )));
+            }
+            // Its own state, never whether its thread is open: another
+            // question can hold the thread of an ended root open.
+            if self.topic(root.id)?.question_state(&root) != QuestionState::Open {
+                return Err(StoreError::Settled(root.id));
             }
         }
         // An answer is sent to its question's writer; one to its own

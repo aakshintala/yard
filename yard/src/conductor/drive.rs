@@ -46,9 +46,9 @@ use crate::store::MergeStop;
 use crate::store::PrWritten;
 use crate::store::reviewer_forms;
 use crate::store::{
-    Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings, NewPost,
-    NewTicket, OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind,
-    TicketState, Verdict, WIP_FAILED, WIP_SAVED, command_hash,
+    Causes, DecisionKind, EventKey, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewFindings,
+    NewPost, NewTicket, OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket,
+    TicketKind, TicketState, Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,

@@ -2,7 +2,7 @@
 //! card, event payload or reply vector is decoded to calculate a badge.
 //! Edit it for: navigation counts and the candidate roots of Needs you.
 
-use super::question_state::SETTLED_ALONE;
+use super::question_state::{SETTLED_ALONE, settled};
 use super::*;
 use crate::store::standup::TELLS_OWNER;
 
@@ -17,7 +17,9 @@ pub struct TopicNav {
     pub tagged: bool,
     pub triage: bool,
     pub open: bool,
-    pub owed: bool,
+    /// How many posts in it the owner owes: each open question, and the
+    /// alert at its root.
+    pub owed: usize,
     /// How many threads it counts as unread: each marked one, and one more
     /// when anything else in it is unread.
     pub unread: usize,
@@ -36,22 +38,32 @@ fn closed() -> String {
     format!("SELECT c.id FROM posts c WHERE c.topic = r.id AND {CLOSES} ORDER BY c.id DESC LIMIT 1")
 }
 
-// A question to the owner still open, or the undismissed alert at
-// the root. The enclosing query excludes settled topics.
+// Whether the topic is settled: closed, and not reopened since.
+fn is_settled() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})",
+        settled()
+    )
+}
+
+// How many questions to the owner are still open, and the undismissed alert
+// at the root. A closed root is settled, whatever reopened its topic. The
+// enclosing query excludes settled topics.
 fn owed() -> String {
     format!(
-        "EXISTS (
-    SELECT 1 FROM posts q WHERE (q.id = r.id OR q.topic = r.id)
+        "(SELECT COUNT(*) FROM posts q WHERE (q.id = r.id OR q.topic = r.id)
     AND q.addressee = 'owner' AND (
       (q.kind = 'question' AND NOT EXISTS (
         SELECT 1 FROM posts a WHERE a.topic = r.id AND a.kind = 'answer'
         AND COALESCE((SELECT z.id FROM posts z WHERE z.id = a.reply_to
                       AND z.topic = r.id AND z.kind = 'question'), r.id) = q.id)
-        AND NOT {SETTLED_ALONE})
+        AND NOT {SETTLED_ALONE}
+        AND (q.id <> r.id OR NOT EXISTS ({closed})))
       OR (q.id = r.id AND q.kind = 'alert' AND NOT EXISTS (
         SELECT 1 FROM posts d WHERE d.topic = r.id AND d.kind = 'event'
         AND ((d.sender = 'yardd' AND d.detail = 'card resolved')
-          OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))))))"
+          OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))))))",
+        closed = closed()
     )
 }
 
@@ -67,8 +79,8 @@ impl Store {
              (SELECT json_group_array(name) FROM subscriptions WHERE topic = r.id),
              EXISTS (SELECT 1 FROM json_each(r.tags) WHERE value <> 'owner'),
              EXISTS (SELECT 1 FROM triage_notes WHERE post = r.id),
-             NOT EXISTS ({closed}),
-             NOT EXISTS ({closed}) AND {owed},
+             NOT {settled},
+             CASE WHEN {settled} THEN 0 ELSE {owed} END,
              (SELECT COUNT(*) FROM reads d CROSS JOIN posts p ON p.id = d.topic
                      WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
              + (EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner')
@@ -109,7 +121,7 @@ impl Store {
              WHERE r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
                AND p.kind NOT IN ('event', 'closed') AND p.turn = 0)
              ORDER BY r.id",
-            closed = closed(), owed = owed(),
+            closed = closed(), settled = is_settled(), owed = owed(),
         ))?;
         let rows = statement.query_map([], |row| {
             Ok(TopicNav {
@@ -126,7 +138,7 @@ impl Store {
                 tagged: row.get(5)?,
                 triage: row.get(6)?,
                 open: row.get(7)?,
-                owed: row.get(8)?,
+                owed: row.get::<_, u32>(8)? as usize,
                 unread: row.get::<_, u32>(9)? as usize,
                 waiting: row.get(10)?,
                 only_yardd: row.get(11)?,
@@ -146,12 +158,28 @@ impl Store {
     pub fn owner_needs_roots(&self, subscribed_only: bool) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id FROM live_roots t CROSS JOIN posts r ON r.id = t.root
-             WHERE NOT EXISTS ({closed}) AND {owed}
+             WHERE NOT {settled} AND {owed} > 0
                AND (NOT ?1 OR EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner'))
-             ORDER BY r.id", closed = closed(), owed = owed(),
+             ORDER BY r.id", settled = is_settled(), owed = owed(),
         ))?;
         Ok(statement
             .query_map([subscribed_only], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// How many posts wait on the owner, over every topic: each open question
+    /// counts, however many one topic holds.
+    pub fn owner_owed_count(&self) -> Result<usize, StoreError> {
+        let count: u32 = self.conn.query_row(
+            &format!(
+                "SELECT COALESCE(SUM({owed}), 0) FROM live_roots t CROSS JOIN posts r ON r.id = t.root
+                 WHERE NOT {settled}",
+                settled = is_settled(),
+                owed = owed(),
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 }

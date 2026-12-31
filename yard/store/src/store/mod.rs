@@ -314,7 +314,7 @@ pub use conditions::harness_condition;
 pub use conditions::{OpenCondition, harness_host, release_condition};
 pub use cpu_readings::CPU_READING_DAYS;
 pub use decisions::{Decision, DecisionKind, Proof, RoleDecision, Ruled, past_max_round_refusal};
-pub use events::EventRow;
+pub use events::{EventKey, EventRow, TestKey};
 pub use experiment::{CostDay, QualityDay, SessionDay};
 #[cfg(any(test, feature = "test-support"))]
 pub use experiment::{LateWake, SessionCompactions};

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::{
     Answer, Form, answer_of, cancel_note, cards, date_field, edits, flip, moment_field, note_edits,
-    number, open_note, owed, press_button, set_value, value_of,
+    number, open_note, press_button, set_value, value_of, waits_on_owner,
 };
 use crate::client::thread::{self as client, Field, FormCard, Post, Question, QuestionOption};
 use crate::ui::icons::TARGET;
@@ -403,9 +403,10 @@ pub(crate) fn question(
             flip(|c| &mut c.unfolded, id, p.id),
         ));
     }
-    let latest = owed(thread) == Some(p.id);
+    // Each question that waits is answered on its own card, however many the thread holds.
+    let waits = waits_on_owner(thread, p);
     let look = Look {
-        live: latest && form.is_none(),
+        live: waits && form.is_none(),
         form: form.is_some(),
         pad: if phone { 16.0 } else { 20.0 },
         phone,
@@ -517,12 +518,12 @@ pub(crate) fn question(
         }
         parts.push(last);
     }
-    let edge = if latest {
+    let edge = if waits {
         k.c.warning.fg
     } else {
         k.c.border_muted
     };
-    let mut out = frame(format!("question-{}", p.id), latest, k)
+    let mut out = frame(format!("question-{}", p.id), waits, k)
         .padding(0.0)
         .gap(0.0)
         .clip_rounded(8.0);
