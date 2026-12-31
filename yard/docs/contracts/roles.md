@@ -98,6 +98,13 @@ Remote placement is still refused until the remaining role-machine tickets and c
   Only activation/plain-helper keys under `t-0` are accepted.
   Ordinary `launch`, lane/git/cache and unscoped calls are refused by a target runner.
   The lifecycle routing and the CLI relay are described below.
+- A target runner answers `tool_check` (`harness`, `program`, `version`, `run`) for its route's key with a `TargetCheck` (t-3255): `unset`, `running`, or `ended` with a `failure` or the `report` the check printed.
+  It runs `activation_check` from its own `[role.target]` with `<tool> --program <file>` added; yardd never sends a command line.
+  `run` is yardd's name for one attempt: the policy digest, the version and the time of the last recorded result.
+  The runner starts an attempt at most once, and none while another check of the tool runs, so asking again after a lost link or a restart of either side finds the same one.
+  Its record is `tool-check/<tool>.run` in the runner's state folder, beside the report, the log and a file the check holds locked while it lives.
+  It kills a check after an hour.
+  yardd asks only when a check is due, and records nothing when the runner cannot be asked.
 - A target runner answers `tool` for its route's key.
   `JobRunner::target_tool(key, harness, program)` returns none for a local job; for a placed one it returns the route's host, account and policy digest with the runner's `ToolReport` (installed, login, and `version`: the first line of `--version`, absent when it cannot be read).
   A failure to ask is an error, never a fallback to yardd's own tools.

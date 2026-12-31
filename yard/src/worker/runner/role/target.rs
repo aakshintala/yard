@@ -22,6 +22,11 @@ pub(crate) struct TargetAccount {
     pub(crate) policy: PathBuf,
     /// Owner homes, keys and other-role homes: actual reads must fail.
     pub(crate) protected: Vec<PathBuf>,
+    /// The command that checks a harness's tool here (role-machines.md
+    /// section 7). It is run with the tool's name, `--program` and the
+    /// program added. Empty: none is set, and yardd holds the role.
+    #[serde(default)]
+    pub(crate) activation_check: Vec<String>,
     /// The uid that owns the policy in a test, which cannot make it root's;
     /// the folder `policy` is then as far up as the check goes.
     #[cfg(test)]
@@ -49,6 +54,7 @@ impl TargetAccount {
             | Message::Events { key, .. } => Some(key),
             Message::Build { .. }
             | Message::Tool { .. }
+            | Message::ToolCheck { .. }
             | Message::Jobs { .. }
             | Message::Cache {
                 call: CacheCall::Guards,
@@ -379,6 +385,7 @@ mod tests {
                     home,
                     policy,
                     protected: vec![],
+                    activation_check: Vec::new(),
                     policy_owner: None,
                 },
                 root,
