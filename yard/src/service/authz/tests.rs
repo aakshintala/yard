@@ -1922,6 +1922,12 @@ fn only_admin_and_the_chiefs_role_back_the_store_up_or_rebuild_its_state() {
 
 #[test]
 fn a_repo_is_looked_at_by_admin_the_chief_and_its_own_role() {
+    // The refusals below hold under every `enforce` value.
+    assert!(always_applied(&command(&[
+        "repo",
+        "look",
+        "example/widgets"
+    ])));
     // Columns: owner admin surveyor flywheel switchyard lane worker review uid.
     row(
         &["repo", "look", "example/widgets"],
