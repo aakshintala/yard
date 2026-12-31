@@ -336,6 +336,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
 | `topics[].standup` | object or null | For a stand-up's thread, what its entry and thread show (Stand-ups); `null` off a stand-up | standups, posts |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
+| `topics[].for`, `topics[].fyi` | string[] | The displayed root's recipients, as `posts[].for` and `posts[].fyi` | posts |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
@@ -390,6 +391,8 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].card_rule` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
+| `posts[].for` | string[] | Its tags and, for a thread root, question or decision, its nonempty addressee first; each name once. A root to all includes `all`; a reply's default addressee does not count | posts.addressee, posts.tags |
+| `posts[].fyi` | string[] | Roles informed without starting them; empty when none | posts.fyi |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].folded` | bool | In a stand-up's thread, the post goes under the row "What the roles wrote" (Stand-ups); `false` on every other post | standups, posts |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
@@ -1276,7 +1279,7 @@ Flags name a post's recipients, each repeatable: `yard post --to <name>`, and `-
 - On an answer `--to` is unchanged: the question's writer, or omitted.
 - `--tag <name>`, the older flag, is taken as `--to` for one release with a line on stderr saying it is deprecated, then refused.
 
-A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
+A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The app shows the names in `for` in post headers as "to a, b" (app.md, A post's header).
 
 A role that wants the owner to see a thread names the owner in `--to owner`.
 
@@ -1290,7 +1293,7 @@ In the console's writes, which are the owner's posts only, `all` in a new thread
 - A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--ask` or `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
 - On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A status note refuses it, as it refuses tags.
 - A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
-- `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The console's responses and the app do not change.
+- `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The app shows these names in post headers as "fyi a, b"; the web page does not change.
 
 ### Needs you
 
