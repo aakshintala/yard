@@ -68,7 +68,7 @@ pub(crate) fn handle_of(key: &str) -> JobHandle {
 /// under way finishes after it is turned off.
 pub(crate) fn rental_of(config: &Config) -> Option<Boat> {
     let name = config.check_machines.rental.as_ref()?;
-    config.rentals.get(name)?.key_file().map(Boat::new)
+    super::rental_for(config, name)
 }
 
 fn failed(what: impl std::fmt::Display) -> PortError {

@@ -36,6 +36,7 @@ TOOLS = {
     "fiber": {"reviewer": False, "hooks": False, "seen": True},
     "grok": {"reviewer": True, "hooks": False, "seen": False},
     "antigravity": {"reviewer": False, "hooks": False, "seen": False},
+    "pi": {"reviewer": False, "hooks": False, "seen": False},
 }
 # The drivers this check can start a role on. `yardd` can start antigravity
 # too, but config refuses a role on it (`RoleCapabilities::refused`), so trying

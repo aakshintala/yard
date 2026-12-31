@@ -528,7 +528,15 @@ pub(crate) fn attempt(
     }
     let watched = process::watch(child, &mut parser, None, spec, handle, clock, on);
     parser.stderr(&watched.stderr);
+    // A stop the parser asked for keeps its own reason.
+    let interrupted = watched.ended == crate::Ended::Stopped
+        && parser.result.is_none()
+        && !parser.unreadable
+        && parser.halted.is_none();
     let mut out = parser.finish(watched.clean, watched.stderr, spec.resume.as_deref());
+    if interrupted {
+        out.error = Some("interrupted".into());
+    }
     out.ended = watched.ended;
     out.in_flight = watched.in_flight;
     out.exit_code = watched.code;

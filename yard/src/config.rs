@@ -24,6 +24,7 @@ mod hosts;
 pub(crate) mod limits;
 pub(crate) mod live;
 mod load;
+mod mac_home;
 pub(crate) mod park_clean;
 pub(crate) mod rentals;
 mod repo;

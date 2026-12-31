@@ -96,6 +96,9 @@ pub(crate) struct Saved {
     markdown: Option<String>,
     #[serde(default)]
     picked: Picked,
+    /// The sign of a name still being typed at the end, not plain restored text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unfinished: Option<usize>,
 }
 
 /// One row of a panel.
@@ -267,6 +270,16 @@ impl Draft {
             picks: self.live().into_iter().cloned().collect(),
             markdown: self.edit.is_rich().then(|| rich::to_markdown(&self.edit)),
             picked: self.picked.clone(),
+            unfinished: self
+                .panel
+                .as_ref()
+                .filter(|p| {
+                    p.sign == '@'
+                        && !p.pasted
+                        && self.edit.focus == self.edit.text.len()
+                        && self.query().is_some()
+                })
+                .map(|p| p.at),
         }
     }
 
@@ -299,6 +312,20 @@ impl Draft {
         d.last = saved.text;
         d.picks = saved.picks;
         d.picked = saved.picked;
+        d.panel = saved
+            .unfinished
+            .filter(|&at| {
+                d.edit
+                    .text
+                    .get(at..)
+                    .is_some_and(|text| text.starts_with('@') && !text.contains('\n'))
+            })
+            .map(|at| Panel {
+                sign: '@',
+                at,
+                marked: Mark::default(),
+                pasted: false,
+            });
         d.picks = d.live().into_iter().cloned().collect();
         if d.edit.is_rich() {
             for p in d.picks.clone() {
@@ -538,11 +565,14 @@ impl Draft {
         let typed = self.edit.text[at..end].to_owned();
         let tag = Named::Tag(role);
         if self.edit.is_rich() {
-            if named && !rich::name_counts(&self.edit, at) {
+            if !rich::name_counts(&self.edit, at) {
                 return;
             }
             let spaced = self.edit.text[end..].starts_with(' ');
             self.write(tag, at..end + usize::from(spaced), spaced);
+            return;
+        }
+        if !links::mentions(&self.edit.text).contains(&at) {
             return;
         }
         let token = tag.token();
@@ -771,9 +801,15 @@ impl Draft {
         out
     }
 
+    /// Picks a panel row with the names of the nav at the time of the pick.
+    pub(crate) fn pick_with_names(&mut self, named: Named, names: &Names) {
+        self.names = names.clone();
+        self.pick(named);
+    }
+
     /// Picks `named` from the open panel: writes it over the sign and what was typed after it,
     /// and closes the panel.
-    pub(crate) fn pick(&mut self, named: Named) {
+    fn pick(&mut self, named: Named) {
         let Some(panel) = self.panel.take() else {
             return;
         };
@@ -1643,6 +1679,61 @@ mod tests {
         let mut d = Draft::new();
         pasted(&mut d, "@surveyor");
         assert!(!d.blank());
+    }
+
+    #[test]
+    fn typed_role_id_at_end_of_channel_message_is_tagged() {
+        for mut d in [Draft::new(), rich_box()] {
+            d = d.placed(Named::Channel(Some("eval".into())));
+            typed(
+                &mut d,
+                "Try /plan (if you have it) on this.  \n@surveyor",
+                true,
+            );
+            let before = d.sending(&names());
+            assert_eq!(
+                before.tags,
+                vec!["surveyor"],
+                "rich={}, text={:?}, panel={:?}",
+                d.edit.is_rich(),
+                d.edit.text,
+                d.panel
+            );
+            let restored = Draft::restored(d.saved()).placed(Named::Channel(Some("eval".into())));
+            let sent = restored.sending(&names());
+            assert_eq!(sent.work.as_deref(), Some("eval"));
+            assert_eq!(sent.tags, vec!["surveyor"]);
+        }
+    }
+
+    #[test]
+    fn unfinished_names_restore_without_promoting_plain_text() {
+        for start in [Draft::new(), rich_box()] {
+            for word in ["@Night Owl", "@design", "@all"] {
+                let mut names = owls();
+                names.roles = with_all(names.roles);
+                let mut d = start.clone().placed(Named::Channel(Some("eval".into())));
+                for c in format!("hello\n{word}").chars() {
+                    d.edit.insert(&c.to_string());
+                    d.changed(&names, true);
+                }
+                let json = serde_json::to_string(&d.saved()).unwrap();
+                let back = Draft::restored(serde_json::from_str(&json).unwrap())
+                    .placed(Named::Channel(Some("eval".into())));
+                let expected = if word == "@all" { "all" } else { "design" };
+                assert_eq!(back.sending(&names).tags, [expected], "{word}");
+            }
+            let mut d = start.clone().placed(Named::Channel(Some("eval".into())));
+            typed(&mut d, "hi @surveyor", true);
+            assert!(esc(&mut d));
+            let back = Draft::restored(d.saved()).placed(Named::Channel(Some("eval".into())));
+            assert!(back.sending(&names()).tags.is_empty());
+
+            let old = r#"{"text":"hi @surveyor","picks":[],"markdown":null}"#;
+            let back = Draft::restored(serde_json::from_str(old).unwrap())
+                .placed(Named::Channel(Some("eval".into())));
+            assert!(back.sending(&names()).tags.is_empty());
+        }
     }
 
     #[test]

@@ -38,6 +38,8 @@
   "posts": [
     {
       "id": 85,
+      "for": ["design"],
+      "fyi": [],
       "at": 1796215200000,
       "revision": 1,
       "edited": false,

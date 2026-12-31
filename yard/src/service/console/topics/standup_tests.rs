@@ -128,12 +128,28 @@ fn a_visible_reply_stands_in_for_a_hidden_root_in_every_read() {
     let (store, clock) = crate::store::testing::store();
     let hidden_at = clock.now().0;
     clock.advance(std::time::Duration::from_secs(60));
-    let (root, reply) = hidden_root(&store);
+    let root = store.turn_message(None, "owner").unwrap().id;
+    let tagged = store
+        .new_post_tagged(
+            &NewPost {
+                sender: "flywheel".into(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(root),
+                body: "Walrus news.".into(),
+            },
+            &["flywheel".into()],
+        )
+        .unwrap();
+    let reply = tagged.id;
     let at = store.post(reply).unwrap().at.0;
     assert!(at >= hidden_at);
     let detail = one(&store, &ROLES, root).unwrap().unwrap();
     let all = list(&store, &ROLES, &everything()).unwrap();
     let listed = entry(&all, root).unwrap();
+    assert_eq!(listed["for"], serde_json::json!(["flywheel"]));
+    assert_eq!(detail["posts"][0]["for"], serde_json::json!(["flywheel"]));
     for shown in [&detail, &listed] {
         assert_eq!(shown["id"], root);
         assert_eq!(shown["title"], "Walrus news.");
@@ -141,8 +157,8 @@ fn a_visible_reply_stands_in_for_a_hidden_root_in_every_read() {
         assert_eq!(shown["headline"], "Walrus news.");
         assert_eq!(shown["from"], "flywheel");
         assert_eq!(shown["at"], at);
-        assert_eq!(shown["replies"], 0, "it is the first post, not a reply");
-        assert_eq!(shown["last_id"], reply);
+        assert_eq!(shown["replies"], 0, "the visible first post is not a reply");
+        assert_eq!(shown["last_id"], tagged.id);
         assert!(!shown.to_string().contains("zebra"), "{shown}");
     }
     let inbox = inbox::inbox(&store, &ROLES).unwrap();

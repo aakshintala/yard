@@ -685,7 +685,14 @@ fn the_same_stop_again_posts_nothing_and_keeps_its_taker() {
     park(&store, id, "job_failed", "  ");
     park(&store, id, "job_failed", "second");
     assert_eq!(notices(&store, id).len(), 1);
-    assert_eq!(store.open_park(id).unwrap().unwrap().id, first.id);
+    let current = store.open_park(id).unwrap().unwrap();
+    assert_eq!(current.id, first.id);
+    assert!(
+        current
+            .detail
+            .unwrap()
+            .contains("The previous park had the same reason: job_failed.")
+    );
 }
 
 #[test]

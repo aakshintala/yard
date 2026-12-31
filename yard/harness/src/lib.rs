@@ -300,6 +300,14 @@ impl RoleCapabilities {
 }
 
 impl Driver {
+    /// Whether a role can log in on a Mac home without a login Keychain.
+    pub fn mac_home_login_supported(self) -> bool {
+        match self {
+            Driver::Claude | Driver::Fiber | Driver::Pi => true,
+            Driver::Grok | Driver::Antigravity => false,
+        }
+    }
+
     /// Each driver must explicitly declare its tested role capabilities.
     pub fn role_capabilities(self) -> RoleCapabilities {
         match self {
