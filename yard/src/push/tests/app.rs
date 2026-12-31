@@ -1,6 +1,7 @@
 //! Delivery to an open app's device: a waiting row where an Apple device
 //! would get a request.
 
+use super::apns::{TOKEN, app_bench, payload};
 use super::*;
 
 fn open_app(bench: &Bench) -> i64 {
@@ -80,12 +81,13 @@ fn an_open_app_gets_a_row_under_every_sending_rule() {
     );
 }
 
-/// With both kinds registered each is delivered to. A key that cannot be
-/// read holds back only the Apple device, which is sent once the key is back.
+/// With an Apple device and an open app registered each is delivered to. A
+/// push key that cannot be read holds back only the Apple device, which is
+/// sent once the key is back.
 #[test]
 fn an_unreadable_key_holds_back_no_open_app_and_loses_no_apple_send() {
-    let mut bench = bench("open-app-key");
-    bench.device(1);
+    let (mut bench, _, _) = app_bench("open-app-key", 0o600);
+    let apple = bench.keyed_app(TOKEN, "production", None);
     let device = open_app(&bench);
     let mut after = 0;
     let path = key_path(&bench.config);
@@ -98,7 +100,9 @@ fn an_unreadable_key_holds_back_no_open_app_and_loses_no_apple_send() {
         [("surveyor".into(), "One?".into(), Some(root))]
     );
     std::fs::write(&path, good).unwrap();
-    assert_eq!(bench.tick().len(), 1);
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(payload(&got[0])["device"], json!(apple.to_string()));
     assert!(waited(&bench, device, &mut after).is_empty());
 }
 
