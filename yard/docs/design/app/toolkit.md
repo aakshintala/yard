@@ -101,6 +101,10 @@ It prints `yard-app: measuring <state>` to stderr only once the state is seen, s
 An unknown state, or either flag with no value, exits 2.
 They exist so a job can measure the app (`app-footprint.md`, How to measure) with no key press and no Accessibility permission.
 
+`--measure-app` enables the ordinary Mac app's submission-side timing run and requires `--data-dir`; without the flag it writes no timing lines.
+It drives its scratch copy through screen opens and scrolling, and leaves a figure unmeasured when the necessary data or drawn callback is missing.
+The runner, isolation, figures and limits are in `app-footprint.md`, Ordinary-app timing and repeatable footprint run.
+
 A copy built with the `page-viewer` Cargo feature accepts `--show-page <file>` for one page, `--show-pages <folder>` for its JSON files in name order, or `--show-page-samples` for the bundled samples.
 Only one source may be chosen; a missing or empty path is an error.
 These flags open an inspection window instead of the normal app.
