@@ -399,7 +399,13 @@ fn step_moves(shape: Shape, events: &[Event], facts: &Facts, run: Step) -> Vec<M
         }
         Step::WaitCi => {
             let commit = pushed.expect("CI ran on a pushed commit");
-            vec![step("CI passed", vec![Event::CiPassed { commit }])]
+            vec![step(
+                "CI passed",
+                vec![Event::CiPassed {
+                    commit,
+                    checks: Vec::new(),
+                }],
+            )]
         }
         Step::RerunCi => {
             let commit = pushed.expect("CI ran on a pushed commit");
@@ -676,7 +682,7 @@ impl Proof {
             Event::CheckFailed { commit, .. } => {
                 self.checked.remove(commit);
             }
-            Event::CiPassed { commit } => {
+            Event::CiPassed { commit, .. } => {
                 self.ci.insert(commit.clone());
             }
             Event::CiFailed { commit, .. } => {

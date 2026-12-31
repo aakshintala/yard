@@ -6,6 +6,8 @@ CREATE TABLE merge_approvals (
     pr       INTEGER NOT NULL,
     question INTEGER NOT NULL UNIQUE REFERENCES posts (id),
     head     TEXT    NOT NULL,
+    -- The head the card names, which a carry leaves alone.
+    asked_head TEXT  NOT NULL,
     asked_at INTEGER NOT NULL,
     state    TEXT    NOT NULL CHECK (state IN ('open', 'approved', 'declined', 'withdrawn')),
     ended_at INTEGER,

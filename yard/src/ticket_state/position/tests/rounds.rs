@@ -284,7 +284,10 @@ fn merge_judges_the_checks_again_a_failure_reruns_and_a_pending_check_waits() {
     assert_eq!(at(&events, Some(&failed)), old_attempt);
     let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed], 2);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
-    events.push(Event::CiPassed { commit: sha("c1") });
+    events.push(Event::CiPassed {
+        commit: sha("c1"),
+        checks: Vec::new(),
+    });
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
 
@@ -961,7 +964,10 @@ fn a_ruling_on_a_ci_failed_park_runs_a_fix_in_place_of_the_rerun() {
 
     // CI passing ends the debt: a later failure reruns.
     let mut passed = events.clone();
-    passed.push(Event::CiPassed { commit: sha("c1") });
+    passed.push(Event::CiPassed {
+        commit: sha("c1"),
+        checks: Vec::new(),
+    });
     assert_eq!(Facts::fold(&passed).fix_owed, None);
 
     // The fix ends it too, and goes through check, push and CI.

@@ -206,6 +206,7 @@ pub(crate) fn corpus() -> Vec<Event> {
         },
         Event::CiPassed {
             commit: CommitSha("head".into()),
+            checks: Vec::new(),
         },
         Event::RerunRequested {
             commit: CommitSha("head".into()),

@@ -430,7 +430,7 @@ impl Model {
                         model.head = Some(commit.clone());
                     }
                 }
-                Event::CiPassed { commit } => model.ci_passed = Some(commit.clone()),
+                Event::CiPassed { commit, .. } => model.ci_passed = Some(commit.clone()),
                 Event::Reviewed {
                     commit, findings, ..
                 } => {
@@ -1026,7 +1026,10 @@ impl World {
                         });
                     }
                 }
-                Event::CiPassed { commit: pushed }
+                Event::CiPassed {
+                    commit: pushed,
+                    checks: Vec::new(),
+                }
             }
             // Main moved since the push: it is merged before any rerun.
             Step::RerunCi if self.rng.chance(15) => {
@@ -1326,7 +1329,10 @@ fn any_event(rng: &mut Rng) -> Event {
         8 => Event::WorktreeMoved { commit },
         9 => Event::Pushed { commit },
         10 => Event::PrOpened { pr: PrNumber(5) },
-        11 => Event::CiPassed { commit },
+        11 => Event::CiPassed {
+            commit,
+            checks: Vec::new(),
+        },
         12 => Event::RerunRequested {
             checks: Vec::new(),
             commit,
@@ -1617,6 +1623,7 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
         Event::PrOpened { pr: PrNumber(5) },
         Event::CiPassed {
             commit: commit.clone(),
+            checks: Vec::new(),
         },
         review(ReviewKind::Code, findings),
         review(ReviewKind::Behaviour, &[]),
@@ -1636,6 +1643,7 @@ fn shipped(commit: &str) -> Vec<Event> {
         },
         Event::CiPassed {
             commit: sha(commit),
+            checks: Vec::new(),
         },
     ]
 }

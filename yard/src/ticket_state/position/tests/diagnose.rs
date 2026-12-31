@@ -26,7 +26,13 @@ fn the_common_path_advances_one_step_per_event() {
         ),
         (Event::Pushed { commit: sha("c1") }, Step::OpenPr),
         (Event::PrOpened { pr: PrNumber(5) }, Step::WaitCi),
-        (Event::CiPassed { commit: sha("c1") }, Step::Review),
+        (
+            Event::CiPassed {
+                commit: sha("c1"),
+                checks: Vec::new(),
+            },
+            Step::Review,
+        ),
         (reviewed(&[]), Step::Review),
         (review(ReviewKind::Behaviour, &[]), Step::Merge),
         (

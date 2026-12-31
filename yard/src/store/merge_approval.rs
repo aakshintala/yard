@@ -49,6 +49,8 @@ pub(crate) struct MergeApproval {
     pub(crate) question: i64,
     /// The head the yes is asked for or holds for; a carry moves it.
     pub(crate) head: String,
+    /// The head the card names, which a press is for.
+    pub(crate) asked_head: String,
     pub(crate) state: ApprovalState,
     /// Why it was declined or withdrawn, in one line.
     pub(crate) why: Option<String>,
@@ -112,7 +114,7 @@ impl Store {
         value: i64,
     ) -> Result<Option<MergeApproval>, StoreError> {
         let sql = format!(
-            "SELECT id, ticket, pr, question, head, state, why, given_by
+            "SELECT id, ticket, pr, question, head, state, why, given_by, asked_head
              FROM merge_approvals WHERE {filter}"
         );
         Ok(self
@@ -132,6 +134,7 @@ impl Store {
                     },
                     why: row.get(6)?,
                     given_by: row.get(7)?,
+                    asked_head: row.get(8)?,
                 })
             })
             .optional()?)
@@ -184,8 +187,8 @@ impl Store {
                 return Err(refuse("the ticket already has an open merge card"));
             }
             self.conn.execute(
-                "INSERT INTO merge_approvals (ticket, pr, question, head, asked_at, state)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'open')",
+                "INSERT INTO merge_approvals (ticket, pr, question, head, asked_head, asked_at, state)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, 'open')",
                 params![ticket.0, pr.0, question, head, self.now().0],
             )?;
             self.append_event(
@@ -197,7 +200,8 @@ impl Store {
         })
     }
 
-    /// Store the yes to `head` for the open card `question`. `by` labels the
+    /// Store the yes to `head`, the one the card names, for the open card
+    /// `question`; a carried card's yes holds for the head it moved to. `by` labels the
     /// passkey or session; `signed` says whether a passkey signed it. Only
     /// the owner's press on the card may call this.
     pub(crate) fn give_merge_approval(
@@ -212,7 +216,7 @@ impl Store {
             if self.ticket(row.ticket)?.state == TicketState::Closed {
                 return Err(StoreError::Closed(row.ticket));
             }
-            if row.head != head {
+            if row.asked_head != head {
                 return Err(StoreError::Refused {
                     ticket: row.ticket,
                     reason: "the card asks about another head".to_string(),
@@ -458,6 +462,64 @@ mod tests {
                 .unwrap();
             store.withdraw_merge_approval(question, why).unwrap();
             assert_eq!(events(&store, ticket).last().unwrap().1["why"], word);
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_carried_card_is_a_yes_to_the_head_it_names() {
+        let (store, _clock) = store();
+        let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+        let question = card(&store, ticket);
+        store
+            .ask_merge_approval(ticket, PrNumber(7), question, "a")
+            .unwrap();
+        store.carry_merge_approval(question, "a", "b").unwrap();
+        store
+            .give_merge_approval(question, "a", "phone", true)
+            .unwrap();
+        let row = store.merge_approval(ticket).unwrap().unwrap();
+        assert_eq!(
+            (row.state, row.head.as_str()),
+            (ApprovalState::Approved, "b")
+        );
+    }
+
+    #[test]
+    fn a_press_meeting_a_withdrawal_leaves_the_card_withdrawn() {
+        let folder = crate::store::testing::TempDir::new("merge-approval", "withdrawal");
+        let path = folder.path().join("yard.db");
+        let clock = Arc::new(FakeClock::new(crate::values::ids::Timestamp(1_000)));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        for _ in 0..20 {
+            let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+            let question = card(&store, ticket);
+            store
+                .ask_merge_approval(ticket, PrNumber(7), question, "a")
+                .unwrap();
+            let start = Barrier::new(2);
+            let pressed = std::thread::scope(|scope| {
+                let press = scope.spawn(|| {
+                    let other = Store::open(&path, clock.clone()).unwrap();
+                    start.wait();
+                    other.give_merge_approval(question, "a", "phone", true)
+                });
+                let other = Store::open(&path, clock.clone()).unwrap();
+                start.wait();
+                other
+                    .withdraw_merge_approval(question, Withdrawn::HeadChanged)
+                    .unwrap();
+                press.join().unwrap()
+            });
+            let row = store.merge_approval(ticket).unwrap().unwrap();
+            assert_eq!(row.state, ApprovalState::Withdrawn);
+            let names: Vec<String> = events(&store, ticket).into_iter().map(|e| e.0).collect();
+            match pressed {
+                Ok(()) => assert_eq!(names, [APPROVAL_ASKED, APPROVAL_GIVEN, APPROVAL_WITHDRAWN]),
+                Err(error) => {
+                    assert!(matches!(error, StoreError::Settled(_)), "{error}");
+                    assert_eq!(names, [APPROVAL_ASKED, APPROVAL_WITHDRAWN]);
+                }
+            }
         }
     }
 

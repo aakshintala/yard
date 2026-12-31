@@ -221,7 +221,10 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
         },
         Event::Pushed { commit: sha("c0") },
         Event::PrOpened { pr },
-        Event::CiPassed { commit: sha("c0") },
+        Event::CiPassed {
+            commit: sha("c0"),
+            checks: Vec::new(),
+        },
         Event::Fixed {
             job: JobId(4),
             commit: sha("A"),

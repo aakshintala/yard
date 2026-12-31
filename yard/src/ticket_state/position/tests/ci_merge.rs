@@ -1087,7 +1087,10 @@ fn a_merge_for_a_ci_failure_records_it_and_a_green_head_a_fix_or_a_build_clears_
     );
 
     let mut green = events.clone();
-    green.push(Event::CiPassed { commit: sha("m1") });
+    green.push(Event::CiPassed {
+        commit: sha("m1"),
+        checks: Vec::new(),
+    });
     assert_eq!(ci_merged_failure(&green), None);
 
     let fix = |node: Option<&str>| Event::Fixed {
@@ -1148,7 +1151,10 @@ fn a_merge_repaired_for_a_ci_failure_keeps_the_failure_and_one_for_no_failure_ha
     );
     assert_eq!(ci_merged_failure(&started(&[])), None);
     let mut green = events;
-    green.push(Event::CiPassed { commit: sha("r1") });
+    green.push(Event::CiPassed {
+        commit: sha("r1"),
+        checks: Vec::new(),
+    });
     assert_eq!(ci_merged_failure(&green), None);
 }
 

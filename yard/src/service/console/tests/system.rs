@@ -70,7 +70,10 @@ fn reviewed(world: &World, id: TicketId) {
         world,
         id,
         &[
-            Event::CiPassed { commit: sha("a") },
+            Event::CiPassed {
+                commit: sha("a"),
+                checks: Vec::new(),
+            },
             review(4, ReviewKind::Code),
             review(5, ReviewKind::Behaviour),
         ],
@@ -157,7 +160,14 @@ fn api_system_counts_the_started_tickets_of_every_repo_by_phase() {
     wait(github, Reason::Ci);
     let review = filed(one);
     pushed(&world, review);
-    append(&world, review, &[Event::CiPassed { commit: sha("a") }]);
+    append(
+        &world,
+        review,
+        &[Event::CiPassed {
+            commit: sha("a"),
+            checks: Vec::new(),
+        }],
+    );
     let merge = filed(two);
     reviewed(&world, merge);
     wait(merge, Reason::MergeLock);

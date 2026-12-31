@@ -849,6 +849,7 @@ fn activity_after_a_failure_keeps_the_wait_open() {
             },
             _ => Event::CiPassed {
                 commit: head.clone(),
+                checks: Vec::new(),
             },
         };
         append(&world, a, &event);

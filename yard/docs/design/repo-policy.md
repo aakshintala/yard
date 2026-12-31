@@ -152,7 +152,7 @@ States of the repo do not delay the question: a red main or a failing host check
 | The changes | A link: "See the changes on GitHub", to the pull request's list of files |
 | Button | One: "Merge" (id `merge`), whose recorded sentence is "Merge <id> at <7-char sha>" |
 
-**Built** (`src/store/merge_card.rs`, called by nothing yet): the builder of the question's text and the card. Its caller says what the repo's rules are (`no_ci`, yard's own check, the required check names, `review`), and it is refused when the records do not show what the card would claim: no pull request, yard's own check or the checks not passed on that head, or a review or author with no recorded model family. With no required check named, the line is "Tests passed: every check on GitHub". "A different model" means no newest review of any kind ran in a family that wrote the change. The link is made from the repo and the pull request's number. **Not built**: posting the card, its `merge_approval` mark, and everything a press does.
+**Built** (`src/store/merge_card.rs`, called by nothing yet): the builder of the question's text and the card. Its caller says what the repo's rules are (`no_ci`, yard's own check, the required check names, `review`), and it is refused when the records do not show what the card would claim: no pull request, yard's own check not passed on that head, a required check not recorded as passed on it (`wait_ci.done` names the checks that passed), a review not passed on that head as the merge guard reads it, or a review or author with no recorded model family. With no required check named, the line names every check recorded as passed, and with none recorded no card is made. "A different model" means no newest review of any kind ran in a family that wrote the change. The link is made from the repo and the pull request's number. **Not built**: posting the card, its `merge_approval` mark, and everything a press does.
 
 There is no review screen: the changes are read on GitHub. There is no Reject and no Later. A question nobody answers waits, which is what Later would do.
 
@@ -192,7 +192,7 @@ A yes is for one head. It carries over by the rule a second review has (move.md,
 
 ### What is recorded
 
-A table `merge_approvals`: `ticket`, `pr`, `question`, `head`, `asked_at`, `state` (`open`, `approved`, `declined`, `withdrawn`), `ended_at`, `why`, and for a yes the label of the passkey or session that gave it. A ticket has at most one `open` row.
+A table `merge_approvals`: `ticket`, `pr`, `question`, `head` (the one the yes holds for, which a carry moves), `asked_head` (the one the card names, which a press is for), `asked_at`, `state` (`open`, `approved`, `declined`, `withdrawn`), `ended_at`, `why`, and for a yes the label of the passkey or session that gave it. A ticket has at most one `open` row.
 
 | Event | Fields |
 |---|---|
@@ -202,7 +202,7 @@ A table `merge_approvals`: `ticket`, `pr`, `question`, `head`, `asked_at`, `stat
 | `approval.declined` | `question`, `head`, `how` (`closed` or `dismissed`), `note`: the post's id, or null |
 | `approval.withdrawn` | `question`, `head`, `why`: `head_changed`, `rules_changed`, `closed`, `merged_elsewhere` |
 
-**Built** (`src/store/merge_approval.rs`, called by nothing yet): the table, the five events, and the functions that ask, give, carry, decline and withdraw, each one transaction. A yes is stored only on an open card and its head; the caller of a carry or a withdrawal judges that it applies. Withdrawing also takes a waiting question out of Needs you. A card withdrawn before an answer because the head changed gives "The change was edited before you answered" as its reason.
+**Built** (`src/store/merge_approval.rs`, called by nothing yet): the table, the five events, and the functions that ask, give, carry, decline and withdraw, each one transaction. A yes is stored only on an open card, for the head the card names; the caller of a carry or a withdrawal judges that it applies. Withdrawing also takes a waiting question out of Needs you. A card withdrawn before an answer because the head changed gives "The change was edited before you answered" as its reason.
 
 **Not built**: the merge step's read. The merge step reads the rules, the yes and any carry in the transaction that records its merge call, beside the merge hold. No yes for the head, no call. GitHub is still sent the expected head, so a push after that read stops the merge there.
 

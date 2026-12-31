@@ -511,7 +511,10 @@ fn to_round_four(store: &Store, id: TicketId) {
                 receipt: None,
             },
             Event::Pushed { commit: commit(n) },
-            Event::CiPassed { commit: commit(n) },
+            Event::CiPassed {
+                commit: commit(n),
+                checks: Vec::new(),
+            },
         ]
     };
     let review = |kind, findings| Event::Reviewed {

@@ -571,7 +571,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         &world,
         done,
         &[
-            Event::CiPassed { commit: sha("a") },
+            Event::CiPassed {
+                commit: sha("a"),
+                checks: Vec::new(),
+            },
             Event::Reviewed {
                 node: None,
                 job: job.id,

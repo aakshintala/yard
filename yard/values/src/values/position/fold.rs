@@ -1061,7 +1061,7 @@ impl EventState {
                     facts.ready_retried = false;
                 }
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
-                Event::CiPassed { commit } => {
+                Event::CiPassed { commit, .. } => {
                     facts.ci_passed = Some(commit.clone());
                     if facts.flake_no_runs.as_ref() == Some(commit) {
                         facts.flake_no_runs = None;

@@ -129,6 +129,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             },
             Event::CiPassed {
                 commit: sha(commit),
+                checks: Vec::new(),
             },
         ]
     };

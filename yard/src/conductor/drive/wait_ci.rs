@@ -1,6 +1,8 @@
 //! Recording a passed CI head and the tests that passed only on its rerun.
 
 use super::*;
+use crate::conductor::verdict::CI_CONTEXT;
+use crate::values::github::CheckState;
 
 impl Conductor<'_> {
     // The position runs wait-CI only after the PR read shows it passing.
@@ -18,6 +20,15 @@ impl Conductor<'_> {
             return Ok(());
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
+        let checks: Vec<String> = match pr {
+            Some(PrRead::Ready(snapshot)) if snapshot.head == commit => snapshot
+                .checks
+                .iter()
+                .filter(|check| check.state == CheckState::Passed && check.name != CI_CONTEXT)
+                .map(|check| check.name.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
         // A pass that died after GitHub accepted a rerun and before
         // `wait_ci.rerun` left green checks and no rerun in the
         // record. `GitHub::past_reruns` only reads: any run already past
@@ -58,13 +69,14 @@ impl Conductor<'_> {
             if !tests.is_empty() {
                 let passed = Event::CiPassed {
                     commit: commit.clone(),
+                    checks,
                 };
                 self.flakes_seen(ticket, &commit, &tests, Seen::Ci, Some(passed))?;
                 self.ci_end(ticket, facts, pr, Vec::new(), Vec::new())?;
                 return Ok(());
             }
         }
-        self.append(ticket.id, &Event::CiPassed { commit })?;
+        self.append(ticket.id, &Event::CiPassed { commit, checks })?;
         self.ci_end(ticket, facts, pr, Vec::new(), Vec::new())?;
         Ok(())
     }

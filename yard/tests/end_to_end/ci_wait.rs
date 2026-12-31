@@ -85,6 +85,10 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
     );
+    // The CI wait records which checks it saw pass.
+    let events = world.store.events(ticket).unwrap();
+    let waited = events.iter().find(|e| e.name == "wait_ci.done").unwrap();
+    assert_eq!(waited.payload["checks"], serde_json::json!(["test"]));
     let last = world.store.events(ticket).unwrap().pop().unwrap();
     assert_eq!(last.payload, serde_json::json!({"unblocked": ["t-2"]}));
     let ready = world.store.ready_list().unwrap();

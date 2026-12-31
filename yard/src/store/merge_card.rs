@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Store, StoreError};
 use crate::values::ids::TicketId;
+use crate::values::pipeline::Pipeline;
 
 /// The repo's rules the card speaks of, as its caller read them.
 #[derive(Debug, Clone, Default)]
@@ -20,8 +21,9 @@ pub(crate) struct MergeCardRules {
     pub(crate) own_check: bool,
     /// The names of the checks a merge needs on GitHub.
     pub(crate) required_checks: Vec<String>,
-    /// Whether the repo asks for a review.
-    pub(crate) review: bool,
+    /// The pipeline whose reviews the change must have passed; `None` when
+    /// the repo asks for no review.
+    pub(crate) review: Option<Pipeline>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,8 +36,9 @@ pub(crate) struct MergeCard {
 
 impl Store {
     /// The card asking to merge `ticket` at `head`. Refused when the records
-    /// do not show what the card would claim: no pull request, checks not
-    /// passed on `head`, or a review whose model family is unknown.
+    /// do not show what the card would claim: no pull request, a check it
+    /// would name not recorded as passed on `head`, a review not passed on
+    /// `head`, or one whose model family is unknown.
     pub(crate) fn build_merge_card(
         &self,
         ticket: TicketId,
@@ -64,22 +67,47 @@ impl Store {
                 return Err(refuse("yard's own check has not passed on this head"));
             }
             let tests = match (rules.no_ci, rules.own_check) {
-                (false, _) if !passed("wait_ci.done") => {
-                    return Err(refuse("the checks have not passed on this head"));
+                (false, _) => {
+                    let recorded: Vec<&str> = events
+                        .iter()
+                        .rev()
+                        .find(|e| e.name == "wait_ci.done" && e.payload["commit"] == head)
+                        .ok_or_else(|| refuse("the checks have not passed on this head"))?
+                        .payload["checks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    let required: Vec<&str> =
+                        rules.required_checks.iter().map(String::as_str).collect();
+                    if recorded.is_empty() || required.iter().any(|name| !recorded.contains(name)) {
+                        return Err(refuse(
+                            "a check the card would name is not recorded as passed on this head",
+                        ));
+                    }
+                    let named = if required.is_empty() {
+                        recorded
+                    } else {
+                        required
+                    };
+                    format!("Tests passed: {}", named.join(", "))
                 }
-                (false, _) if rules.required_checks.is_empty() => {
-                    "Tests passed: every check on GitHub".to_string()
-                }
-                (false, _) => format!("Tests passed: {}", rules.required_checks.join(", ")),
                 (true, true) => "Tests on this machine passed. This repo has no automatic \
                                  tests on GitHub"
                     .to_string(),
                 (true, false) => "This repo has no tests".to_string(),
             };
-            let review = if rules.review {
-                self.merge_card_review(ticket, &events)?
-            } else {
-                "This repo asks for no review".to_string()
+            let review = match &rules.review {
+                Some(pipeline) => {
+                    let facts = self.facts(ticket)?;
+                    let at_head = facts.head.as_ref().is_some_and(|at| at.0 == head);
+                    if !at_head || !pipeline.reviews_passed(&facts) {
+                        return Err(refuse("the review has not passed on this head"));
+                    }
+                    self.merge_card_review(ticket, &events)?
+                }
+                None => "This repo asks for no review".to_string(),
             };
 
             let mut text = format!(
@@ -218,28 +246,48 @@ mod tests {
         store.append_event(ticket, name, &payload).unwrap();
     }
 
-    fn ready(weakened: &str) -> (Store, TicketId) {
+    fn reviewed(store: &Store, ticket: TicketId, job: i64, kind: &str, findings: &[i64]) {
+        let causes: Vec<&str> = findings.iter().map(|_| "implementation").collect();
+        event(
+            store,
+            ticket,
+            "review.done",
+            json!({"job": job, "review": job, "commit": HEAD, "kind": kind,
+                   "findings": findings, "causes": causes}),
+        );
+    }
+
+    fn green(store: &Store, ticket: TicketId, checks: &[&str]) {
+        let payload = json!({"commit": HEAD, "checks": checks});
+        event(store, ticket, "wait_ci.done", payload);
+    }
+
+    /// A ticket built, checked, passed on GitHub and not yet reviewed.
+    fn built(weakened: &str) -> (Store, TicketId) {
         let (store, _clock) = store();
         let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
         job(&store, 1, "one");
         job(&store, 2, "two");
         handoff(&store, 1, ticket, weakened);
+        let done = json!({"job": 1, "commit": HEAD});
+        event(&store, ticket, "build.done", done.clone());
         event(&store, ticket, "open_pr.done", json!({"pr": 7}));
-        event(
-            &store,
-            ticket,
-            "check.done",
-            json!({"job": 1, "commit": HEAD}),
-        );
-        event(&store, ticket, "wait_ci.done", json!({"commit": HEAD}));
-        event(&store, ticket, "review.done", json!({"job": 2}));
+        event(&store, ticket, "check.done", done);
+        green(&store, ticket, &["test", "lint"]);
+        (store, ticket)
+    }
+
+    fn ready(weakened: &str) -> (Store, TicketId) {
+        let (store, ticket) = built(weakened);
+        reviewed(&store, ticket, 2, "code", &[]);
+        reviewed(&store, ticket, 2, "behaviour", &[]);
         (store, ticket)
     }
 
     fn rules() -> MergeCardRules {
         MergeCardRules {
             required_checks: vec!["test".to_string(), "lint".to_string()],
-            review: true,
+            review: Some(Pipeline::default_pipeline().clone()),
             ..MergeCardRules::default()
         }
     }
@@ -290,18 +338,13 @@ mod tests {
             )
         );
         rules.own_check = false;
-        rules.review = false;
+        rules.review = None;
         let bare = text(&rules);
         assert!(bare.contains("This repo has no tests"), "{bare}");
         assert!(bare.contains("This repo asks for no review"), "{bare}");
         job(&store, 3, "one");
-        event(
-            &store,
-            ticket,
-            "review.done",
-            json!({"job": 3, "kind": "behaviour"}),
-        );
-        rules.review = true;
+        reviewed(&store, ticket, 3, "behaviour", &[]);
+        rules.review = Some(Pipeline::default_pipeline().clone());
         assert!(
             text(&rules)
                 .contains("Reviewed by the same model family, in a fresh session: approved")
@@ -342,5 +385,38 @@ mod tests {
     fn checks_that_passed_on_another_head_make_no_card() {
         let (store, ticket) = ready("none");
         assert!(store.build_merge_card(ticket, "other", &rules()).is_err());
+    }
+
+    #[test]
+    fn a_review_with_open_findings_or_of_an_earlier_head_makes_no_card() {
+        let (store, ticket) = built("none");
+        reviewed(&store, ticket, 2, "code", &[1]);
+        reviewed(&store, ticket, 2, "behaviour", &[]);
+        assert!(store.build_merge_card(ticket, HEAD, &rules()).is_err());
+
+        let (store, ticket) = ready("none");
+        let next = json!({"job": 1, "commit": "next"});
+        event(&store, ticket, "build.done", next.clone());
+        event(&store, ticket, "check.done", next);
+        event(
+            &store,
+            ticket,
+            "wait_ci.done",
+            json!({"commit": "next", "checks": ["test", "lint"]}),
+        );
+        assert!(store.build_merge_card(ticket, "next", &rules()).is_err());
+    }
+
+    #[test]
+    fn only_checks_recorded_as_passed_are_named() {
+        let (store, ticket) = ready("none");
+        let mut rules = rules();
+        rules.required_checks.push("audit".to_string());
+        assert!(store.build_merge_card(ticket, HEAD, &rules).is_err());
+        rules.required_checks.clear();
+        let text = store.build_merge_card(ticket, HEAD, &rules).unwrap().text;
+        assert!(text.contains("Tests passed: test, lint\n"), "{text}");
+        green(&store, ticket, &[]);
+        assert!(store.build_merge_card(ticket, HEAD, &rules).is_err());
     }
 }

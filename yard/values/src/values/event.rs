@@ -535,9 +535,15 @@ pub enum Event {
     /// `unparked` starts the count again.
     #[serde(rename = "pr.ready_retry")]
     PrReadyRetry { pr: PrNumber, message: String },
-    /// Every check passed on `commit`.
+    /// Every check passed on `commit`. `checks` names those GitHub showed as
+    /// passed, yard's own status apart: what the merge card may name. Empty
+    /// in older records.
     #[serde(rename = "wait_ci.done")]
-    CiPassed { commit: CommitSha },
+    CiPassed {
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        checks: Vec<String>,
+    },
     /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are the
     /// Actions runs rerun, each `{run, attempt}` with the attempt asked for;
     /// `tests` are the failed tests the first attempt's logs named; `checks`

@@ -54,6 +54,7 @@ fn shipped(commit: &str) -> Vec<Event> {
         },
         Event::CiPassed {
             commit: sha(commit),
+            checks: Vec::new(),
         },
     ]
 }
