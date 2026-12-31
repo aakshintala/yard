@@ -38,6 +38,18 @@ pub(crate) struct Network {
     pub(crate) key_credential: Option<String>,
 }
 
+impl Network {
+    pub(crate) fn key_file(&self) -> Option<PathBuf> {
+        match (&self.key_path, &self.key_credential) {
+            (Some(path), _) => Some(path.clone()),
+            (None, Some(name)) => std::env::var_os("CREDENTIALS_DIRECTORY")
+                .filter(|dir| !dir.is_empty())
+                .map(|dir| PathBuf::from(dir).join(name)),
+            (None, None) => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RentedHost {
