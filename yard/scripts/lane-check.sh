@@ -90,8 +90,8 @@ fi
 part fmt yard cargo fmt --check
 if [ "$console" = 1 ]; then part console yard bash console/check.sh; fi
 if [ "$eval_tests" = 1 ]; then part eval yard python3 eval/run_tests.py; fi
-if [ "$deploy" = 1 ]; then part deploy yard python3 -m unittest discover -s deploy; fi
-if [ "$setup" = 1 ]; then part deploy-setup yard python3 -m unittest discover -s deploy/setup; fi
+if [ "$deploy" = 1 ] && [ "${LOCAL_CHECK_OS:-$(uname -s)}" = Linux ]; then part deploy yard python3 -m unittest discover -s deploy; fi
+if [ "$setup" = 1 ] && [ "${LOCAL_CHECK_OS:-$(uname -s)}" = Linux ]; then part deploy-setup yard python3 -m unittest discover -s deploy/setup; fi
 if [ "$clippy" = 1 ]; then part clippy yard cargo clippy --all-targets -- -D warnings; else echo 'local-check: clippy skipped'; fi
 if [ "$macos" = 1 ]; then part clippy-macos yard clippy_macos; fi
 if [ "$dry" = 0 ]; then

@@ -61,6 +61,7 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      run:<owner>/<name>:<run id>:ended, \
      release:<ticket>, release:<ticket>:prerelease, release:<ticket>:nightly, \
      host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
+     at:<YYYY-MM-DD H:MM am|pm ZONE> (as yard prints it), \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -91,7 +92,7 @@ pub(super) fn due_refused() -> StoreError {
 pub(super) fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
     let Some(span) = written.strip_prefix("in:") else {
         return match super::local_time::typed_at(written) {
-            Some(typed) => typed.map_err(|time| StoreError::SkippedTime(time.to_string())),
+            Some(typed) => typed,
             None => Ok(written.to_string()),
         };
     };

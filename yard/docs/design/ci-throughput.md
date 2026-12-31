@@ -14,7 +14,7 @@ A red main can fail otherwise good PRs; a PR's own failures and changes after re
 2. Review comes before the first push.
    CI runs on a reviewed head.
 3. A CI failure starts a fix-CI job at once, with its own brief.
-4. The local check catches what CI would: every cheap check, and the tests of the modules the change touches.
+4. The local check runs cheap checks without repeating the server test suite; CI remains the full gate.
 5. Builds and tests take separate slots, so a host runs more of both without overloading.
 6. A red main's fix may take a waiting ticket's lane, and may cancel CI runs that keep it from a runner.
 
@@ -164,9 +164,10 @@ On pull requests **and main**, app.yml runs the app's suite in four parts (t-316
 | `app-build` | the test archive and full filtered test list | |
 | `app-tests (1)` to `(3)` | the non-`live-build` tests, `--partition hash:<n>/3` | `app-build` |
 | `app-tests (4)` | the `live-build` group, after building its live-test programs | `app-build` |
-| `app-lint` | fmt, clippy, the two Python tests, the web build and browser test | |
+| `app-lint` | fmt, clippy, the three Python tests, the web build and browser test | |
 | `app` | joins reports, checks quarantine entries against the list and requires every job above to succeed | all of them |
 
+The non-web CI and nextest profile safeguards are checked by `app/tests/test_ci_safeguards.py`, independently of the web-build test.
 The live filter is read from the group's nextest override, so group membership and part selection cannot drift.
 Each part unpacks the archive over its checkout at the build path and is itself red when its tests fail.
 The aggregate runs even after a failed, skipped or cancelled job and fails unless all succeeded.
@@ -347,7 +348,7 @@ The local check runs, on the slot's checkout of the head:
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
 - the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/values/src/values/ids.rs`);
-- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
+- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes, on Linux only; either deploy test part failing fails the check.
   CI and the local check run eval through `python3 eval/run_tests.py`: it discovers each `test_*.py` file and runs one process per file, with at most four workers and no more than available cores.
   It runs all files even on failure, reports failed output and the total test count, and fails for no files, a file running no tests, or any failed process.
 
@@ -372,7 +373,7 @@ A clash only visible when changes compile together is found by main's run and fi
 Source scans written as tests (the hermetic lint, `this_tree_passes`, the migration-version check) read the source tree, not the code's behaviour.
 As scripts they run in seconds without a build, before the build starts, locally and in CI and in `merge_check`; their test bodies move to the scripts unchanged in what they refuse.
 
-The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
+The check's receipt is keyed by the head and the base it was diffed against, since the parts chosen depend on both.
 
 ### Prepared replacement: tracked lane check (t-3284)
 
@@ -381,85 +382,33 @@ It is run from the repo root and can be loaded from main with `check = 's="$(git
 The chief changes the live configuration after the replacement lands; a failed `git show` must not pass as an empty check.
 
 The replacement runs repo checks (leak scan, deploy, briefs, fixtures and hermetic), the quarantine bring-back check, app fmt, app clippy for app or console fixture changes, and on a Mac the iOS check and unquarantined app tests for app changes.
-It then runs yard fmt, console checks for console or app/console API documentation changes, eval tests for eval changes, and deploy and setup tests independently for their respective paths.
+It then runs yard fmt, console checks for console or app/console API documentation changes, eval tests for eval changes, and, on Linux only, deploy and setup tests independently for their respective paths.
 Yard clippy runs for Rust, Cargo or migration changes and any deletion or rename; otherwise it reports a skip.
-On Linux, macOS clippy follows the historical script's `target_os` and `CHECK_SCOPE=all` conditions.
+On Linux, macOS clippy follows the `target_os` and `CHECK_SCOPE=all` conditions below.
 No server tests run.
 Every part continues after a failure, reports its duration in the `local-check:` format and any failure fails the check.
 `--dry-run` accepts paths and prints selected parts.
 There is no file-size part: pipeline.md section 5 removed that gate (D-3284-1).
 
-### As built: live configuration (checked for t-2632)
+### Adoption and related checks
 
-The live `yard.toml` check runs source scans, fmt and clippy, and the app's tests for app changes.
-It runs **no server tests**.
-The repository contains `local-check.sh` and `check-select.sh`, but the live check does not call them.
-Their existence is not evidence that module-selected server tests run today.
-This live-state correction uses the t-2632 measurement report; the deployed configuration is not a tracked file in this repository.
+Until the chief changes the private configuration, the live command remains the earlier line; the tracked script is its replacement, not evidence that it has already been adopted.
+Loading the script from main prevents a lane from weakening its own check and also works for branches without the script.
+To undo adoption, the chief restores the earlier line.
 
-The `hermetic` repo-check also runs the literal-main scan directly on the current checkout's `yard/src` and `yard/values/src` (the `yard-values` crate; `yard/harness` is not scanned), before any compiled test can read a path from a previous build.
+The `hermetic` repo-check runs the literal-main scan directly on the current checkout's `yard/src` and `yard/values/src`, before a compiled test can read a path from a previous build.
 It keeps the old test's exclusions and exceptions; the Rust test calls the same scanner.
-A rejected source file fails the lane check as `scan:hermetic`, and CI and merge checks run that same scan.
-This adds no server-test selection.
-The old source-test selection in the historical script below was not evidence that the live check ran that test; the two t-2755 check logs were not available to establish what happened in those individual runs.
+A rejected source file fails as `scan:hermetic`, and CI and merge checks run the same scan.
+The two t-2755 check logs were unavailable, so they do not establish what happened in those runs.
 
-[crates.md](crates.md) proposes crate boundaries and conservative reverse- dependency selection, with full main tests, unchanged report/quarantine safety and a second-role agreement before enabling fewer PR tests.
-Once the split exists, adding fast crate-selected server tests locally is a separate measured configuration decision; do not restore module filters as a substitute.
-
-### Historical implementation: t-861 scripts, not the live check
-
-The following describes the checked-in scripts and t-861's earlier run, not what the live `yard.toml` invokes now.
-
-With `check = "bash yard/scripts/local-check.sh"`, the script runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`.
-On Linux, immediately after clippy it also runs `cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings` when a changed `yard/` Rust file contains `target_os` in the base or working tree, including deleted and untracked files, or when `CHECK_SCOPE=all`.
+On Linux, macOS clippy runs when a changed yard Rust file contains `target_os` in the base or working tree, including deleted and untracked files, or when `CHECK_SCOPE=all`.
 Its target-only C compiler and archiver stand-in writes empty outputs, leaving host C builds real; clippy does not link.
-The script attempts to install a missing target using yard's pinned toolchain, and reports a skipped part without failing if installation fails.
-On macOS the ordinary clippy covers the host.
-This does not change GitHub's scheduled macOS check or add a PR job; an unused helper in a file without `target_os` still relies on that scheduled check.
-Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+The script attempts to install a missing target and reports a skipped part without failing if installation fails.
+On macOS ordinary clippy covers the host; the scheduled macOS check remains unchanged.
+The lane check does not run the `--check-listed` quarantine guard; CI still checks the full test list.
 
-- a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
-- a file under `yard/tests/<name>` selects that file's tests (below);
-- a script selects the tests in its `tests/<name>_script.rs`;
-- a crate root, `testing`, a Cargo file, a brief, or anything outside `yard/` and `app/`, selects every test of yard's crates;
-- `yard/build.rs` selects `build_script` and `build_version`;
-- `yard/src/service` or `types` selects the app's `live_tests`, and the console contract test;
-- `console/` and the two docs select `console/check.sh`;
-- `eval/` selects the eval unit tests;
-- `deploy/` selects Python unittest discovery separately in `deploy/` and `deploy/setup/`;
-- `app/` selects the app's own fmt, clippy and tests.
-
-Yard's test files are built as one program, `suite` (`yard/tests/suite.rs`, which names each as a module), so that a rebuild links once, not once per file (t-2318).
-`autotests` is off, and a test fails when a file in `tests/` is in no program.
-`lane_uid` stays its own program, since a root step in CI starts it by name.
-A changed test file is therefore chosen by filter, `cargo test --test suite -- <file>::`, with `lane_uid` run by `--test lane_uid`, and a change to `suite.rs` runs the whole program.
-Under `cargo test` the modules share one process (nextest gives each test its own), so a test that changes process-wide state, such as `TZ`, runs itself in a child process (`tests/support/own_process.rs`).
-`harness/tests/` is built the same way.
-
-After the build, `yard-check-listed` lists yard's compiled tests with libtest (`cargo test --all-targets -- --list --format terse`) and runs `quarantine-skips.sh yard --check-listed` over that list, the guard CI runs over nextest's; after the app's tests, `app-check-listed` does the same for the app, whenever the app is selected (t-1252).
-So a branch that renames or deletes a quarantined test fails its lane check with the script's message, not CI.
-Docs and the quarantine list select nothing.
-`CHECK_SCOPE=all` selects every test.
-Every part runs even after one fails, so one run names every failure.
-The exception is the tests, which do not run when the test targets did not build.
-Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
-
-Decisions made while building:
-
-- A change with no changed path selects no tests, only the fixed parts.
-  A base run on main would otherwise run the whole suite.
-- The choice is per top-level module of `src/`, the unit the 26-PR count above used.
-- The check runs `cargo test`, not nextest, so `check_tests` and the libtest `failed_test_pattern` read it as before.
-  Section 5's split moves it to nextest.
-- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration clashes, hermetic lint) and `quarantine-check.sh`.
-  No scan looks at file size (pipeline.md section 5).
-  The one source-scan test left, the migration-version test in `store/migration_checks.rs`, is removed: `migration_clashes` reads the same list and refuses the same clashes.
-- A `src/<module>` that does not exist, or has no `cfg(test)` and no `tests/<module>.rs`, selects every test, since a filter on it could run none.
-- The check's receipt keys on the head's commit and the base, as well as its tree (pipeline.md section 5).
-  A `command` node and `merge_check` key on the tree.
-- The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it.
-  It joins the receipt's command hash as `base=<sha>` for the `check` node only.
-  A `command` node and `merge_check` diff nothing, so their keys are unchanged.
+[crates.md](crates.md) proposes crate boundaries and conservative reverse-dependency selection, with full main tests and second-role agreement before enabling fewer PR tests.
+Adding crate-selected server tests locally is a separate measured configuration decision; do not restore module filters as a substitute.
 
 `yard/eval/check_measures.py` gives measures 5 and 6 of section 7 from a copy of the store.
 

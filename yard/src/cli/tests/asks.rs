@@ -282,3 +282,94 @@ fn what_is_not_a_roles_plain_post_to_a_role_keeps_to() {
     let alert = ["--from", "yardd", "--to", "flywheel", "--kind", "alert"];
     post(&world, &alert).unwrap();
 }
+
+#[test]
+fn an_answer_to_a_post_that_asked_nothing_is_stored_as_a_plain_reply() {
+    let world = World::new("answer-plain-reply");
+    let root = says(&world, &["--to", "owner"]).unwrap().text;
+    let answer = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--kind",
+            "answer",
+            "--reply-to",
+            &root,
+            "--to",
+            "owner",
+        ],
+    )
+    .unwrap();
+    let stored = world.store.post(answer.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.kind, PostKind::Post);
+    assert_eq!(stored.reply_to, Some(root.parse().unwrap()));
+    assert!(
+        answer
+            .notes
+            .iter()
+            .any(|note| note.contains("is not a question") && note.contains("plain reply")),
+        "{:?}",
+        answer.notes
+    );
+}
+
+/// An answer to a post in no topic is stored as a plain reply to it, to the
+/// one `--to` an answer names (t-3268). A role may name another role there,
+/// which a role's plain post may not.
+#[test]
+fn an_answer_to_a_post_in_no_topic_is_a_plain_reply_to_the_name_it_gives() {
+    let world = World::new("answer-no-topic");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let note = world
+        .store
+        .action_post("flywheel", Some(t.id), "the plan for the fix")
+        .unwrap();
+    let answer = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--kind",
+            "answer",
+            "--reply-to",
+            &note.id.to_string(),
+            "--to",
+            "flywheel",
+        ],
+    )
+    .unwrap();
+    let stored = world.store.post(answer.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.kind, PostKind::Post);
+    assert_eq!(stored.reply_to, Some(note.id));
+    assert_eq!(stored.addressee, "flywheel");
+    assert!(
+        answer
+            .notes
+            .iter()
+            .any(|note| note.contains("is not a question") && note.contains("plain reply")),
+        "{:?}",
+        answer.notes
+    );
+    // An answer names one recipient or none, converted or not.
+    let err = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--kind",
+            "answer",
+            "--reply-to",
+            &note.id.to_string(),
+            "--to",
+            "owner",
+            "--to",
+            "flywheel",
+        ],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("give one --to or none"), "{err}");
+}

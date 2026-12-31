@@ -1,10 +1,18 @@
-//! Antigravity lane sessions, using `agy` 1.6.4's stream-json protocol.
+//! Antigravity sessions, using `agy`'s stream-json protocol.
+//!
+//! A lane run takes the settings below. A role launch ([`Spec::startup`])
+//! asks `agy`'s own reviewer (`--mode auto`, sandbox on) in the account's
+//! home, only after [`clean`] finds nothing of the person's to load; it stops
+//! on the warning that auto mode is not available and on a swarm call. What
+//! it was seen to do is in `yard/docs/design/harness.md`.
 //!
 //! The executable and login are the lane user's own; the driver never reads
 //! the login. Messages sent during a turn are held by the shared inbox and
 //! delivered in a resumed turn. Usage on a result is cumulative across a
 //! conversation, so this driver counts the current stream's step usage.
 //! The CLI does not report a cost or compaction.
+
+mod clean;
 
 use crate::claude::{NO_RESULT, is_limit};
 use crate::process::{self, Stream};
@@ -13,7 +21,29 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+/// The one program a role launch runs: its path alone has the AppArmor
+/// profile auto mode needs.
+pub const ROLE_PROGRAM: &str = "/usr/local/bin/agy";
+
+/// What a role's prompt starts with: nothing turns swarm off for one session.
+const NO_SWARM: &str = "Do not use swarm or the swarm tool: a call to it stops this run.\n\n";
+
+/// What the program prints when it goes on without auto mode.
+const AUTO_OFF: [&str; 3] = [
+    "mode auto is not available",
+    "auto mode is not available",
+    "auto mode is unavailable",
+];
+
+/// A role's session settings: no allow rule, so a call that leaves the
+/// sandbox goes to the reviewer, and no `agentMode`, which would override
+/// `--mode auto`.
+pub fn role_settings() -> Value {
+    json!({"enableTerminalSandbox": true, "permissions": {"deny": ["command(git push)"]}})
+}
 
 /// Session settings: the deny is a reminder, not containment. `git -C .
 /// push` and `sh -c 'git push ...'` bypass it; the lane uid is the boundary.
@@ -29,8 +59,20 @@ pub fn settings() -> Value {
     }})
 }
 
+/// Arguments of a role launch, as [`argv`]. `--no-server` keeps the session's
+/// processes under this run, so a stop ends them.
+pub fn role_argv(model: &str, effort: Option<&str>, resume: Option<&str>) -> Vec<String> {
+    let mut args = base(&role_settings(), model, effort, resume);
+    args.extend(["--no-server", "--mode", "auto", "--sandbox"].map(String::from));
+    args
+}
+
 /// Arguments excluding the program and the prompt, which travels on stdin.
 pub fn argv(model: &str, effort: Option<&str>, resume: Option<&str>) -> Vec<String> {
+    base(&settings(), model, effort, resume)
+}
+
+fn base(settings: &Value, model: &str, effort: Option<&str>, resume: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "",
@@ -45,7 +87,7 @@ pub fn argv(model: &str, effort: Option<&str>, resume: Option<&str>) -> Vec<Stri
     .into_iter()
     .map(String::from)
     .collect();
-    args.push(settings().to_string());
+    args.push(settings.to_string());
     if !model.is_empty() {
         args.extend(["--model".into(), model.into()]);
     }
@@ -67,11 +109,43 @@ pub struct Parser {
     steps: HashMap<u64, Usage>,
     last_turn: Usage,
     running_tools: HashMap<u64, (String, String)>,
+    role: bool,
+    /// Why a role's run is stopped where it stands.
+    halted: Option<String>,
 }
 
 impl Parser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The parser of a role's stream.
+    pub fn role() -> Self {
+        Self {
+            role: true,
+            ..Self::default()
+        }
+    }
+
+    /// The program's stderr so far: a role never runs on without auto mode.
+    pub fn stderr(&mut self, text: &str) {
+        let lower = text.to_ascii_lowercase();
+        if self.role
+            && self.halted.is_none()
+            && let Some(line) = lower
+                .lines()
+                .find(|line| AUTO_OFF.iter().any(|w| line.contains(w)))
+        {
+            self.halted = Some(format!(
+                "Antigravity did not start the role's session: auto mode, its reviewer, is off ({})",
+                line.trim()
+            ));
+        }
+    }
+
+    /// Why the run is to be stopped now, if it is.
+    pub fn halted(&self) -> Option<&str> {
+        self.halted.as_deref()
     }
 
     pub fn line(&mut self, line: &str) -> Vec<Event> {
@@ -131,13 +205,18 @@ impl Parser {
                         .or_else(|| info["name"].as_str())
                         .unwrap_or("tool")
                         .to_string();
+                    if self.role && name == "swarm" {
+                        self.halted.get_or_insert_with(|| {
+                            "Antigravity was stopped: the session called swarm, whose workers are outside a role's limits".into()
+                        });
+                    }
                     let input = info
                         .get("parameters")
                         .map(Value::to_string)
                         .unwrap_or_default();
                     if state == "ACTIVE" {
                         self.running_tools.insert(index, (name, input));
-                    } else if state == "DONE" {
+                    } else if state == "DONE" || state == "ERROR" {
                         let (old_name, old_input) =
                             self.running_tools.remove(&index).unwrap_or_default();
                         let name = if name == "tool" && !old_name.is_empty() {
@@ -146,11 +225,20 @@ impl Parser {
                             name
                         };
                         let input = if input.is_empty() { old_input } else { input };
+                        // A refused or failed call ends as `ERROR`, and says
+                        // why in `error.message`, not in `output`.
+                        let result = info["output"]
+                            .as_str()
+                            .filter(|output| !output.is_empty())
+                            .or_else(|| info["error"]["message"].as_str())
+                            .unwrap_or("")
+                            .to_string();
                         events.push(Event::Tool {
                             name,
                             input,
-                            result: info["output"].as_str().unwrap_or("").to_string(),
-                            failed: info.get("error").is_some_and(|e| !e.is_null()),
+                            result,
+                            failed: state == "ERROR"
+                                || info.get("error").is_some_and(|e| !e.is_null()),
                             action: None,
                         });
                     }
@@ -193,7 +281,9 @@ impl Parser {
             is_error: Some(true),
             ..Outcome::default()
         };
-        let error = if self.unreadable {
+        let error = if let Some(why) = self.halted {
+            Some(why)
+        } else if self.unreadable {
             Some("unreadable Antigravity stream".to_string())
         } else if let Some(r) = self.result {
             if r["status"].as_str() != Some("SUCCESS") {
@@ -205,7 +295,12 @@ impl Parser {
                         .to_string(),
                 )
             } else if has_denied(&r) {
-                Some("Antigravity left an action awaiting permission".to_string())
+                Some(if self.role {
+                    "Antigravity stopped by a refusal: a call was left at Ask with nobody to answer"
+                        .to_string()
+                } else {
+                    "Antigravity left an action awaiting permission".to_string()
+                })
             } else if !clean {
                 Some("Antigravity exited unsuccessfully".to_string())
             } else if let Some(text) = r["response"].as_str().filter(|s| !s.trim().is_empty()) {
@@ -246,6 +341,12 @@ impl Stream for Parser {
     }
     fn unreadable(&mut self) {
         self.unreadable = true;
+    }
+    fn stderr(&mut self, text: &str) {
+        Parser::stderr(self, text);
+    }
+    fn halted(&self) -> bool {
+        self.halted.is_some()
     }
     fn in_tool(&self) -> bool {
         !self.running_tools.is_empty()
@@ -303,12 +404,41 @@ impl Stream for LoginStream {
     }
 }
 
+/// The session's command: the lane's arguments, or a role's.
+fn command(spec: &Spec, role: bool) -> Command {
+    let mut command = Command::new(&spec.program);
+    crate::env::clean_for_job(crate::Driver::Antigravity, &mut command);
+    command
+        .args(if role { role_argv } else { argv }(
+            &spec.model,
+            spec.effort.as_deref(),
+            spec.resume.as_deref(),
+        ))
+        .current_dir(&spec.cwd)
+        .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    command
+}
+
 pub(crate) fn attempt(
     spec: &Spec,
     handle: &Handle,
     clock: &dyn Clock,
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
+    let role = spec.startup.is_some();
+    if role && let Err(error) = may_start(spec) {
+        return Outcome {
+            error: Some(error),
+            is_error: Some(true),
+            session_id: spec.resume.clone(),
+            ..Outcome::default()
+        };
+    }
     let mut login = Command::new(&spec.program);
     crate::env::clean_for_job(crate::Driver::Antigravity, &mut login);
     let login = handle.spawn(
@@ -374,24 +504,8 @@ pub(crate) fn attempt(
             ..Outcome::default()
         };
     }
-    let mut parser = Parser::new();
-    let mut command = Command::new(&spec.program);
-    crate::env::clean_for_job(crate::Driver::Antigravity, &mut command);
-    let child = handle.spawn(
-        command
-            .args(argv(
-                &spec.model,
-                spec.effort.as_deref(),
-                spec.resume.as_deref(),
-            ))
-            .current_dir(&spec.cwd)
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0),
-    );
+    let mut parser = if role { Parser::role() } else { Parser::new() };
+    let child = handle.spawn(&mut command(spec, role));
     let mut child = match child {
         Ok(child) => child,
         Err(e) => {
@@ -403,15 +517,22 @@ pub(crate) fn attempt(
         }
     };
     if let Some(mut stdin) = child.stdin.take() {
-        let prompt =
-            json!({"event":"user", "message":{"content":spec.one_message()}}).to_string() + "\n";
+        let mut content = spec.one_message();
+        if role {
+            content.insert_str(0, NO_SWARM);
+        }
+        let prompt = json!({"event":"user", "message":{"content":content}}).to_string() + "\n";
         std::thread::spawn(move || {
             let _ = stdin.write_all(prompt.as_bytes());
         });
     }
     let watched = process::watch(child, &mut parser, None, spec, handle, clock, on);
-    let interrupted =
-        watched.ended == crate::Ended::Stopped && parser.result.is_none() && !parser.unreadable;
+    parser.stderr(&watched.stderr);
+    // A stop the parser asked for keeps its own reason.
+    let interrupted = watched.ended == crate::Ended::Stopped
+        && parser.result.is_none()
+        && !parser.unreadable
+        && parser.halted.is_none();
     let mut out = parser.finish(watched.clean, watched.stderr, spec.resume.as_deref());
     if interrupted {
         out.error = Some("interrupted".into());
@@ -424,3 +545,24 @@ pub(crate) fn attempt(
         .filter(|v| !v.is_empty());
     out
 }
+
+/// Whether a role's session may start or resume here: the profiled program,
+/// and nothing of the person's in its home or its workspace.
+fn may_start(spec: &Spec) -> Result<(), String> {
+    if spec.program != ROLE_PROGRAM {
+        return Err(format!(
+            "a role runs Antigravity only as {ROLE_PROGRAM}, not {}",
+            spec.program
+        ));
+    }
+    let home = (spec.env.iter().rev())
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .filter(|home| home.is_absolute())
+        .ok_or("Antigravity role start needs HOME, to check what would load")?;
+    clean::check(&home, &spec.cwd)
+}
+
+#[cfg(test)]
+mod role_tests;
