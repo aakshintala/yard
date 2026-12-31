@@ -32,13 +32,14 @@ pub(crate) struct WorkLog {
 struct State {
     next: u64,
     running: HashMap<u64, Running>,
-    /// Windows with something not yet written, by their start.
+    /// What was noted and not yet written, by each window's start.
     windows: BTreeMap<i64, BTreeMap<String, WorkKind>>,
-    dirty: bool,
 }
 
 struct Running {
     name: Cow<'static, str>,
+    /// When it started.
+    at: i64,
     start: Option<Own>,
     /// Listed only when memory rose over it.
     step: bool,
@@ -93,21 +94,29 @@ impl State {
             .start
             .map(|own| own.now_bytes)
             .max(now.map(|own| own.now_bytes));
-        let window = at.div_euclid(WINDOW_MS) * WINDOW_MS;
-        let kind = self
-            .windows
-            .entry(window)
-            .or_default()
-            .entry(running.name.to_string())
-            .or_default();
-        if running.counted.replace(window) != Some(window) {
-            kind.runs += 1;
+        // Every window it overlaps, from the last one that listed it.
+        let last = window_of(at);
+        let first = running.counted.unwrap_or(window_of(running.at)).min(last);
+        for window in (first..=last).step_by(WINDOW_MS as usize) {
+            let kind = self
+                .windows
+                .entry(window)
+                .or_default()
+                .entry(running.name.to_string())
+                .or_default();
+            kind.add(WorkKind {
+                runs: u64::from(running.counted != Some(window)),
+                rise_bytes: rise,
+                peak_rise_bytes: peak_rise,
+                high_bytes: high,
+            });
         }
-        kind.rise_bytes = kind.rise_bytes.max(rise);
-        kind.peak_rise_bytes = kind.peak_rise_bytes.max(peak_rise);
-        kind.high_bytes = kind.high_bytes.max(high);
-        self.dirty = true;
+        running.counted = Some(last);
     }
+}
+
+fn window_of(at: i64) -> i64 {
+    at.div_euclid(WINDOW_MS) * WINDOW_MS
 }
 
 impl WorkLog {
@@ -142,6 +151,7 @@ impl WorkLog {
 
     fn start<'a>(&'a self, clock: &'a dyn Clock, name: Cow<'static, str>, step: bool) -> Span<'a> {
         let start = self.read();
+        let at = clock.now().0;
         let mut state = self.state();
         state.next += 1;
         let id = state.next;
@@ -149,6 +159,7 @@ impl WorkLog {
             id,
             Running {
                 name,
+                at,
                 start,
                 step,
                 counted: None,
@@ -169,6 +180,19 @@ impl WorkLog {
         clock: &dyn Clock,
         run_started: i64,
     ) -> Result<(), StoreError> {
+        self.save_through(clock, run_started, |windows, at| {
+            store.save_yardd_work(windows, at)
+        })
+    }
+
+    /// [`WorkLog::save`] with the write given. Work may end while it runs:
+    /// what that notes waits for the next save.
+    fn save_through(
+        &self,
+        clock: &dyn Clock,
+        run_started: i64,
+        write: impl FnOnce(&[WorkWindow], i64) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let now = self.read();
         let at = clock.now().0;
         let windows: Vec<WorkWindow> = {
@@ -178,26 +202,82 @@ impl WorkLog {
                 state.note(work, now, at);
             }
             state.running = running;
-            if !std::mem::take(&mut state.dirty) {
-                return Ok(());
-            }
-            state
-                .windows
-                .iter()
-                .map(|(window, kinds)| WorkWindow {
-                    at: *window,
+            std::mem::take(&mut state.windows)
+                .into_iter()
+                .map(|(at, kinds)| WorkWindow {
+                    at,
                     run_started,
-                    kinds: kinds.clone(),
+                    kinds,
                 })
                 .collect()
         };
-        if let Err(error) = store.save_yardd_work(&windows, at) {
-            self.state().dirty = true;
-            return Err(error);
+        if windows.is_empty() {
+            return Ok(());
         }
-        // A window that has passed is written for the last time.
-        let current = at.div_euclid(WINDOW_MS) * WINDOW_MS;
-        self.state().windows.retain(|window, _| *window >= current);
-        Ok(())
+        write(&windows, at).inspect_err(|_| {
+            let mut state = self.state();
+            for window in windows {
+                let kept = state.windows.entry(window.at).or_default();
+                for (name, kind) in window.kinds {
+                    kept.entry(name).or_default().add(kind);
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+    use crate::types::Timestamp;
+    use crate::values::clock::fake::FakeClock;
+    use std::sync::Arc;
+
+    fn rows(store: &Store) -> Vec<(i64, Vec<String>)> {
+        let windows = store.yardd_work(Timestamp(0)).unwrap();
+        windows
+            .into_iter()
+            .map(|w| (w.at, w.kinds.into_keys().collect()))
+            .collect()
+    }
+
+    fn store(name: &str) -> (Store, TempDir) {
+        let dir = TempDir::new("work-log", name);
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(0)));
+        let store = Store::open(&dir.path().join("yard.db"), clock).unwrap();
+        (store, dir)
+    }
+
+    #[test]
+    fn work_is_listed_in_every_window_it_overlaps() {
+        let (store, _dir) = store("overlap");
+        let log = WorkLog::default();
+        let clock = FakeClock::new(Timestamp(WINDOW_MS - 1));
+        let span = log.span(&clock, "GET /api/tickets");
+        clock.advance(std::time::Duration::from_millis(2));
+        drop(span);
+        log.save(&store, &clock, 1).unwrap();
+        let name = vec!["GET /api/tickets".to_string()];
+        assert_eq!(rows(&store), [(0, name.clone()), (WINDOW_MS, name)]);
+    }
+
+    #[test]
+    fn work_ending_in_an_old_window_during_a_write_is_not_lost() {
+        let (store, _dir) = store("during-write");
+        let log = WorkLog::default();
+        let early = FakeClock::new(Timestamp(1));
+        let late = FakeClock::new(Timestamp(WINDOW_MS));
+        drop(log.span(&early, "dispatcher pass"));
+        // A request ends between the save's snapshot and its write, its
+        // time read before the window turned.
+        log.save_through(&late, 1, |windows, at| {
+            drop(log.span(&early, "GET /api/tickets"));
+            store.save_yardd_work(windows, at)
+        })
+        .unwrap();
+        log.save(&store, &late, 1).unwrap();
+        assert_eq!(rows(&store)[0].0, 0);
+        assert_eq!(rows(&store)[0].1, ["GET /api/tickets", "dispatcher pass"]);
     }
 }

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::yardd_samples::YARDD_SAMPLE_DAYS;
@@ -28,6 +28,16 @@ pub(crate) struct WorkKind {
     pub(crate) high_bytes: Option<u64>,
 }
 
+impl WorkKind {
+    /// Take in more noted of the same kind in the same window.
+    pub(crate) fn add(&mut self, more: WorkKind) {
+        self.runs += more.runs;
+        self.rise_bytes = self.rise_bytes.max(more.rise_bytes);
+        self.peak_rise_bytes = self.peak_rise_bytes.max(more.peak_rise_bytes);
+        self.high_bytes = self.high_bytes.max(more.high_bytes);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WorkWindow {
     /// When the window started.
@@ -38,7 +48,7 @@ pub(crate) struct WorkWindow {
 }
 
 impl Store {
-    /// Keep `windows`, each replacing what was kept of it, and delete those
+    /// Add `windows` to what is kept of each, and delete those
     /// older than [`YARDD_SAMPLE_DAYS`] at `now`.
     pub(crate) fn save_yardd_work(
         &self,
@@ -47,13 +57,28 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.joined(|| {
             for window in windows {
+                let kept: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT kinds FROM yardd_work WHERE at = ?1 AND run_started = ?2",
+                        params![window.at, window.run_started],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let mut kinds: BTreeMap<String, WorkKind> = match kept {
+                    Some(kept) => serde_json::from_str(&kept)?,
+                    None => BTreeMap::new(),
+                };
+                for (name, kind) in &window.kinds {
+                    kinds.entry(name.clone()).or_default().add(kind.clone());
+                }
                 self.conn.execute(
                     "INSERT OR REPLACE INTO yardd_work (at, run_started, kinds)
                      VALUES (?1, ?2, ?3)",
                     params![
                         window.at,
                         window.run_started,
-                        serde_json::to_string(&window.kinds)?
+                        serde_json::to_string(&kinds)?
                     ],
                 )?;
             }
