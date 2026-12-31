@@ -45,6 +45,23 @@ fn table_keys(file: &Config) -> BTreeSet<String> {
                             .map(|(role, _)| format!("roles.{role}.model")),
                     );
                 }
+                "roles.<name>.skills" if file.skills.is_some() => {
+                    keys.extend(
+                        file.roles
+                            .iter()
+                            .flatten()
+                            .map(|(role, _)| format!("roles.{role}.skills")),
+                    );
+                }
+                "pipeline.<name>.<node>.skills" if file.skills.is_some() => {
+                    keys.extend(
+                        Key::all(file)
+                            .into_iter()
+                            .filter(|key| key.name.starts_with("pipeline."))
+                            .map(|key| key.name),
+                    );
+                }
+                "roles.<name>.skills" | "pipeline.<name>.<node>.skills" => {}
                 key if key.starts_with("repos.<name>.") => {
                     let field = key.strip_prefix("repos.<name>.").unwrap();
                     keys.extend(
