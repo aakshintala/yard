@@ -296,7 +296,6 @@ pub(super) fn post_json(
         "picked_up": picked,
         "picked_up_by_all": by_all,
         "files": files,
-        "skills": store.post_skills(post.id)?,
     }))
 }
 
