@@ -1097,6 +1097,12 @@ mod tests {
     }
 
     #[test]
+    fn repeated_workflow_edit_parks_do_not_raise_churn() {
+        let events = vec![park(1, "workflow_edit"), park(2, "workflow_edit")];
+        assert_eq!(churn(&events), None);
+    }
+
+    #[test]
     fn the_same_park_reason_twice_in_a_row_is_churn() {
         let twice = vec![
             park(1, "tests_failed"),
