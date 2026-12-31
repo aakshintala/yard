@@ -2,7 +2,7 @@
 //! route a fix to the platform where it can reproduce, respecting role marks
 //! and saved work, and explain the choice in its brief.
 //!
-//! Holds: `Conductor::ci_platform`, `to_mac`, `to_linux`, `mac_only_checks`.
+//! Holds: `Conductor::ci_platform`, `to_mac`, `to_linux`, `platform_only_checks`.
 //!
 //! Edit it for: Which CI failure moves a fix between Mac and Linux, and what
 //! its fix job is told of it.
@@ -10,14 +10,42 @@
 use super::*;
 use crate::config::HostKind;
 
-/// `failed`, when every one of them is in `mac_checks`; `None` when
-/// another failed too, or none did.
-pub(super) fn mac_only_checks<'a>(
+/// Match a whole check name: `*` alone is special, everything else literal.
+fn check_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*').peekable();
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    if parts.peek().is_none() {
+        return rest.is_empty();
+    }
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    false
+}
+
+/// Only route when every failed name matches this platform and not the other.
+fn platform_only_checks<'a>(
     failed: &'a [String],
-    mac_checks: &[String],
+    platform: &[String],
+    other: &[String],
 ) -> Option<&'a [String]> {
-    let only = !failed.is_empty() && failed.iter().all(|check| mac_checks.contains(check));
-    only.then_some(failed)
+    let matches = |patterns: &[String], name: &str| {
+        patterns.iter().any(|pattern| check_matches(pattern, name))
+    };
+    (!failed.is_empty()
+        && failed
+            .iter()
+            .all(|name| matches(platform, name) && !matches(other, name)))
+    .then_some(failed)
 }
 
 impl Conductor<'_> {
@@ -41,7 +69,8 @@ impl Conductor<'_> {
         failed: &[String],
     ) -> Result<Option<String>, Halt> {
         let checks = self.settings().linux_checks();
-        if failed.is_empty() || !failed.iter().all(|name| checks.contains(name)) {
+        let mac_checks = self.settings().mac_checks();
+        if platform_only_checks(failed, &checks, &mac_checks).is_none() {
             return Ok(None);
         }
         let facts = self.host_facts();
@@ -134,7 +163,8 @@ impl Conductor<'_> {
         failed: &[String],
     ) -> Result<Option<String>, Halt> {
         let mac_checks = self.settings().mac_checks();
-        let Some(checks) = mac_only_checks(failed, &mac_checks) else {
+        let linux_checks = self.settings().linux_checks();
+        let Some(checks) = platform_only_checks(failed, &mac_checks, &linux_checks) else {
             return Ok(None);
         };
         let named = checks
@@ -259,10 +289,10 @@ mod tests {
     #[test]
     fn a_failure_is_mac_only_when_every_failed_check_is_a_mac_check() {
         let mac = names(&["check-macos"]);
-        assert!(mac_only_checks(&names(&["check-macos"]), &mac).is_some());
-        assert!(mac_only_checks(&names(&["check-macos", "check"]), &mac).is_none());
-        assert!(mac_only_checks(&names(&["check"]), &mac).is_none());
-        assert!(mac_only_checks(&[], &mac).is_none());
-        assert!(mac_only_checks(&names(&["check-macos"]), &[]).is_none());
+        assert!(platform_only_checks(&names(&["check-macos"]), &mac, &[]).is_some());
+        assert!(platform_only_checks(&names(&["check-macos", "check"]), &mac, &[]).is_none());
+        assert!(platform_only_checks(&names(&["check"]), &mac, &[]).is_none());
+        assert!(platform_only_checks(&[], &mac, &[]).is_none());
+        assert!(platform_only_checks(&names(&["check-macos"]), &[], &[]).is_none());
     }
 }

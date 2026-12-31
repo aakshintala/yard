@@ -19,18 +19,26 @@ mod unset_routes;
 fn linux_and_mac_check_names_must_not_overlap() {
     let scratch = crate::testing::TempDir::new("config", "linux-checks");
     let base = testing::full("yard.db");
+    for name in ["same", "tests (*)"] {
+        let entry = format!(
+            "[repos.\"example/widgets\"]\nmac_checks = [{name:?}]\nlinux_checks = [{name:?}]"
+        );
+        let text = base.replacen("[repos.\"example/widgets\"]", &entry, 1);
+        let error = Config::parse(&text, scratch.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("both linux_checks and mac_checks"),
+            "{error}"
+        );
+    }
+    // Distinct patterns may overlap at runtime; matching both disables routing.
     let text = base.replacen(
         "[repos.\"example/widgets\"]",
-        "[repos.\"example/widgets\"]\nmac_checks = [\"same\"]\nlinux_checks = [\"same\"]",
+        "[repos.\"example/widgets\"]\nmac_checks = [\"tests (*)\"]\nlinux_checks = [\"tests (4)*\"]",
         1,
     );
-    let error = Config::parse(&text, scratch.path())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("both linux_checks and mac_checks"),
-        "{error}"
-    );
+    Config::parse(&text, scratch.path()).unwrap();
 }
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the

@@ -49,6 +49,17 @@ fn run_on_with_linux(
     hosts: &[(&str, Option<HostKind>)],
     linux: &[&str],
 ) -> Report {
+    run_on_with_patterns(world, ticket, on, hosts, &[MAC_CHECK], linux)
+}
+
+fn run_on_with_patterns(
+    world: &World,
+    ticket: TicketId,
+    on: &str,
+    hosts: &[(&str, Option<HostKind>)],
+    mac: &[&str],
+    linux: &[&str],
+) -> Report {
     // The ticket's first lane holds its claim; a pass elsewhere claims it
     // as run@<host>.
     let holder = match on {
@@ -57,7 +68,7 @@ fn run_on_with_linux(
     };
     let mut conductor = world.conductor(&holder);
     conductor.host = on.to_string();
-    conductor.repo_mut().mac_checks = vec![MAC_CHECK.to_string()];
+    conductor.repo_mut().mac_checks = mac.iter().map(|name| name.to_string()).collect();
     conductor.repo_mut().linux_checks = linux.iter().map(|name| name.to_string()).collect();
     let facts = HostFacts {
         marks: hosts
@@ -106,6 +117,119 @@ const HOSTS: &[(&str, Option<HostKind>)] = &[
     ("test-host", Some(HostKind::Linux)),
     ("mac", Some(HostKind::Mac)),
 ];
+
+#[test]
+fn wildcard_platform_checks_match_parts_and_literal_brackets() {
+    for (on, mac, linux, failed, should_move) in [
+        ("mac", vec!["mac (*)"], vec!["tests (*)"], "tests (4)", true),
+        ("mac", vec!["mac (*)"], vec!["tests (*)"], "check", false),
+        ("mac", vec!["mac (*)"], vec!["tests [*]"], "tests [4]", true),
+        ("mac", vec!["mac (*)"], vec!["tests [*]"], "tests 4", false),
+        (
+            "test-host",
+            vec!["mac (*)"],
+            vec!["tests (*)"],
+            "mac (4)",
+            true,
+        ),
+        (
+            "test-host",
+            vec!["mac [*]"],
+            vec!["tests (*)"],
+            "mac [4]",
+            true,
+        ),
+        (
+            "test-host",
+            vec!["mac [*]"],
+            vec!["tests (*)"],
+            "mac 4",
+            false,
+        ),
+    ] {
+        let world = World::new();
+        let ticket = failed_after_rerun(&world, &[failed], &[]);
+        if on == "mac" {
+            world
+                .store
+                .move_placement(ticket, "test-host", "mac", "yardd", false)
+                .unwrap();
+        }
+        run_on_with_patterns(&world, ticket, on, HOSTS, &mac, &linux);
+        let events = world.store.events(ticket).unwrap();
+        let placed = yard::dispatcher::placed(&events);
+        let expected = if should_move {
+            if on == "mac" { "test-host" } else { "mac" }
+        } else {
+            on
+        };
+        assert_eq!(placed, Some(expected), "{failed} on {on}");
+    }
+}
+
+#[test]
+fn a_check_matching_both_platforms_does_not_move_on_either_host() {
+    for on in ["mac", "test-host"] {
+        let world = World::new();
+        let ticket = failed_after_rerun(&world, &["tests (4)"], &[]);
+        if on == "mac" {
+            world
+                .store
+                .move_placement(ticket, "test-host", "mac", "yardd", false)
+                .unwrap();
+        }
+        run_on_with_patterns(&world, ticket, on, HOSTS, &["tests (*)"], &["tests (4)*"]);
+        assert_eq!(
+            yard::dispatcher::placed(&world.store.events(ticket).unwrap()),
+            Some(on)
+        );
+        let fixes = jobs_of(&world, JobKind::Fix);
+        assert_eq!(fixes.len(), 1);
+        assert!(!fixes[0].brief.contains("CI fails only on"));
+    }
+}
+
+#[test]
+fn an_unsaved_move_keeps_the_mac_mark_and_runs_the_fix_with_a_warning() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &["app"], &[]);
+    world
+        .store
+        .move_placement(ticket, "test-host", "mac", "yardd", false)
+        .unwrap();
+    // A later finished job has no wip save, so moving would lose its work.
+    let run = world.store.start_run(ticket, "mac").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(job.id, JobState::Succeeded, "log", None)
+        .unwrap();
+    world.store.end_run(run, "done").unwrap();
+    let before = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "ticket.marked")
+        .count();
+
+    run_on(&world, ticket, "mac", HOSTS);
+
+    let events = world.store.events(ticket).unwrap();
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("mac")
+    );
+    assert_eq!(yard::dispatcher::placed(&events), Some("mac"));
+    assert_eq!(
+        events.iter().filter(|e| e.name == "ticket.marked").count(),
+        before
+    );
+    assert!(!events.iter().any(|e| e.name == "parked"));
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("may not reproduce here"));
+}
 
 #[test]
 fn linux_ci_moves_a_yardd_marked_ticket_off_mac_and_explains_it() {
