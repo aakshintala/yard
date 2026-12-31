@@ -136,6 +136,8 @@ pub struct Shared {
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
     pub(crate) sizes: slot::SlotSizes,
+    /// The sweeps of the hosts' slot directories over their cap.
+    pub(crate) sweeps: slot::CacheSweeps,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
@@ -567,6 +569,7 @@ impl Shared {
             disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
+            sweeps: Default::default(),
             waits: AtomicUsize::new(0),
             requests: requests::Requests::default(),
             heavy: console::heavy::Reads::default(),

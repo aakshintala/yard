@@ -531,6 +531,12 @@ impl Runner {
                     .ok();
                 serde_json::to_value(guards)
             }
+            super::protocol::CacheCall::Sweep { caps, held } => {
+                let held =
+                    |repo: &str, slot: u32| held.iter().any(|(r, s)| r == repo && *s == slot);
+                let removed = slots::sweep_over_cap(&self.config.worktrees, &caps, &held);
+                serde_json::to_value(removed)
+            }
             super::protocol::CacheCall::Expire {
                 repo,
                 slot,
