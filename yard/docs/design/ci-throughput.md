@@ -167,14 +167,13 @@ On pull requests **and main**, app.yml runs the app's suite in four parts (t-316
 | `app-lint` | fmt, clippy and the independent Python safeguards | |
 | `app` | joins reports, checks quarantine entries against the list and requires every job above to succeed | all of them |
 
-The non-web CI and nextest profile safeguards are checked by `app/tests/test_ci_safeguards.py`, independently of the web-build test.
+The CI and nextest profile safeguards are checked by `app/tests/test_ci_safeguards.py`.
 The live filter is read from the group's nextest override, so group membership and part selection cannot drift.
 Each part unpacks the archive over its checkout at the build path and is itself red when its tests fail.
 The aggregate runs even after a failed, skipped or cancelled job and fails unless all succeeded.
 A scope skip leaves all jobs running with their checks skipped and `app` uploads an empty report.
 The merged `app-junit-linux` retains the two files and test identities of the original job; `merge-parts.py` accepts the app's separate artifact prefix.
-Only main saves caches: the archive build owns `web-quick`, lint owns its own key, and part 4 saves the live dependencies without yard's crates.
-Main also publishes the tested release web bundle and warms the quick web cache.
+Only main saves caches: the archive build owns `app-build`, lint owns its own key, and part 4 saves the live dependencies without yard's crates.
 The live `ci_test_jobs` setting must name the four parts before the split merges.
 
 - `check` stays the one required job.

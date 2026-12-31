@@ -189,7 +189,7 @@ It is public, so it names no machine, account or person.
 | 5 | On a Mac home, each tool identities.md section 3 supports hosts the chief. Each it does not support is refused by name, and that refusal is the pass | A clean Mac |
 | 6 | An update from `rc.1`, its undo, and a restore from a backup | Clean Ubuntu and a clean Mac |
 | 7 | Sleep, and a restart with FileVault on (t-1939, setup.md section 7) | A real Mac |
-| 8 | The apps by hand: web in Safari (t-1791) and in Chrome on Android (t-1792), Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices, and Android's emulator |
+| 8 | The apps by hand: Linux on a real desktop (t-1862), the Mac, the iPhone | Real devices |
 | 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
