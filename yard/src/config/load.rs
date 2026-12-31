@@ -786,6 +786,8 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            repo.check_policy()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.check_form()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.import.check().map_err(|error| {

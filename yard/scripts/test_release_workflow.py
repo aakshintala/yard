@@ -1,5 +1,8 @@
 """Tests for the release workflow's repo guard."""
 import importlib.util
+import re
+import subprocess
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -16,6 +19,24 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
     def test_real_workflow_passes(self):
         self.assertEqual(guard.errors(self.text), [])
+
+    def test_full_checkout_can_run_quarantine_check(self):
+        checkout = self.text.split('- &checkout\n', 1)[1].split('      - &scope', 1)[0]
+        self.assertIn('fetch-depth: 0', checkout)
+        step = self.text.split('- &quarantine_check\n', 1)[1]
+        command = re.search(r'^        run: (.+)$', step, re.M).group(1)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(['git', 'init', '--quiet', str(root / 'repo')], check=True)
+            subprocess.run(['git', 'init', '--quiet', '--bare', str(root / 'remote')], check=True)
+            repo = root / 'repo'
+            subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin', str(root / 'remote')], check=True)
+            scripts = repo / 'yard/scripts'
+            scripts.mkdir(parents=True)
+            (scripts / 'quarantine-check.sh').write_text('echo quarantine-ran\n')
+            result = subprocess.run(command, cwd=repo / 'yard', shell=True, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('quarantine-ran', result.stdout)
 
     def test_missing_or_renamed_jobs_fail(self):
         for name in ("release-linux", "release-linux-arm64", "release-macos"):

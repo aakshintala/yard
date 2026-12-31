@@ -12,6 +12,10 @@ mod activation_host;
 mod activations;
 pub(crate) mod admission;
 pub(crate) mod alerts;
+mod app_notifications;
+pub use app_notifications::{
+    AppNotificationDevice, AppNotificationPage, NewAppNotification, WaitingAppNotification,
+};
 mod app_reports;
 mod archive;
 mod asked;

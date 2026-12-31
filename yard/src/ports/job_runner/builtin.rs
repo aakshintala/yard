@@ -41,7 +41,7 @@
 //! - `fiber-session-env`: on Fiber, the path the session reaches its job's
 //!   files through (see `fiber_env.rs`); absent for a session started
 //!   without it.
-//! - `session-tmpdir`: on such a harness, the `TMPDIR` an activation's
+//! - `session-tmpdir`: on such a harness, the `TMPDIR` a model job's
 //!   session was started with (see [`super::activation_tmp`]).
 //! - `fiber-session-mark`: on Fiber, the mark of the session the job runs,
 //!   absent for a session started before sessions had one.
@@ -1476,18 +1476,20 @@ fn harness_spec(
             if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
                 env.push(("RUST_TEST_THREADS".into(), threads));
             }
-            // An activation's own temp dir (t-1691), for the same reason. A
-            // resumed Fiber session keeps the path it was started with, so
-            // that path is made to lead to this activation's dir.
-            if order.kind == super::JobKind::Activation
+            // Fiber starts with an explicit environment. A resumed session
+            // keeps its original path, which leads to this job's temp dir.
+            if (order.kind == super::JobKind::Activation || driver == harness::Driver::Fiber)
                 && let Ok(tmp) = std::env::var("TMPDIR")
             {
-                let tmp = match picked.carries_env {
-                    true => tmp,
-                    false => {
-                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
-                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
-                    }
+                let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+                let old_unrecorded = order.kind != super::JobKind::Activation
+                    && from
+                        .as_deref()
+                        .is_some_and(|from| matches!(activation_tmp::session_path(from), Ok(None)));
+                let tmp = if picked.carries_env || old_unrecorded {
+                    tmp
+                } else {
+                    activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
                 };
                 env.push(("TMPDIR".into(), tmp));
             }

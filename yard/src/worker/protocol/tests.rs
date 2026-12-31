@@ -591,6 +591,16 @@ fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
     round_trip(
         Message::Cache {
             id: 8,
+            call: CacheCall::Sweep {
+                caps: std::collections::BTreeMap::from([("o/r".to_string(), 20)]),
+                held: vec![("o/r".to_string(), 1)],
+            },
+        },
+        "cache",
+    );
+    round_trip(
+        Message::Cache {
+            id: 8,
             call: CacheCall::Expire {
                 repo: "o/r".to_string(),
                 slot: 2,
