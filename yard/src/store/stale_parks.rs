@@ -21,6 +21,7 @@
 //! hours reaches the owner whatever a role says: `backup` (t-1370).
 
 mod backup;
+mod reminder;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -150,6 +151,7 @@ impl Store {
                 self.joined(|| self.alert_if_stale(park.topic, stale_hours, absent_minutes))?;
             written.extend(alert);
         }
+        self.remind_waiting_roles(&parks)?;
         written.extend(self.alert_day_old_parks(&parks)?);
         Ok(written)
     }
@@ -1033,6 +1035,8 @@ mod tests {
                      PRAGMA defer_foreign_keys = ON;
                      DELETE FROM events WHERE seq > COALESCE((SELECT MAX(seq) FROM baseline.events), 0);
                      DELETE FROM posts WHERE id > COALESCE((SELECT MAX(id) FROM baseline.posts), 0);
+                     DELETE FROM park_reminders; INSERT INTO park_reminders SELECT * FROM baseline.park_reminders;
+                     DELETE FROM ticket_state; INSERT INTO ticket_state SELECT * FROM baseline.ticket_state;
                      DELETE FROM subscriptions; INSERT INTO subscriptions SELECT * FROM baseline.subscriptions;
                      DELETE FROM topic_roots; INSERT INTO topic_roots SELECT * FROM baseline.topic_roots;
                      DELETE FROM topic_last; INSERT INTO topic_last SELECT * FROM baseline.topic_last;

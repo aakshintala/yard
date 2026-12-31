@@ -4,27 +4,28 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 session-events "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 session-totals "" 16 48 358 24 bg=#e0e0e0 ink=#202020
 - "2 h 37 min · 6 commands, 1 failed" 16 52 358 20 bg=#e0e0e0 ink=#202020
-session-facts "" 16 84 358 44 bg=#e0e0e0 ink=#202020
+session-facts "" 16 84 358 74 bg=#e0e0e0 ink=#202020
 session-ticket "t-49" 16 88 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "review · codex/gpt-6-luna on fiber · started 10 Dec 15:30 · ended 10 Dec 18:06 · 3 events" 49 88 325 40 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:30" 16 140 66 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 16 156 358 22 bg=#e0e0e0 ink=#202020
-group-1 "" 16 190 358 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 4 min"
-- "3 commands" 16 196 80 20 bg=#e0e0e0 ink=#202020
-- "1 failed" 104 196 43 20 bg=#e0e0e0 ink=#a04040
-- "4 min" 155 196 34 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:35" 16 234 66 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 16 250 358 22 bg=#e0e0e0 ink=#202020
-command-6 "" 16 285 358 32 bg=#e0e0e0 ink=#202020 label="Read src/parser.rs"
-- "10 Dec 15:36" 16 295 66 12 bg=#e0e0e0 ink=#808080
-- "Read src/parser.rs" 90 291 263 20 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:37" 16 329 65 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 16 345 358 22 bg=#e0e0e0 ink=#202020
-group-8 "" 16 379 358 32 bg=#e0e0e0 ink=#202020 label="2 commands, 2 min"
-- "2 commands" 16 385 80 20 bg=#e0e0e0 ink=#202020
-- "2 min" 104 385 34 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:40" 16 423 66 12 bg=#e0e0e0 ink=#808080
-- "A line of the log." 16 439 358 22 bg=#e0e0e0 ink=#202020
+- "selected machine box · actual machine unknown · no pending delivery · generation unknown · account unknown" 16 134 358 24 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:30" 16 170 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 16 186 358 22 bg=#e0e0e0 ink=#202020
+group-1 "" 16 220 358 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 4 min"
+- "3 commands" 16 226 80 20 bg=#e0e0e0 ink=#202020
+- "1 failed" 104 226 43 20 bg=#e0e0e0 ink=#a04040
+- "4 min" 155 226 34 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:35" 16 264 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 16 280 358 22 bg=#e0e0e0 ink=#202020
+command-6 "" 16 315 358 32 bg=#e0e0e0 ink=#202020 label="Read src/parser.rs"
+- "10 Dec 15:36" 16 325 66 12 bg=#e0e0e0 ink=#808080
+- "Read src/parser.rs" 90 321 263 20 bg=#e0e0e0 ink=#202020
+- "10 Dec 15:37" 16 359 65 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 16 375 358 22 bg=#e0e0e0 ink=#202020
+group-8 "" 16 409 358 32 bg=#e0e0e0 ink=#202020 label="2 commands, 2 min"
+- "2 commands" 16 415 80 20 bg=#e0e0e0 ink=#202020
+- "2 min" 104 415 34 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:40" 16 453 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 16 469 358 22 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

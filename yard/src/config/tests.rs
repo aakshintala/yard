@@ -7,6 +7,7 @@ mod generated;
 mod models_and_roles;
 mod owner_threads;
 mod rentals;
+mod repos_d;
 mod sections;
 mod shared_charter;
 mod split_check;

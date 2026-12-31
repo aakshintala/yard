@@ -62,12 +62,12 @@ fn a_role_still_gets_a_scoped_token_for_access_only() {
         reply(
             "GET /repos/example/widgets/installation",
             200,
-            r#"{"id":42,"app_slug":"agents"}"#,
+            r#"{"id":42,"app_slug":"agents", "permissions": {"contents": "write"}}"#,
         ),
         reply(
             "POST /app/installations/42/access_tokens",
             201,
-            r#"{"token":"ghs_access","expires_at":"2026-12-01T13:00:00Z"}"#,
+            r#"{"token":"ghs_access","expires_at":"2026-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
         ),
     ]);
     let dir = crate::testing::TempDir::new("token", "access-only");

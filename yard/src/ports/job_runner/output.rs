@@ -40,7 +40,7 @@ impl Redactor {
         };
         session_log::Redactor::new(&rules, secrets, None)
             .map(Self)
-            .map_err(|_| io::Error::other("could not prepare output secret removal"))
+            .map_err(|_| io::Error::other(crate::values::redact::RemoverFailed))
     }
 
     pub(super) fn text(&self, text: &str) -> String {

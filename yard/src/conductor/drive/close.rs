@@ -462,7 +462,7 @@ impl Conductor<'_> {
     ) -> Result<(JobId, JobResult), Halt> {
         match self.job_read(step, run, spec, on, None, None)? {
             Some(done) => Ok(done),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 
@@ -528,7 +528,7 @@ impl Conductor<'_> {
             .filter(|(k, c, rule)| {
                 *k == kind
                     && *c == facts.head
-                    && ![QUOTA, CONTEXT_FULL, GAVE_UP].contains(&rule.as_str())
+                    && ![QUOTA, CONTEXT_FULL, GAVE_UP, "unfinished"].contains(&rule.as_str())
             })
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
