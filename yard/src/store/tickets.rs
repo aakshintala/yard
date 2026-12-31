@@ -1208,66 +1208,39 @@ impl Store {
         repo: Option<&str>,
         count: usize,
     ) -> Result<Option<Vec<Ticket>>, StoreError> {
-        if let Some(before) = before {
-            match self.ticket(before) {
-                Ok(ticket) if ticket.state == TicketState::Closed => {}
-                Ok(_) | Err(StoreError::NoTicket(_)) => return Ok(None),
-                Err(error) => return Err(error),
-            }
-        }
-        // The close time of a ticket is that of its last closing event. The page walks
-        // the closing events newest first on `events_close` and stops at `count`
-        // tickets, so its work follows the page, not the closed tickets there are.
-        const CLOSING: &str = "e.name IN ('after_merge.done', 'close.requested')";
         let (cursor_at, cursor_id) = match before {
             Some(id) => {
-                let at: i64 = self.conn.query_row(
-                    &format!(
-                        "SELECT COALESCE((SELECT e.at FROM events e
-                           WHERE e.ticket_id = ?1 AND {CLOSING} ORDER BY e.seq DESC LIMIT 1), 0)"
-                    ),
-                    [id.0],
-                    |row| row.get(0),
-                )?;
+                let at = self
+                    .conn
+                    .query_row(
+                        "SELECT at FROM closed_order WHERE ticket = ?1",
+                        [id.0],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?;
+                let Some(at) = at else {
+                    return Ok(None);
+                };
                 (at, id.0)
             }
             None => (i64::MAX, i64::MAX),
         };
-        let mut ids = self
+        // Separate statements let SQLite seek the repository index when a
+        // filter is present, rather than scan the global order and filter it.
+        let sql = if repo.is_some() {
+            "SELECT ticket FROM closed_order WHERE repo = ?4
+             AND (at, ticket) < (?1, ?2) ORDER BY at DESC, ticket DESC LIMIT ?3"
+        } else {
+            "SELECT ticket FROM closed_order WHERE (at, ticket) < (?1, ?2)
+             AND ?4 IS NULL ORDER BY at DESC, ticket DESC LIMIT ?3"
+        };
+        let ids = self
             .conn
-            .prepare(&format!(
-                "SELECT e.ticket_id FROM events e INDEXED BY events_close
-                 CROSS JOIN tickets t ON t.id = e.ticket_id
-                 WHERE {CLOSING} AND t.state = 'closed'
-                   AND (?4 IS NULL OR t.repo = ?4)
-                   AND (e.at, e.ticket_id) < (?1, ?2)
-                   AND e.seq = (SELECT MAX(e2.seq) FROM events e2
-                                WHERE e2.ticket_id = e.ticket_id
-                                  AND e2.name IN ('after_merge.done', 'close.requested'))
-                 ORDER BY e.at DESC, e.ticket_id DESC LIMIT ?3"
-            ))?
+            .prepare(sql)?
             .query_map(params![cursor_at, cursor_id, count as i64, repo], |row| {
                 row.get::<_, i64>(0)
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        // Closed tickets with neither event come last, by id downward.
-        if ids.len() < count {
-            let tail = self
-                .conn
-                .prepare(
-                    "SELECT u.ticket_id FROM closed_unstamped u
-                     WHERE (?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2))
-                       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t
-                            WHERE t.id = u.ticket_id AND t.repo = ?4))
-                     ORDER BY u.ticket_id DESC LIMIT ?3",
-                )?
-                .query_map(
-                    params![cursor_at, cursor_id, (count - ids.len()) as i64, repo],
-                    |row| row.get::<_, i64>(0),
-                )?
-                .collect::<Result<Vec<_>, _>>()?;
-            ids.extend(tail);
-        }
         let tickets = ids
             .into_iter()
             .map(|id| self.ticket(TicketId(id)))
@@ -1380,6 +1353,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod closed_order_tests;
 #[cfg(test)]
 mod tests;
 

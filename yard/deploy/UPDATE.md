@@ -251,19 +251,35 @@ service that already runs, so after a helper was killed, run it again soon.
 ## Release producer and tests
 
 From a checkout with the named commit and an authenticated `gh`, make and review
-a draft, then publish it (or discard it). Supply the token from `yard gh-token`
+a candidate's draft and publish it (or discard it). Once it has passed its
+checks, make the final release on the same commit and publish that. Supply the token from `yard gh-token`
 through `GH_TOKEN` in the environment, not on a command line:
 
 ```sh
 export GH_TOKEN="$(yard gh-token --repo owner/name)"
-sh yard/deploy/release.sh <commit> <tag>
-sh yard/deploy/release.sh --publish <tag>
-# Or, instead of publishing:
+sh yard/deploy/release.sh <commit> v1.0.0-rc.1
+sh yard/deploy/release.sh --publish v1.0.0-rc.1
+# After the checks:
+sh yard/deploy/release.sh <commit> v1.0.0
+sh yard/deploy/release.sh --publish v1.0.0
+# Or, instead of publishing a draft:
 sh yard/deploy/release.sh --discard <tag>
 ```
 
-The producer checks the green push run and its artifact digests before making a
-draft. Publish checks its complete asset set against `SHA256SUMS`; discard never
+The number must match the three `Cargo.toml` files, and the notes are
+`yard/deploy/releases/<number>.md` at that commit (design/release.md, section 2).
+A script adds a check record with `add_line` in `deploy/checks_record.py`; by
+hand, from the repo root:
+
+```sh
+python3 -c 'import sys; sys.path.insert(0, "yard/deploy"); import checks_record as c; c.add_line("checks.jsonl", "<full commit>", "interview-ubuntu", "passed", {"ubuntu": "24.04"})'
+```
+
+The fields, the file the command reads (`--checks`) and the owner's yes are in
+design/setup.md, section 1.
+
+The producer checks the green push run, and for a candidate its artifact digests,
+before making a draft. Publish checks its complete asset set against `SHA256SUMS`; discard never
 removes a published release. These public releases are separate from the CI
 files described below. Until the setup installer is built, no `install.sh` is
 included; ARM is omitted if that commit has no ARM build.

@@ -1,7 +1,7 @@
 //! A role's sheet (console-api.md, "A role's sheet"), opened and shut by the name atop its Direct
 //! page, and opened over a thread by the role's row among its subscribers: a head with its
 //! picture, name and state in words; what it is doing now and waits on;
-//! and four tabs, Today, Threads, To do and Lessons. On a wide window it opens in the rail under
+//! its machines (`sheet/machines.rs`); and four tabs, Today, Threads, To do and Lessons. On a wide window it opens in the rail under
 //! an "About" bar. Read-only: the owner changes a lesson or a commitment by a note to the role,
 //! written in the conversation.
 
@@ -19,6 +19,8 @@ use super::{Device, Screen, State, card, home, mark, text_size};
 use crate::client::nav::Mark;
 use crate::client::roles::{self, Role};
 use crate::client::topics::{Page, Row};
+
+mod machines;
 
 pub(crate) struct Sheet {
     pub(crate) role: String,
@@ -716,6 +718,7 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
             .child(heading("Waiting on", k))
             .children(role.waiting.iter().map(|w| item(w.clone(), None, k)));
     }
+    out = machines::section(out, role, k);
     out = out.child(tabs(s, role, threads, k));
     let (entries, empty) = match s.tab {
         Tab::Threads => return threads_tab(out, s, threads, k),

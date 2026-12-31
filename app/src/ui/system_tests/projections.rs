@@ -26,11 +26,11 @@ fn finding_108_fuel_warns_and_counts_the_service_projected_shortage() {
     assert!(!words.iter().any(|s| s.starts_with("lasts,")), "{words:?}");
     let (w, _, rgba) = rt
         .capture_subtree_pixels("fuel-subscription-fill")
-        .expect("the warning fill renders")
+        .expect("the critical fill renders")
         .to_rgba()
         .unwrap();
     let middle = (8 * w + w / 2) as usize * 4;
-    let colour = crate::ui::theme::kit(false).c.warning.fg;
+    let colour = crate::ui::theme::kit(false).c.danger.fg;
     let srgb = |c: f32| {
         if c <= 0.0031308 {
             12.92 * c

@@ -129,7 +129,12 @@ fn session(r: &Run, now: i64, k: &Kit) -> El {
     let cost = r.cost_usd.map(|c| format!("${c:.2}"));
     let detail: Vec<String> = [
         ended,
-        r.host.clone(),
+        // The machines read tells a selected machine from the one it ran on; `host` does not.
+        if r.machines.recorded() {
+            Some(r.machines.status())
+        } else {
+            r.host.clone()
+        },
         r.model.clone(),
         cost,
         r.started_at.map(crate::ui::when),

@@ -194,7 +194,7 @@ fn installation() -> Reply {
     reply(
         "GET /repos/example/widgets/installation",
         200,
-        r#"{"id": 42, "app_id": 101, "app_slug": "agents", "account": {"login": "example"}}"#,
+        r#"{"id": 42, "app_id": 101, "app_slug": "agents", "permissions": {"contents": "write"}, "account": {"login": "example"}}"#,
     )
 }
 
@@ -202,7 +202,9 @@ fn token(n: u32) -> Reply {
     reply(
         "POST /app/installations/42/access_tokens",
         201,
-        &format!(r#"{{"token": "tok-{n}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+        &format!(
+            r#"{{"token": "tok-{n}", "expires_at": "2026-12-01T13:00:00Z", "permissions": {{"metadata": "read"}}}}"#
+        ),
     )
 }
 

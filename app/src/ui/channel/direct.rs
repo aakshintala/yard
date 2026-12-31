@@ -229,6 +229,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
     Row {
         id: p.id,
         activity: Vec::new(),
+        role_machines: Vec::new(),
         reactions: p.reactions.clone(),
         title: title(p),
         state: "open".to_owned(),

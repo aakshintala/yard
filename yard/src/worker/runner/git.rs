@@ -155,11 +155,17 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.commit_patch(&worktree, &patch, &message)?,
                 )),
+                GitCall::WipTree { worktree } => {
+                    json(serde_json::to_value(git.wip_tree(&worktree)?))
+                }
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
                 GitCall::ConflictsWithMain { worktree, commit } => json(serde_json::to_value(
                     git.conflicts_with_main(&worktree, &commit)?,
+                )),
+                GitCall::FetchNamedSaved { worktree, body } => json(serde_json::to_value(
+                    git.fetch_named_saved(&worktree, &body)?,
                 )),
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
