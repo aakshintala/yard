@@ -574,8 +574,18 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
     wait_until("the worker to connect", || {
         lane.shared.workers.get("lane-host").is_some()
     });
-    // `registered.stop` stopped the build, and `remove_worktree` came before
-    // the connection was anyone's to call through.
+    // The registration's job snapshot may still list the build as running,
+    // so its worktree is kept until a later registration after the stop.
+    wait_until("the forgotten build to stop", || {
+        gate.cancelled() && dir.join("exit").exists()
+    });
+    let connection = lane.shared.workers.get("lane-host").unwrap();
+    lane.shared.workers.remove(&connection);
+    let restarted = Arc::new(Worker::new(lane.worker.config.clone()).unwrap());
+    serve_in_thread(restarted);
+    wait_until("the worker to reconnect after the build stopped", || {
+        lane.shared.workers.get("lane-host").is_some()
+    });
     assert!(!worktree.exists(), "{worktree:?}");
     assert!(
         lane.state

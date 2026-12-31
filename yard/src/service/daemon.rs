@@ -566,6 +566,9 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let (config, file) = Config::load_with_file(&args.config)?;
+    config
+        .check_mac_home_here()
+        .map_err(ServiceError::RoleAccount)?;
     // SAFETY: geteuid has no preconditions.
     config
         .check_daemon_role_uid(unsafe { libc::geteuid() })

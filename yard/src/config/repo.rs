@@ -33,6 +33,15 @@ impl Repo {
         if !self.on {
             return Err("on: this version of yard cannot carry it out yet".into());
         }
+        if self.no_ci
+            && (!self.required_checks.is_empty()
+                || !self.added_checks.is_empty()
+                || self.ci_verdict.is_some())
+        {
+            return Err(
+                "no_ci cannot be used with required_checks, added_checks or ci_verdict".into(),
+            );
+        }
         if !self.added_checks.is_empty() && self.ci_verdict.is_some() {
             return Err("added_checks cannot be used with ci_verdict".into());
         }
@@ -232,6 +241,9 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// Explicitly allow an empty list of checks on a pushed head.
+    #[serde(default)]
+    pub no_ci: bool,
     /// Additional required checks and their decisions.
     #[serde(default)]
     pub added_checks: Vec<AddedCheck>,

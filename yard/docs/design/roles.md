@@ -1396,7 +1396,7 @@ The long session also watched, every 30 minutes, for what no event reports. With
 | Duty | The alert | What the role that takes it does |
 |---|---|---|
 | A dead job | `stall:<ticket>`: a running job with no activity of its own for 45 minutes, or an open PR with no running job, no event for 45 minutes and no head check seen running in them; an open overlap is quiet whatever the stored wait, as are a merge hold or open blocker with the merge next (pipeline.md section 8) | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
-| Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
+| Churn | `churn:<ticket>`: the same park reason twice in a row, except `workflow_edit` or a park held by the alert's sole role (whose park notice names the repeat); a route with two or more roles alerts all of them even if one holds the park; or 3 main merges or repairs with no green head, or the same test failing on three successive heads | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
 | Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
 
 With no chief configured, an unset `idle` goes to the role `[tickets] unknown_filer` names. A key that is set may name only configured roles. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.

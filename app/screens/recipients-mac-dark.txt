@@ -85,29 +85,28 @@ thread-more "" 1002 40 44 44 bg=#000000 ink=#e0e0e0 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#000000 ink=#e0e0e0
 thread-close "" 1132 40 44 44 bg=#000000 ink=#e0e0e0 label="Close"
 thread-posts "" 632 89 560 527 bg=#000000 ink=#e0e0e0
-thread-top "" 648 279 528 16 bg=#000000 ink=#000000
-- "Wed 2 Dec 2026" 868 307 88 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 648 335 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 658 343 8 12 bg=#404040 ink=#e0e0e0
-- "You" 686 335 24 20 bg=#000000 ink=#e0e0e0
-- "11:10" 716 339 24 12 bg=#000000 ink=#c0c0c0
-- "to unknown-role, you, everyone · fyi Nyx" 745 339 211 12 bg=#000000 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 686 357 490 45 bg=#000000 ink=#e0e0e0
-tick-10 "" 738 387 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 11:10"
-- "Reply" 671 439 29 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 648 419 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 658 427 8 12 bg=#404040 ink=#e0e0e0
-- "You" 686 419 24 20 bg=#000000 ink=#e0e0e0
-- "11:10" 716 423 24 12 bg=#000000 ink=#c0c0c0
-- "to unknown-role" 745 423 85 12 bg=#000000 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 686 441 490 45 bg=#000000 ink=#e0e0e0
-- "Reply" 671 524 29 12 bg=#000000 ink=#e0e0e0
-mark-owner "" 648 504 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 658 512 8 12 bg=#404040 ink=#e0e0e0
-- "You" 686 504 24 20 bg=#000000 ink=#e0e0e0
-- "11:10" 716 508 24 12 bg=#000000 ink=#c0c0c0
-- "fyi Nyx" 745 508 37 12 bg=#000000 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 686 526 490 45 bg=#000000 ink=#e0e0e0
-- "Selected machine for Surveyor, Switchyard, Nyx: lane-host" 648 592 528 12 bg=#000000 ink=#e0e0e0
+thread-top "" 648 312 528 16 bg=#000000 ink=#000000
+- "Wed 2 Dec 2026" 868 340 88 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 648 368 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 658 376 8 12 bg=#404040 ink=#e0e0e0
+- "You" 686 368 24 20 bg=#000000 ink=#e0e0e0
+- "11:10" 716 372 24 12 bg=#000000 ink=#c0c0c0
+- "to unknown-role, you, everyone · fyi Nyx" 745 372 211 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 686 390 490 45 bg=#000000 ink=#e0e0e0
+tick-10 "" 738 420 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 11:10"
+- "Reply" 671 472 29 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 648 452 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 658 460 8 12 bg=#404040 ink=#e0e0e0
+- "You" 686 452 24 20 bg=#000000 ink=#e0e0e0
+- "11:10" 716 456 24 12 bg=#000000 ink=#c0c0c0
+- "to unknown-role" 745 456 85 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 686 474 490 45 bg=#000000 ink=#e0e0e0
+- "Reply" 671 557 29 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 648 537 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 658 545 8 12 bg=#404040 ink=#e0e0e0
+- "You" 686 537 24 20 bg=#000000 ink=#e0e0e0
+- "11:10" 716 541 24 12 bg=#000000 ink=#c0c0c0
+- "fyi Nyx" 745 541 37 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 686 559 490 45 bg=#000000 ink=#e0e0e0
 reply "" 650 675 524 51 bg=#000000 ink=#c0c0c0
 send "" 1118 726 44 44 bg=#606060 ink=#000000 label="Send"

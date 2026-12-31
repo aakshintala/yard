@@ -83,22 +83,21 @@ mark-owner "" 887 50 24 24 bg=#404040 ink=#e0e0e0
 - "Expand" 966 52 46 20 bg=#000000 ink=#e0e0e0
 thread-close "" 1032 40 44 44 bg=#000000 ink=#e0e0e0 label="Close"
 thread-posts "" 628 89 464 447 bg=#000000 ink=#e0e0e0
-thread-top "" 644 -138 432 16 empty
-- "Wed 2 Dec 2026" 816 -110 88 12 empty
-- "Reply" 667 137 29 12 bg=#404040 ink=#000000
-mark-owner "" 644 -82 28 28 empty
-- "Y" 654 -74 8 12 empty
-- "You" 682 -82 24 20 empty
-- "12:20" 712 -78 28 12 empty
-- "How long until the Touch ID prompt is gone?" 682 -60 394 22 empty
-tick-90 "" 682 337 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Coordinator, 12:21"
-- "+1 1" 694 355 23 20 bg=#202020 ink=#e0e0e0
-- "Reply" 667 419 29 12 bg=#000000 ink=#e0e0e0
-- "Coordinator" 682 395 74 20 bg=#000000 ink=#e0e0e0
-- "12:23" 762 399 28 12 bg=#000000 ink=#c0c0c0
-- "About two hours." 682 417 394 22 bg=#000000 ink=#e0e0e0
-- "🎉 1" 694 449 17 20 bg=#000000 ink=#e0e0e0
-thread-working "Coordinator is working, 0 min" 644 492 432 12 bg=#000000 ink=#e0e0e0
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 644 512 432 12 bg=#000000 ink=#e0e0e0
+thread-top "" 644 -118 432 16 empty
+- "Wed 2 Dec 2026" 816 -90 88 12 empty
+- "Reply" 667 157 29 12 bg=#404040 ink=#000000
+mark-owner "" 644 -62 28 28 empty
+- "Y" 654 -54 8 12 empty
+- "You" 682 -62 24 20 empty
+- "12:20" 712 -58 28 12 empty
+- "How long until the Touch ID prompt is gone?" 682 -40 394 22 empty
+tick-90 "" 682 357 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Coordinator, 12:21"
+- "+1 1" 694 375 23 20 bg=#202020 ink=#e0e0e0
+- "Reply" 667 439 29 12 bg=#000000 ink=#e0e0e0
+- "Coordinator" 682 415 74 20 bg=#000000 ink=#e0e0e0
+- "12:23" 762 419 28 12 bg=#000000 ink=#c0c0c0
+- "About two hours." 682 437 394 22 bg=#000000 ink=#e0e0e0
+- "🎉 1" 694 469 17 20 bg=#000000 ink=#e0e0e0
+thread-working "Coordinator is working, 0 min" 644 512 432 12 bg=#000000 ink=#e0e0e0
 reply "" 646 595 428 51 bg=#000000 ink=#c0c0c0
 send "" 1018 646 44 44 bg=#606060 ink=#000000 label="Send"
