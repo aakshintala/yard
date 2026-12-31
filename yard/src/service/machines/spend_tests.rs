@@ -88,6 +88,60 @@ fn a_machine_stops_before_its_limit_with_yardd_stopped() {
     assert_eq!(world.sent("stop"), 0);
 }
 
+/// Less money by half a minute is less money: the deadline at the service
+/// comes forward at the next look, though none is due and no price is read.
+#[test]
+fn a_deadline_past_the_money_comes_forward_at_once() {
+    // Half a minute at a dollar an hour.
+    let little = 0.5 / 60.0;
+    for (by_figure, priced) in [(true, true), (false, true), (false, false)] {
+        let (world, _worker) = World::held_to(3.0);
+        world.job();
+        world.run(HOUR + 30 * MINUTE);
+        let before = world.deadline();
+        assert!(before <= START + 170 * MINUTE, "held by the money");
+        let mut watch = world.store.machine_watch(1).unwrap();
+        // The next look is no ten minutes after the last move.
+        watch.deadline_moved_at = Some(world.now());
+        watch.cost_asked_at = by_figure.then_some(0);
+        world.store.put_machine_watch(1, &watch).unwrap();
+        match by_figure {
+            // At the next look an hour and 32 minutes have run.
+            true => world.fake.set_cost(Ok(Some(92.0 / 60.0 + little))),
+            false => world.agree(3.0 - little),
+        }
+        if !priced {
+            world.fake.set_limits(Err(Failure::NoAnswer));
+        }
+        world.after(MINUTE);
+        let moved = before - world.deadline();
+        assert!(
+            (29_000..=31_000).contains(&moved),
+            "by figure {by_figure}, priced {priced}: {moved}"
+        );
+        let sent = world.sent("set_deadline");
+        world.after(MINUTE);
+        assert_eq!(world.sent("set_deadline"), sent, "sent again");
+    }
+}
+
+/// What a start was charged stays counted when the service drops its charge.
+#[test]
+fn a_dropped_start_charge_leaves_the_starts_before_it_counted() {
+    let world = World::new(UP, "a ticket needs it", State::Stopped);
+    world.agree(20.0);
+    world.price(1.0);
+    world.fake.set_cost(Err(Failure::NoAnswer));
+    world.fake.charge_starts(2.0);
+    world.look();
+    assert_eq!(world.sent("start"), 1);
+    world.fake.charge_starts(0.0);
+    world.after(MINUTE);
+    // With the minute it ran.
+    let more = world.spent() - (2.0 + 1.0 / 60.0);
+    assert!(more.abs() < 1e-9, "{}", world.spent());
+}
+
 /// One alert a month, though the tickets go on waiting and yardd restarts. It
 /// says what was spent, who waits and what lets them go on.
 #[test]

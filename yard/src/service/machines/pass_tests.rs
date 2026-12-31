@@ -347,8 +347,10 @@ fn a_start_whose_answer_was_not_stored_is_not_sent_again_after_its_deadline() {
             .execute_batch(text)
             .unwrap()
     };
-    sql("CREATE TRIGGER dies BEFORE UPDATE ON machine_ops \
-         BEGIN SELECT RAISE(ABORT, 'yardd died'); END");
+    sql(
+        "CREATE TRIGGER dies BEFORE UPDATE OF answer ON machine_ops \
+         BEGIN SELECT RAISE(ABORT, 'yardd died'); END",
+    );
     assert!(world.with(|pass| pass.look(HOST)).is_err());
     sql("DROP TRIGGER dies");
     world.fake.set_state("m-rented-1", State::Up);

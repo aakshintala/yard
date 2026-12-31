@@ -237,7 +237,7 @@ The store enforces this with a partial unique index; the pass over lane hosts wr
 | `set_deadline` | Id, a time | The deadline now in force | `Refused`, `Gone`, `NoAnswer` | The same time sent twice gives the same deadline |
 | `delete` | Id, the id again as confirmation | `deleting` or `gone` | `Refused`, `Gone`, `NoAnswer` | `Gone` is success. Yard reads until the machine is gone. An id is never used twice |
 | `read` | Id | State, deadline, size, when it last started, and why it stopped where the service says | `Gone`, `NoAnswer` | It only reads |
-| `cost` | Id, a month | Dollars, absent when the service has no such figure | `NoAnswer` | It only reads |
+| `cost` | Id, a month | Dollars so far, with the storage charged until then, absent when the service has no such figure | `NoAnswer` | It only reads |
 | `price` | Size | Dollars for an hour of running at that size as the service states it now, absent when it states none; dollars a month stopped; the plan it needs | `NoAnswer` | It only reads |
 | `run` | Id, a command, a user, bytes for its standard input, a time limit | Exit status and output | `Refused`, `Gone`, `NoAnswer` | Yard runs only setup steps this way, and each step checks whether it is already done (below) |
 
@@ -499,10 +499,12 @@ Yard never buys or changes a plan, tops up a balance or gives the service a card
 
 - Yard counts each machine's cost itself, for the calendar month in UTC: seconds it was up at the price in the yes, or at the price read where that is higher, plus each charge per start, plus storage for the whole month where the service charges for a stopped disk.
   It counts from the send of `make` or `start`, the time in its `machine_ops` row, to the read of `stopped`.
+  Each start counts at the charge the service stated when it was sent, the highest one while its answer is missing, so a later price list changes no past start.
   A lost answer counts the same, and only a `Refused` call counts nothing, so an error is on the high side.
 - Storage for the rest of the month and one keep-the-disk wake are set aside from the limit first.
 - At each start, each stop and every hour between, yard reads `cost`.
-  The higher of the two figures counts.
+  The higher of the two figures counts, each with its storage in it once.
+  The service's holds only the storage charged so far, so what the rest of the month adds is set aside beside it.
   When they differ by more than a tenth and more than $1, the person is told once.
   What ran since the service was last asked is added to its figure, so an old answer never hides it.
 - Where the config now names a lower limit than the yes, the lower one holds.
@@ -516,6 +518,7 @@ Yard never buys or changes a plan, tops up a balance or gives the service a card
    A ticket's host hours are the time from its first placement to its close, less its waits for CI, its parks (a question is one) and its jobs on other hosts, such as a review.
 2. **The machine is stopped before the limit**, also in the middle of a job.
    Yard moves the deadline only as far as the money left allows, so the service holds the limit even if `yardd` is gone.
+   When less money is left than the deadline counted on, by however little, yard brings the deadline forward at its next look, also while it can read no price.
    Ten minutes before that time yard stops the jobs as it stops any job, so their work is on the disk, then the machine.
    A stopped machine starts again for a ticket only when the money left runs it for at least 20 minutes, so what such a stop leaves never starts it once more.
    A month's end brings new money, so a machine may run across it.

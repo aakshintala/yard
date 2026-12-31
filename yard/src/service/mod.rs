@@ -64,7 +64,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, Check};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::Workers;
-use crate::store::{EventRow, Store, StoreError};
+use crate::store::{EventRow, LastClosed, Store, StoreError};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Starts};
@@ -197,9 +197,9 @@ pub struct Shared {
     /// The rented hosts that take no new work though their worker may be
     /// connected: they sleep or are going to, or are being set up.
     resting: Mutex<BTreeSet<String>>,
-    /// The hours of a host a repo's new ticket is taken to need, and when that
-    /// was read.
-    host_hours: Mutex<std::collections::BTreeMap<String, (i64, f64)>>,
+    /// The hours of a host a repo's new ticket is taken to need, and the
+    /// closed tickets that say so.
+    host_hours: Mutex<std::collections::BTreeMap<String, (LastClosed, f64)>>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -517,18 +517,18 @@ impl Shared {
         };
     }
 
-    /// The hours of a host a new ticket of `repo` is taken to need, read from
-    /// the store once an hour.
+    /// The hours of a host a new ticket of `repo` is taken to need, counted
+    /// again once another of its tickets has closed.
     pub(crate) fn host_hours(&self, store: &Store, repo: &str) -> Result<f64, StoreError> {
-        let now = store.now().0;
+        let closed = store.last_closed(repo)?;
         let mut kept = self.host_hours.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((read, hours)) = kept.get(repo)
-            && now - read < 60 * 60 * 1000
+        if let Some((of, hours)) = kept.get(repo)
+            && *of == closed
         {
             return Ok(*hours);
         }
-        let hours = store.host_hours(repo)?;
-        kept.insert(repo.to_string(), (now, hours));
+        let hours = store.host_hours(&closed)?;
+        kept.insert(repo.to_string(), (closed, hours));
         Ok(hours)
     }
 

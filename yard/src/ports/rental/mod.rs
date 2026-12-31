@@ -134,6 +134,8 @@ pub trait Rental: Send + Sync {
     fn delete(&self, id: &str, confirmation: &str) -> Result<State>;
     fn set_deadline(&self, id: &str, deadline: u64) -> Result<Machine>;
     fn limits(&self) -> Result<Limits>;
+    /// Dollars the machine has cost from `since` to `until`, with the storage
+    /// charged so far; `None` when the service has no such figure.
     fn cost(&self, id: &str, since: &str, until: &str) -> Result<Option<f64>>;
     fn price(&self, size: &str) -> Result<Option<f64>>;
     fn price_details(&self, size: &str) -> Result<Price>;

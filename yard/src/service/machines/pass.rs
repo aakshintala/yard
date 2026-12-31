@@ -376,7 +376,9 @@ impl Look<'_> {
         store.joined(|| {
             self.unchanged()?;
             let key = format!("{operation}-{}-{now}", self.row.id);
-            Ok(store.begin_machine_op(self.row.id, operation, &key, now)?)
+            let op = store.begin_machine_op(self.row.id, operation, &key, now)?;
+            store.note_start_charge(self.row.id, self.watch.start_charge)?;
+            Ok(op)
         })
     }
 
@@ -432,6 +434,9 @@ impl Look<'_> {
         }
         self.new_stretch();
         cost::note_facts(&mut self.watch, &self.rental.facts());
+        // A start with no answer yet may be charged at the price of now.
+        let charge = self.watch.start_charge;
+        self.pass.store.note_start_charge(self.row.id, charge)?;
         self.forgotten()?;
         let read = self.rental.read(&self.id);
         // Only a missing answer keeps the state unknown; a refusal or a busy
@@ -874,7 +879,12 @@ impl Look<'_> {
         let now = self.pass.now;
         let ends = self.money()?.lasts_until();
         // Less money is left than the deadline counted on.
-        let short = self.watch.deadline.is_some_and(|at| ends < at - MINUTE);
+        // In the whole seconds the service was sent, so that rounding moves
+        // none.
+        let short = self
+            .watch
+            .deadline
+            .is_some_and(|at| ends / 1000 < at / 1000);
         let moved_at = self.watch.deadline_moved_at;
         let due = short || moved_at.is_none_or(|at| now - at >= TEN_MINUTES);
         if !due {
@@ -888,7 +898,15 @@ impl Look<'_> {
         }
         let price = match self.read_price(Some(machine)) {
             Ok(price) => price.max(self.row.hourly_price),
-            Err(Unpriced::Unread) => return Ok(false),
+            Err(Unpriced::Unread) => {
+                // A deadline past the money comes forward without a price.
+                // It is no later one, so the time of the last stays.
+                let (deadline, _) = self.deadline(ends);
+                if short && deadline > now {
+                    self.send_deadline(deadline)?;
+                }
+                return Ok(false);
+            }
             Err(Unpriced::Higher(price)) => {
                 self.paid_since(price, moved_at)?;
                 self.ask_price(price)?;
@@ -912,17 +930,21 @@ impl Look<'_> {
         if deadline <= now {
             return Ok(false);
         }
+        let moved = self.send_deadline(deadline)?;
+        if moved {
+            self.watch.deadline_moved_at = Some(now);
+        }
+        Ok(moved)
+    }
+
+    /// Give the service `deadline`, and say whether it took it.
+    fn send_deadline(&mut self, deadline: i64) -> Result<bool, PassError> {
         let secs = (deadline / 1000) as u64;
-        Ok(
-            match self.send("set_deadline", |rental, id| rental.set_deadline(id, secs))? {
-                Ok(_) => {
-                    self.watch.deadline = Some(deadline);
-                    self.watch.deadline_moved_at = Some(now);
-                    true
-                }
-                Err(_) => false,
-            },
-        )
+        let answer = self.send("set_deadline", |rental, id| rental.set_deadline(id, secs))?;
+        if answer.is_ok() {
+            self.watch.deadline = Some(deadline);
+        }
+        Ok(answer.is_ok())
     }
 
     /// Count the open run at a price above the yes from when a price was last

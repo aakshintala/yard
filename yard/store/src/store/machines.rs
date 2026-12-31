@@ -233,18 +233,33 @@ impl Store {
         Ok(())
     }
 
-    /// How many times the machine was made or started in `[from, until)`: a
-    /// call with no answer counts, a refused one does not.
-    pub fn machine_starts_between(
+    /// Keep what the service charges for a start on the `make` or `start` that
+    /// has no answer yet, if there is one. The highest `charge` seen while it
+    /// is open stays: which one the service took is not known.
+    pub fn note_start_charge(&self, machine: i64, charge: f64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE machine_ops SET start_charge = MAX(COALESCE(start_charge, 0), ?2)
+             WHERE machine = ?1 AND answer IS NULL AND operation IN ('make', 'start')",
+            params![machine, charge],
+        )?;
+        Ok(())
+    }
+
+    /// What the machine's starts in `[from, until)` were charged, each at the
+    /// charge kept with it, or `unknown` where none was: a call with no answer
+    /// counts, a refused one does not.
+    pub fn machine_start_charges(
         &self,
         machine: i64,
         from: i64,
         until: i64,
-    ) -> Result<u32, StoreError> {
+        unknown: f64,
+    ) -> Result<f64, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM machine_ops WHERE machine = ?1 AND operation IN ('make', 'start')
+            "SELECT TOTAL(COALESCE(start_charge, ?4)) FROM machine_ops
+             WHERE machine = ?1 AND operation IN ('make', 'start')
              AND sent_at >= ?2 AND sent_at < ?3 AND (answer IS NULL OR answer NOT LIKE 'refused%')",
-            params![machine, from, until],
+            params![machine, from, until, unknown],
             |r| r.get(0),
         )?)
     }

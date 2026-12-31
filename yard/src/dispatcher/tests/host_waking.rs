@@ -292,6 +292,45 @@ fn too_few_hours_hold_only_a_new_ticket() {
     assert_eq!(open(&rig, new), no_money("limit"));
 }
 
+/// The close that shows new tickets to need more hours than there is money
+/// for counts from the next tick.
+#[test]
+fn a_close_that_raises_the_hours_a_ticket_needs_holds_the_next_at_once() {
+    let mut rig = rig("more-hours", ASLEEP);
+    reported(&rig, 2, "linux");
+    let mut long: Vec<_> = (0..10).map(|_| placed(&rig)).collect();
+    rig.advance(30 * 3600);
+    let close = |store: &Store, id: TicketId| {
+        let done = json!({});
+        store.append_event(id, "after_merge.done", &done).unwrap();
+        crate::store::testing::execute(
+            store,
+            "UPDATE tickets SET state = 'closed' WHERE id = ?1",
+            [id.0],
+        );
+    };
+    let last = long.pop().unwrap();
+    long.into_iter().for_each(|id| close(&rig.store, id));
+    // Money for ten hours is left.
+    let now = rig.store.now().0;
+    let run = rig
+        .store
+        .begin_machine_run(1, now, 40.0 - 10.0 * 0.036)
+        .unwrap();
+    rig.advance(3600);
+    rig.store.end_machine_run(run, rig.store.now().0).unwrap();
+    for title in ["one", "two"] {
+        rig.filler(title);
+    }
+    let new = ticket(&rig.store, "new", &[]).id;
+    rig.tick();
+    assert_eq!(open(&rig, new), waking("starting"), "nine say nothing");
+    close(&rig.store, last);
+    rig.advance(60);
+    rig.tick();
+    assert_eq!(open(&rig, new), no_money("limit"));
+}
+
 /// No price within the yes: the ticket says that, and not that its host wakes.
 #[test]
 fn a_ticket_waits_for_a_price_yard_may_pay() {

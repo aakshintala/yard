@@ -63,6 +63,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod host_hours;
+pub use host_hours::LastClosed;
 mod host_label;
 mod host_placement;
 pub use host_label::HostAsk;

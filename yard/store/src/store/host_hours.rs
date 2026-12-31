@@ -17,13 +17,16 @@ const FEWEST: usize = 10;
 /// The hours a ticket is taken to need with fewer.
 const UNKNOWN_HOURS: f64 = 4.0;
 
+/// A repo's last closed tickets that a host had, each with its close.
+pub type LastClosed = Vec<(TicketId, i64)>;
+
 impl Store {
-    /// The hours of a host a new ticket of `repo` is taken to need: the 90th
-    /// percentile over its last closed tickets.
-    pub fn host_hours(&self, repo: &str) -> Result<f64, StoreError> {
+    /// The hours of a host a new ticket is taken to need: the 90th percentile
+    /// over `closed`, its repo's [`Store::last_closed`].
+    pub fn host_hours(&self, closed: &LastClosed) -> Result<f64, StoreError> {
         let mut hosted = Vec::new();
-        for (ticket, closed) in self.last_closed(repo)? {
-            hosted.push(self.hosted_ms(ticket, closed)?);
+        for (ticket, closed) in closed {
+            hosted.push(self.hosted_ms(*ticket, *closed)?);
         }
         if hosted.len() < FEWEST {
             return Ok(UNKNOWN_HOURS);
@@ -33,7 +36,7 @@ impl Store {
     }
 
     /// The repo's last closed tickets that a host had, each with its close.
-    fn last_closed(&self, repo: &str) -> Result<Vec<(TicketId, i64)>, StoreError> {
+    pub fn last_closed(&self, repo: &str) -> Result<LastClosed, StoreError> {
         // Newest first, read only as far as the last ticket needed.
         let mut statement = self.conn.prepare_cached(
             "SELECT events.ticket_id, events.at FROM events INDEXED BY events_close
@@ -155,9 +158,10 @@ mod tests {
         for hours in 5..14 {
             closed_after(&store, &clock, hours);
         }
-        assert_eq!(store.host_hours(&repo).unwrap(), 4.0);
+        let hours = || store.host_hours(&store.last_closed(&repo).unwrap());
+        assert_eq!(hours().unwrap(), 4.0);
         closed_after(&store, &clock, 30);
         // Of 1, 2, … 9 and 26 hours, the ninth.
-        assert_eq!(store.host_hours(&repo).unwrap(), 9.0);
+        assert_eq!(hours().unwrap(), 9.0);
     }
 }

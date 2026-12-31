@@ -192,7 +192,9 @@ pub fn create(
                 watch.deadline = Some(millis(deadline));
                 note_facts(&mut watch, &rental.facts());
                 store.put_machine_watch(id, &watch)?;
-                store.begin_machine_op(id, "make", &key, millis(now))
+                let op = store.begin_machine_op(id, "make", &key, millis(now))?;
+                store.note_start_charge(id, watch.start_charge)?;
+                Ok::<_, StoreError>(op)
             })?;
             Intent {
                 op,

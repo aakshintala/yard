@@ -52,9 +52,12 @@ pub(crate) struct Money {
     pub month: Month,
     now: i64,
     pub limit: f64,
-    /// Running time and starts so far, by the higher of the two counts.
-    running: f64,
-    /// Storage for the whole month.
+    /// What the month has cost, by the higher of the two counts, each with
+    /// its storage.
+    spent: f64,
+    /// What storage still to be charged takes beyond `spent`.
+    rest: f64,
+    /// Storage for a whole month.
     storage: f64,
     /// One wake that keeps the disk.
     wake: f64,
@@ -76,24 +79,33 @@ impl Money {
         now: i64,
     ) -> Result<Money, StoreError> {
         let month = month_of(now);
-        let own = own_count(store, machine.id, watch, month.start, now)?;
+        let storage = machine.storage_price;
+        // Yard's count holds the whole month's storage from its first day.
+        let own = own_count(store, machine.id, watch, month.start, now)? + storage;
         let told = store
             .machine_cost(machine.id, &month.name)?
             .and_then(|cost| cost.service_cost);
-        let told = match (told, watch.cost_read_at) {
-            // The service knows nothing of what ran since it was asked.
-            (Some(told), Some(read)) => {
-                told + own_count(store, machine.id, watch, read.max(month.start), now)?
+        let (told, to_come) = match told {
+            // The figure holds the storage charged until it was read, and
+            // nothing of what ran since.
+            Some(told) => {
+                let read = watch.cost_read_at.unwrap_or(now);
+                let read = read.clamp(month.start, now);
+                let since = own_count(store, machine.id, watch, read, now)?;
+                let left = (month.end - read) as f64 / (month.end - month.start) as f64;
+                (told + since, storage * left)
             }
-            (told, _) => told.unwrap_or(0.0),
+            None => (0.0, 0.0),
         };
+        let spent = own.max(told);
         let price = machine.hourly_price;
         Ok(Money {
             month,
             now,
             limit,
-            running: own.max(told),
-            storage: machine.storage_price,
+            spent,
+            rest: own.max(told + to_come) - spent,
+            storage,
             wake: match watch.keeps_disk {
                 true => KEEP_DISK_WAKE_SECS as f64 / 3600.0 * price + watch.start_charge,
                 false => 0.0,
@@ -123,7 +135,7 @@ impl Money {
 
     /// What the month has cost, with its storage.
     pub(crate) fn spent(&self) -> f64 {
-        self.running + self.storage
+        self.spent
     }
 
     /// The same money for a wake that keeps the disk: it uses what was set
@@ -135,12 +147,12 @@ impl Money {
 
     /// The same money once a machine at rest has been started.
     pub(super) fn after_start(mut self) -> Money {
-        self.running += self.start_charge;
+        self.spent += self.start_charge;
         self
     }
 
     fn left(&self) -> f64 {
-        self.limit - self.running - self.storage - self.wake
+        self.limit - self.spent - self.rest - self.wake
     }
 
     /// How long the machine can run on what is left of the month's money.
@@ -175,7 +187,8 @@ impl Money {
     }
 
     /// The service's `figure` and yard's count, when they are further apart
-    /// than a tenth and a dollar. The figure may hold the storage or not.
+    /// than a tenth and a dollar. `own` is without storage, and the figure may
+    /// hold any part of the month's.
     pub(super) fn differs(&self, own: f64, figure: f64) -> bool {
         let gap = (own - figure).max(figure - own - self.storage);
         self.agreed && gap > 1.0 && gap > own.max(figure) / 10.0
@@ -199,7 +212,8 @@ pub(crate) fn limit(config: &Config, machine: &RentedMachine) -> f64 {
 }
 
 /// Yard's own count of running time and starts in `[from, until)`, by the
-/// calls it sent: a lost answer counts, a refused call does not.
+/// calls it sent: a lost answer counts, a refused call does not. Each start
+/// counts at the charge of its own time.
 pub(super) fn own_count(
     store: &Store,
     machine: i64,
@@ -215,11 +229,8 @@ pub(super) fn own_count(
             (ended - run.started_at) as f64 / HOUR_MS * run.hourly_price
         })
         .sum();
-    if watch.start_charge <= 0.0 {
-        return Ok(hours);
-    }
-    let starts = store.machine_starts_between(machine, from, until)?;
-    Ok(hours + starts as f64 * watch.start_charge)
+    let starts = store.machine_start_charges(machine, from, until, watch.start_charge)?;
+    Ok(hours + starts)
 }
 
 #[cfg(test)]
