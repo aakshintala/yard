@@ -11,23 +11,32 @@ use crate::skills::{Pack, Pin};
 impl Conductor<'_> {
     /// `started` with the skills its node names. A job that resumes another
     /// of the same node keeps that job's pin, so it reads the same version.
+    /// `read` is the ticket's facts, if the caller has folded them.
     pub(super) fn with_skills(
         &self,
         step: Step,
         job: &crate::store::Job,
         mut started: Box<JobSpec>,
         member: Option<&str>,
+        read: Option<&Facts>,
     ) -> Result<Box<JobSpec>, Halt> {
         let pack = Pack::of(&self.config);
         let ticket = self.store.ticket(started.ticket)?;
         let shape = self.shape(&ticket);
         let pipeline = shape.pipeline;
-        let facts = self.folded(ticket.id)?;
+        let folded;
+        let facts = match read {
+            Some(read) => read,
+            None => {
+                folded = self.folded(ticket.id)?;
+                &*folded
+            }
+        };
         let name = match started.kind {
-            JobKind::Verify => Some(pipeline.verify_node(&facts).to_string()),
+            JobKind::Verify => Some(pipeline.verify_node(facts).to_string()),
             JobKind::Review | JobKind::Behaviour => {
                 Some(member.map(str::to_string).unwrap_or_else(|| {
-                    pipeline.reviewer_node(shape, &facts, started.kind == JobKind::Behaviour)
+                    pipeline.reviewer_node(shape, facts, started.kind == JobKind::Behaviour)
                 }))
             }
             // A merge repair runs as the `fix` node, whatever step it is at.
@@ -51,7 +60,7 @@ impl Conductor<'_> {
                             || (brief == Brief::Fix && node.kind == NodeType::Job(Brief::FixCi))
                     };
                     pipeline
-                        .job_due(shape, &facts, step)
+                        .job_due(shape, facts, step)
                         .filter(runs)
                         .or_else(|| pipeline.nodes.iter().find(runs))
                         .map(|node| node.name.clone())

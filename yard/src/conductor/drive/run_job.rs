@@ -51,9 +51,10 @@ impl Conductor<'_> {
         &self,
         ticket: TicketId,
         head: &CommitSha,
-    ) -> Result<(bool, bool), ConductorError> {
+    ) -> Result<(bool, bool, Box<Facts>), ConductorError> {
         let events = self.events(ticket)?;
-        let published = Facts::fold(&events).pushed_all.contains(head);
+        let facts = Box::new(Facts::fold(&events));
+        let published = facts.pushed_all.contains(head);
         let kept = !published
             && events
                 .iter()
@@ -65,7 +66,7 @@ impl Conductor<'_> {
                 .is_some_and(|saved| {
                     saved["kept"] == true && saved["commit"].as_str() == Some(head.0.as_str())
                 });
-        Ok((published, kept))
+        Ok((published, kept, facts))
     }
 
     /// Record the first build's baseline outside the large job runner frame.
@@ -299,11 +300,14 @@ impl Conductor<'_> {
         if spec.command.is_some() {
             filled.head = None;
         }
+        // The ticket's facts, folded once for this start.
+        let mut facts = None;
         if is_reviewer(kind)
             && let Some(head) = &filled.head
         {
-            (filled.lane.head_published, filled.lane.head_kept) =
-                self.review_head_sources(spec.ticket, head)?;
+            let (published, kept, read) = self.review_head_sources(spec.ticket, head)?;
+            (filled.lane.head_published, filled.lane.head_kept) = (published, kept);
+            facts = Some(read);
         }
         // The turn after one that recorded no result: a job told what the
         // first left uncommitted and the way to end. On a `continue` node the
@@ -433,7 +437,10 @@ impl Conductor<'_> {
             if let Some(author) = author_node(spec) {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
-                let facts = self.folded(spec.ticket)?;
+                let facts = match &mut facts {
+                    Some(facts) => facts,
+                    None => facts.insert(self.folded(spec.ticket)?),
+                };
                 // A build's result is of the node it was sent for, which a
                 // restart on a changed config must still read back.
                 if author == "build"
@@ -497,7 +504,7 @@ impl Conductor<'_> {
                         self.finish_stopped(job.id, &job.key, log)?;
                         continue;
                     };
-                    let started = self.with_skills(step, &job, started, node)?;
+                    let started = self.with_skills(step, &job, started, node, facts.as_deref())?;
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
                     let (handle, fresh) = self.start_or_park_stopped(step, &started, &job, now)?;

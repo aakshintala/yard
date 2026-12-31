@@ -44,12 +44,13 @@ pub(crate) fn skill_command(
     cap: Option<u64>,
     pin: Option<&Pin>,
 ) -> Result<Output, CliError> {
-    let mut pack = Pack::of(config).ok_or_else(|| {
-        CliError::Usage("the skills pack is not set up: the config has no [skills]".to_string())
-    })?;
-    if let Some(pin) = pin {
-        pack = Pack::at(config, &pin.repo);
-    }
+    // A pin names its own pack, which `[skills]` may have left since.
+    let pack = match pin {
+        Some(pin) => Pack::at(config, &pin.repo),
+        None => Pack::of(config).ok_or_else(|| {
+            CliError::Usage("the skills pack is not set up: the config has no [skills]".to_string())
+        })?,
+    };
     let mut state = pack.state();
     if let Some(pin) = pin {
         state.index = Some(pin.index());

@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
+use crate::cli::skill::skill_command;
 use crate::cli::{CliError, Command, Output, SkillCommand};
 use crate::ports::clock::fake::FakeClock;
 use crate::service::actor;
@@ -386,6 +387,13 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
         listed.contains("tables") && !listed.contains("grilling"),
         "{listed}"
     );
+
+    // `[skills]` gone while the job runs: its pin still names the pack.
+    let mut unset = (*config).clone();
+    unset.skills = None;
+    let command = SkillCommand::List { words: Vec::new() };
+    let kept = skill_command(&command, &unset, world.clock.now(), None, Some(&pin)).unwrap();
+    assert!(kept.text.contains("tables"), "{}", kept.text);
 }
 
 #[test]
