@@ -26,6 +26,29 @@ type Reader = Box<dyn Fn() -> Option<Own> + Send + Sync>;
 pub(crate) struct WorkLog {
     read: Mutex<Reader>,
     state: Mutex<State>,
+    /// What noting itself took, for the measurement test.
+    #[cfg(test)]
+    pub(crate) cost: Cost,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Cost {
+    pub(crate) nanos: std::sync::atomic::AtomicU64,
+    pub(crate) spans: std::sync::atomic::AtomicU64,
+}
+
+/// Adds the time until it drops to [`Cost::nanos`].
+#[cfg(test)]
+struct Timed<'a>(&'a Cost, std::time::Instant);
+
+#[cfg(test)]
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let nanos = self.1.elapsed().as_nanos() as u64;
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.0.nanos.fetch_add(nanos, order);
+    }
 }
 
 #[derive(Default)]
@@ -52,6 +75,8 @@ impl Default for WorkLog {
         WorkLog {
             read: Mutex::new(Box::new(crate::memory::own)),
             state: Mutex::default(),
+            #[cfg(test)]
+            cost: Cost::default(),
         }
     }
 }
@@ -73,6 +98,8 @@ impl Span<'_> {
 
 impl Drop for Span<'_> {
     fn drop(&mut self) {
+        #[cfg(test)]
+        let _timed = Timed(&self.log.cost, std::time::Instant::now());
         let now = self.log.read();
         let at = self.clock.now().0;
         let mut state = self.log.state();
@@ -150,6 +177,12 @@ impl WorkLog {
     }
 
     fn start<'a>(&'a self, clock: &'a dyn Clock, name: Cow<'static, str>, step: bool) -> Span<'a> {
+        #[cfg(test)]
+        let _timed = Timed(&self.cost, std::time::Instant::now());
+        #[cfg(test)]
+        self.cost
+            .spans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let start = self.read();
         let at = clock.now().0;
         let mut state = self.state();
@@ -180,6 +213,8 @@ impl WorkLog {
         clock: &dyn Clock,
         run_started: i64,
     ) -> Result<(), StoreError> {
+        #[cfg(test)]
+        let _timed = Timed(&self.cost, std::time::Instant::now());
         self.save_through(clock, run_started, |windows, at| {
             store.save_yardd_work(windows, at)
         })

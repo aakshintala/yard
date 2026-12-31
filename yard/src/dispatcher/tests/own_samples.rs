@@ -369,3 +369,39 @@ fn work_under_way_when_memory_rose_is_kept_over_a_restart() {
     let rise = kept[0].kinds["GET /api/tickets"].rise_bytes;
     assert!(rise >= Some(128 << 20), "{rise:?}");
 }
+
+/// Prints what noting costs, over real ticks and saves
+/// (`docs/research/yardd-work-t-3305.md`).
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_what_noting_costs() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut rig = Rig::new();
+    let shared = rig.dispatcher.shared.clone();
+    let cost = &shared.work.cost;
+    for run in 1..=2 {
+        rig.dispatcher.tick().unwrap();
+        cost.nanos.store(0, Relaxed);
+        cost.spans.store(0, Relaxed);
+        let ticks = 500;
+        let mut whole = Duration::ZERO;
+        for _ in 0..ticks {
+            rig.clock.advance(Duration::from_secs(1));
+            let began = std::time::Instant::now();
+            rig.dispatcher.tick().unwrap();
+            whole += began.elapsed();
+        }
+        println!(
+            "run {run}: tick {:?}, of it noting and save {} us over {} spans",
+            whole / ticks,
+            cost.nanos.load(Relaxed) / u64::from(ticks) / 1000,
+            cost.spans.load(Relaxed) / u64::from(ticks)
+        );
+    }
+    cost.nanos.store(0, Relaxed);
+    let requests = 20_000;
+    for _ in 0..requests {
+        drop(shared.work.span(&*rig.clock, "GET /api/tickets"));
+    }
+    println!("per request: {} ns", cost.nanos.load(Relaxed) / requests);
+}
