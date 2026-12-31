@@ -106,6 +106,15 @@ class CiSafeguards(unittest.TestCase):
                 self.assertIn(f'skip={skip}', output.read_text().splitlines(), files)
 
 
+    def test_app_build_cache(self):
+        workflow = (ROOT / '.github/workflows/app.yml').read_text()
+        app_job = workflow.split('  app-build:\n', 1)[1].split('  app-tests:', 1)[0]
+        caches = app_job.split('uses: Swatinem/rust-cache@')[1:]
+        self.assertEqual(len(caches), 1)
+        cache = caches[0].split('      - ', 1)[0]
+        self.assertIn('workspaces: app', cache)
+        self.assertIn("save-if: ${{ github.event_name == 'push' }}", cache)
+
     def test_live_cache(self):
         workflow = (ROOT / '.github/workflows/app.yml').read_text()
         app_job = workflow.split('  app-tests:\n', 1)[1].split('  app:\n', 1)[0]
