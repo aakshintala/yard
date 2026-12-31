@@ -267,22 +267,9 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
     kill_supervisor(&setup, key);
     let dir = setup.root.join(format!("state/{key}"));
     let token = dir.join(super::super::builtin::TOKEN_FILE);
-    fs::write(&token, "yard_lane_left").unwrap();
-    // Restore the directory even if an assertion fails, so the temp dir can
-    // still be cleaned up. Removing the token needs write access to its parent.
-    struct RestorePermissions(PathBuf, fs::Permissions);
-    impl Drop for RestorePermissions {
-        fn drop(&mut self) {
-            fs::set_permissions(&self.0, self.1.clone()).unwrap();
-        }
-    }
-    let permissions = fs::metadata(&dir).unwrap().permissions();
-    let restore = RestorePermissions(dir.clone(), permissions.clone());
-    fs::set_permissions(
-        &dir,
-        fs::Permissions::from_mode(permissions.mode() & !0o222),
-    )
-    .unwrap();
+    fs::create_dir_all(token.join("held")).unwrap();
+    let ready_token = dir.join("ready-token");
+    fs::write(&ready_token, "yard_lane_left").unwrap();
 
     assert_eq!(
         runner.wait_for(&job, Duration::from_millis(300)).unwrap(),
@@ -296,7 +283,34 @@ fn a_lost_job_whose_token_file_cannot_be_removed_is_not_recorded_ended() {
         wait_until("a retried removal", || {
             super::super::builtin::failed_removals(&dir) > failed
         });
-        drop(restore);
+        // Swap the blocker for the file in one operation: the waiter must
+        // never observe a missing token before the file has been installed.
+        use std::os::unix::ffi::OsStrExt;
+        let token_path = std::ffi::CString::new(token.as_os_str().as_bytes()).unwrap();
+        let ready_path = std::ffi::CString::new(ready_token.as_os_str().as_bytes()).unwrap();
+        // SAFETY: both paths are valid, NUL-terminated strings for this call.
+        let result = unsafe {
+            #[cfg(target_os = "macos")]
+            {
+                libc::renamex_np(token_path.as_ptr(), ready_path.as_ptr(), libc::RENAME_SWAP)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                libc::renameat2(
+                    libc::AT_FDCWD,
+                    token_path.as_ptr(),
+                    libc::AT_FDCWD,
+                    ready_path.as_ptr(),
+                    libc::RENAME_EXCHANGE,
+                )
+            }
+        };
+        if result != 0 {
+            let error = std::io::Error::last_os_error();
+            // Let the scoped waiter finish even if the exchange failed.
+            fs::remove_dir_all(&token).unwrap();
+            panic!("could not exchange token and blocker: {error}");
+        }
         assert_eq!(waiting.join().unwrap().unwrap(), JobState::Failed);
     });
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "lost");
