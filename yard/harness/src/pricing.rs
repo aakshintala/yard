@@ -172,6 +172,8 @@ pub(crate) fn price(model: &str) -> Option<Price> {
     let model = model.split(':').next().unwrap_or(model);
     let model = model.strip_prefix("fiber/").unwrap_or(model);
     let model = model.strip_prefix("codex/").unwrap_or(model);
+    // Pi's OpenAI provider uses the same published OpenAI rates above.
+    let model = model.strip_prefix("openai/").unwrap_or(model);
     // Antigravity's effort-suffixed IDs use the same published model rates.
     for (base, efforts) in ANTIGRAVITY_EFFORTS {
         if model

@@ -43,16 +43,18 @@ fn runs_the_whole_suite(line: &str) -> bool {
     let Some((_, after)) = line.split_once("cargo nextest run") else {
         return false;
     };
-    let rest = after.replace(QUARANTINE_FILTER, "");
+    let rest = after
+        .replace(QUARANTINE_FILTER, "")
+        .replace("${{ matrix.part }}/${{ strategy.job-total }}", "part/total");
     let mut words = rest.split_whitespace();
     while let Some(word) = words.next() {
         match word {
-            "--profile" => {
+            "--profile" | "--archive-file" | "--extract-to" | "--partition" => {
                 if words.next().is_none() {
                     return false;
                 }
             }
-            "--no-fail-fast" => {}
+            "--no-fail-fast" | "--extract-overwrite" => {}
             _ => return false,
         }
     }
@@ -79,11 +81,7 @@ fn a_nextest_step_that_narrows_the_suite_does_not_count_as_running_it() {
     }
 }
 
-/// CI really holds the claim: the Linux `check` job runs the viewer's
-/// browser test with `YARD_REQUIRE_BROWSERS=1`, which fails it when a
-/// browser is missing. While an entry file in scripts/quarantine/yard/ skips it
-/// as a flake, a step of its own runs it by name; with no entry file for it,
-/// the full `cargo nextest run` step runs it.
+/// CI's Linux test parts run the viewer with browsers required.
 #[test]
 fn the_linux_check_job_runs_the_file_viewers_browser_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -97,22 +95,31 @@ fn the_linux_check_job_runs_the_file_viewers_browser_test() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .any(|name| name != "README" && full.contains(&name));
     let workflow = fs::read_to_string(root.join("../.github/workflows/yard.yml")).unwrap();
-    let check = workflow
-        .split("\n  check:\n")
-        .nth(1)
-        .expect("a `check` job");
-    assert!(check.contains("runs-on: ubuntu-latest"));
-    assert!(check.contains("CHROME_HEADLESS_SHELL="));
-    let runs_it = check.split("\n      - ").any(|step| {
-        step.contains("YARD_REQUIRE_BROWSERS: \"1\"")
-            && !step.contains("continue-on-error")
+    let workflow = yaml_rust2::YamlLoader::load_from_str(&workflow)
+        .unwrap()
+        .remove(0);
+    let tests = &workflow["jobs"]["tests"];
+    assert_eq!(tests["runs-on"].as_str(), Some("ubuntu-latest"));
+    let steps = tests["steps"].as_vec().unwrap();
+    assert!(steps.iter().any(|step| {
+        step["run"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CHROME_HEADLESS_SHELL=")
+    }));
+    let runs_it = steps.iter().any(|step| {
+        step["env"]["YARD_REQUIRE_BROWSERS"].as_str() == Some("1")
+            && step["continue-on-error"].is_badvalue()
             && match quarantined {
-                true => step.contains(&full) && step.contains("cargo test"),
-                false => step.lines().any(runs_the_whole_suite),
+                true => {
+                    step["run"].as_str().unwrap_or("").contains(&full)
+                        && step["run"].as_str().unwrap_or("").contains("cargo test")
+                }
+                false => runs_the_whole_suite(step["run"].as_str().unwrap_or("")),
             }
     });
     assert!(
         runs_it,
-        "no `check` step runs {full} (quarantined: {quarantined})"
+        "no `tests` step runs {full} (quarantined: {quarantined})"
     );
 }
