@@ -22,18 +22,16 @@ fn figures(queries: &[&str], texts: usize) -> String {
     json!({"v": 1, "title": "Figures", "queries": named, "parts": parts}).to_string()
 }
 
-fn post_page(world: &World, caller: &str, page: &str, extra: &[&str]) -> Result<Output, CliError> {
+/// `page` posted by `caller` as a message from `from`.
+fn post_page(world: &World, caller: &str, from: &str, page: &str) -> Result<Output, CliError> {
     let file = world.dir.join("page.json");
     std::fs::write(&file, page).unwrap();
-    let mut args = vec![
-        "post", "--from", "flywheel", "--to", "owner", "--text", "Look",
+    let file = file.to_str().unwrap();
+    let args = [
+        "post", "--from", from, "--to", "owner", "--kind", "post", "--text", "Look", "--page", file,
     ];
-    args.extend(["--page", file.to_str().unwrap()]);
-    args.extend(extra);
     world.yard_as(caller, &args)
 }
-
-const MESSAGE: [&str; 2] = ["--kind", "post"];
 
 #[test]
 fn a_refused_page_names_the_reason_and_writes_nothing() {
@@ -59,7 +57,7 @@ fn a_refused_page_names_the_reason_and_writes_nothing() {
         ("flywheel", &large, "the filled page exceeds 512 KiB"),
         ("lane:T-1", TITLE_AND_TEXT, "a lane's post takes no page"),
     ] {
-        let error = post_page(&world, caller, page, &MESSAGE)
+        let error = post_page(&world, caller, "flywheel", page)
             .unwrap_err()
             .to_string();
         assert!(error.contains(why), "{why}: {error}");
@@ -68,13 +66,13 @@ fn a_refused_page_names_the_reason_and_writes_nothing() {
 }
 
 /// The whole path of a page: its figure is the store's when it was posted,
-/// read with the role's rights, and stays so.
+/// and stays so.
 #[test]
 fn a_posted_page_keeps_its_figure_and_reads_as_text() {
     let world = World::new("page-posted");
     crate::store::testing::ticket(&world.store, "first", &[]);
     let page = figures(&["SELECT count(*) AS n FROM tickets"], 0);
-    let posted = post_page(&world, "flywheel", &page, &MESSAGE).unwrap();
+    let posted = post_page(&world, "flywheel", "flywheel", &page).unwrap();
     let id = posted.value["id"].as_i64().unwrap();
     crate::store::testing::ticket(&world.store, "second", &[]);
     let kept: Value = serde_json::from_str(&world.store.post_page(id).unwrap().unwrap()).unwrap();
@@ -93,6 +91,48 @@ fn a_posted_page_keeps_its_figure_and_reads_as_text() {
     let line = format!("{id}\t");
     let line = thread.text.lines().find(|l| l.starts_with(&line)).unwrap();
     assert!(line.contains("Page:\\nFigures"), "{line}");
+}
+
+/// A page reads what the role it is from may read, whoever runs the command:
+/// another role's recorder-only decision never reaches it, even when admin,
+/// who reads the whole of it, does the posting.
+#[test]
+fn a_posted_page_is_filled_with_its_senders_rights() {
+    let world = World::new("page-rights");
+    crate::store::testing::ticket(&world.store, "One", &[]);
+    let record = [
+        "decision",
+        "record",
+        "--ticket",
+        "t-1",
+        "--owner-said",
+        "Yes, the ZEBRA key.",
+        "--asked",
+        "May I rotate the ZEBRA key?",
+        "--covers",
+        "the ZEBRA key",
+        "--life",
+        "once",
+        "--keep-list",
+        "credentials",
+        "--by",
+        "surveyor",
+    ];
+    world.yard(&record).unwrap();
+    let page = figures(&["SELECT text AS n FROM decisions"], 0);
+    let withheld = "for surveyor only; another role needs a confirmed record";
+    for (caller, from, shown) in [
+        ("flywheel", "flywheel", withheld),
+        ("admin", "flywheel", withheld),
+        ("admin", "surveyor", "Yes, the ZEBRA key."),
+    ] {
+        let posted = post_page(&world, caller, from, &page).unwrap();
+        let id = posted.value["id"].as_i64().unwrap();
+        let kept = world.store.post_page(id).unwrap().unwrap();
+        let kept: Value = serde_json::from_str(&kept).unwrap();
+        let value = &kept["parts"][0]["items"][0]["value"];
+        assert_eq!(value, shown, "{caller} from {from}");
+    }
 }
 
 /// The time [`HeldFill`] gives the call it holds, so the kept page shows
