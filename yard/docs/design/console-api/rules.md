@@ -75,6 +75,9 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
   An over-limit tick boundary logs resident and allocator accounting before and after trimming; other threads may allocate between those readings.
   With glibc, `yardd` also fixes the allocator's mmap and trim thresholds at 128 KiB as it starts, since left to move it kept hundreds of MB it had freed.
   `yard doctor` prints `yardd`'s memory now and its peak since start, `warn` over a limit, and exits 0 for it: on Linux now is `RssAnon` and the peak `VmHWM`, which counts file pages too (about 33 MB on the live service); on a Mac both are the footprint.
+- Held connections (t-3302): each dispatcher pass, `wait` and slot take keeps its own store connection open while it runs or waits, so every connection's page cache is capped at 512 KiB, not SQLite's 2,000 KiB.
+  Twenty connections that had each read 1,499 tickets of the memory fixture's store held 60 MB in use before the cap and 29 MB with it; about 1.1 MB of each is held from opening, whatever the cap.
+  How many the live service holds at once, and so how much of the 30 December rise this was, is **not yet measured**.
 - Allocator diagnosis (t-2752): on Linux with glibc, `yard status --history` also prints each sample's allocator in-use bytes (including mmap allocations and thread caches), free bytes and arena count; its JSON adds `allocator: {in_use_bytes, free_bytes, arenas}`.
   Other platforms and samples taken before this instrumentation have `allocator: null`; a failed arena-count read has `arenas: null`.
   `yard status --json` gives the current accounting at `memory.allocator`.
