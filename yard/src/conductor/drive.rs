@@ -20,8 +20,8 @@ use super::measure::measure;
 use super::pipeline::{Brief, FIX_CI_NODE, Node, NodeType, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, PlacedReview, Position,
-    REPAIRED_MERGE_FAILED, Repaired, Shape, environment_seen, failed_checks, next_step, place,
-    spec_gap_seen, stuck_seen,
+    REPAIRED_MERGE_FAILED, Repaired, ReviewAsk, Shape, environment_seen, failed_checks, next_step,
+    place, spec_gap_seen, stuck_seen,
 };
 use super::position::{GroupPark, group_parks, one_park};
 use super::review_gate::{self, Act, ReviewGate};
@@ -252,11 +252,14 @@ impl Conductor<'_> {
 }
 
 impl Conductor<'_> {
-    /// The ticket's shape, on its repo's pipeline for its kind.
+    /// The ticket's shape, on its repo's pipeline for its kind. Its review
+    /// rule is the one in force now, not the pass's: a changed rule holds at
+    /// the next step.
     fn shape(&self, ticket: &Ticket) -> Shape {
         Shape::from(ticket)
             .on(self.started().pipelines().for_kind(ticket.kind))
             .under(self.started().limits())
+            .asking(self.settings().review_rule().ask())
     }
 }
 

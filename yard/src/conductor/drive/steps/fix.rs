@@ -61,12 +61,12 @@ impl Conductor<'_> {
         // rest here. With nothing left, the next pass moves on.
         if facts.fix_owed.is_none()
             && self.defer_for_red_main(ticket)? > 0
-            && self.store.open_findings(ticket.id)?.is_empty()
+            && self.holding_findings(ticket)?.is_empty()
         {
             return Ok(());
         }
         // Findings held for surveyor wait on it, not on a fix.
-        let mut findings = self.store.open_findings(ticket.id)?;
+        let mut findings = self.holding_findings(ticket)?;
         findings.retain(|finding| !facts.surveyor.contains(&finding.id));
         // A group's failed check goes to this fix with the findings. A fix
         // of a CI failure or a held workflow change is sent neither.
@@ -331,7 +331,7 @@ impl Conductor<'_> {
             None => None,
         };
         let ci_alone = ci.is_some_and(|ci| ci.alone);
-        let mut findings = self.store.open_findings(ticket.id)?;
+        let mut findings = self.holding_findings(ticket)?;
         // A group's review may raise findings beside this verify: no fix has
         // answered them.
         if at.member.is_some() {

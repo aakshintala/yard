@@ -18,6 +18,14 @@ impl Facts {
         }
     }
 
+    /// Whether `node`'s newest review or verify ran on an author's family.
+    pub(super) fn read_by(&mut self, node: &str, job: crate::values::ids::JobId) {
+        self.author_family_nodes.retain(|known| known != node);
+        if self.author_family_jobs.contains(&job) {
+            self.author_family_nodes.push(node.to_string());
+        }
+    }
+
     pub(super) fn set_cause(&mut self, finding: FindingId, cause: Cause) {
         members::set(
             &mut VectorMembers::new(

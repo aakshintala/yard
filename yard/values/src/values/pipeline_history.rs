@@ -3,7 +3,7 @@
 //! Edit for: interpreting folded history, not schema, loading or configured selection.
 
 use super::event::{Event, default_review_node};
-use super::position::{CheckFailed, Facts, PlacedReview, Shape};
+use super::position::{CheckFailed, Facts, PlacedReview, ReviewAsk, Shape};
 use super::step::{ParkReason, Step};
 use crate::values::ids::TicketId;
 use crate::values::pipeline::*;
@@ -93,6 +93,7 @@ impl Pipeline {
     /// declaration order not yet read (the merge guard sends a ticket to a
     /// review without a walk). None when every one is read.
     pub fn review_due(&self, shape: Shape, facts: &Facts) -> Option<&Node> {
+        let facts = &*shape.ruled(facts);
         let unread = |node: &Node| {
             matches!(node.kind, NodeType::Review(_))
                 && !self.has_read(&node.name, facts)
@@ -128,6 +129,7 @@ impl Pipeline {
     /// [`Self::walk_to`], with which visit of the node, or of the member's
     /// group, it stopped on.
     fn walk_visit(&self, shape: Shape, facts: &Facts) -> (Step, Option<&Node>, u32) {
+        let facts = &*shape.ruled(facts);
         // The claim comes before the first node; it is not one.
         if facts.worktree.is_none() {
             return (Step::Claim, None, 1);
@@ -274,6 +276,7 @@ impl Pipeline {
     /// `members` order, each with its step: they run side by side. Empty when
     /// the walk stops anywhere else.
     pub fn group_waits(&self, shape: Shape, facts: &Facts) -> Vec<(Step, &Node)> {
+        let facts = &*shape.ruled(facts);
         let (_, node, visit) = self.walk_visit(shape, facts);
         let Some(group) = node.and_then(|node| self.group_of(&node.name)) else {
             return Vec::new();
@@ -616,7 +619,12 @@ impl Pipeline {
 
     /// Whether `node` has a finding of its own open. A fix with no finding
     /// open (a CI fix) is still unverified: the first `review` node has it.
+    /// With review off it is the second review alone that owns any.
     fn owns_findings(&self, node: &Node, facts: &Facts) -> bool {
+        if facts.review == ReviewAsk::Off {
+            return node.name == SECOND_REVIEW
+                && (facts.fix_unverified || !facts.open_findings.is_empty());
+        }
         let first = self
             .first_review()
             .is_some_and(|first| first.name == node.name);
@@ -653,6 +661,7 @@ impl Pipeline {
     /// is unread, else the second review when it is due and not yet
     /// recorded, else the node of the job's own kind.
     pub fn reviewer_node(&self, shape: Shape, facts: &Facts, behaviour: bool) -> String {
+        let facts = &*shape.ruled(facts);
         let beside = self
             .group_waits(shape, facts)
             .into_iter()

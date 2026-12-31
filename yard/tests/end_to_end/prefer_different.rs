@@ -176,6 +176,7 @@ fn a_repos_review_says_which_models_its_review_may_take() {
             own,
             Some(("a-2", true)),
         ),
+        (Different, Some("off"), both, None),
     ] {
         let world = second_review_world(list);
         let mut conductor = second_review_conductor(&world);

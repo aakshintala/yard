@@ -311,6 +311,10 @@ impl Conductor<'_> {
     #[inline(never)]
     pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<bool, Halt> {
         self.check_merge_hold(ticket.id)?;
+        // A review rule changed since `facts` was read is read first.
+        if self.shape(ticket).review != facts.review {
+            return Ok(false);
+        }
         match self
             .store
             .begin_merge(self.held(ticket.id), facts.placements)

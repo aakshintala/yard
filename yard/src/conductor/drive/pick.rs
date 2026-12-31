@@ -410,13 +410,13 @@ impl Conductor<'_> {
         session: Option<&LaneSession>,
         ticket: &Ticket,
         started: &mut JobSpec,
-    ) -> Result<(), StoreError> {
+    ) -> Result<(), ConductorError> {
         let context = plan.why() == Some("context");
         let fresh = matches!(plan, LanePlan::Fresh(_));
         if fresh && !context {
             return Ok(());
         }
-        let mut restore = restore_brief(self.store, ticket)?;
+        let mut restore = restore_brief(self.store, ticket, &self.holding_findings(ticket)?)?;
         // A compaction keeps the limits.
         if context {
             restore.push_str(READING_LIMITS);
@@ -444,8 +444,7 @@ impl Conductor<'_> {
         // PR's unsettled findings go with them.
         if *plan == LanePlan::New(Some("size")) {
             let findings: Vec<(i64, String)> = self
-                .store
-                .open_findings(ticket.id)?
+                .holding_findings(ticket)?
                 .into_iter()
                 .map(|finding| (finding.id.0, finding.body))
                 .collect();

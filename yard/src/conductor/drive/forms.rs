@@ -6,11 +6,14 @@ use crate::store::Handoff;
 
 /// What a lane's session is given again after the harness compacts it: the
 /// ticket's id, title and body with its done-when list, every decision on
-/// it, and its open findings. Not a handoff: the summary covers what one
+/// it, and `open`, the findings that hold it. Not a handoff: the summary covers what one
 /// would say (`docs/design/pipeline.md`, section 4).
-pub(super) fn restore_brief(store: &Store, ticket: &Ticket) -> Result<String, StoreError> {
-    let findings: String = store
-        .open_findings(ticket.id)?
+pub(super) fn restore_brief(
+    store: &Store,
+    ticket: &Ticket,
+    open: &[crate::store::Finding],
+) -> Result<String, StoreError> {
+    let findings: String = open
         .iter()
         .map(|finding| {
             format!(

@@ -17,6 +17,8 @@ pub struct FormInputs {
     pub pipelines:
         std::collections::BTreeMap<String, Option<crate::values::pipeline_load::PipelineSetting>>,
     pub split_lines: std::collections::BTreeMap<String, u32>,
+    /// Which reviews each repo wants and counts.
+    pub reviews: std::collections::BTreeMap<String, crate::values::position::ReviewAsk>,
 }
 
 use rusqlite::{OptionalExtension, params};
@@ -427,7 +429,8 @@ impl Store {
     /// The shape of `ticket` on its repo's pipeline for its kind; on the
     /// built-in one in a store opened with no config.
     pub fn shape(&self, ticket: &super::Ticket) -> crate::values::position::Shape {
-        let shape = crate::values::position::Shape::from(ticket);
+        let review = self.reviews.get(&ticket.repo).copied().unwrap_or_default();
+        let shape = crate::values::position::Shape::from(ticket).asking(review);
         let Some((loaded, settings)) = &self.pipelines else {
             return shape;
         };
@@ -473,6 +476,7 @@ impl Store {
         self.forms = inputs.loaded.forms.clone();
         self.pipelines = Some((inputs.loaded, inputs.pipelines));
         self.split_lines = inputs.split_lines;
+        self.reviews = inputs.reviews;
         self
     }
 

@@ -59,6 +59,12 @@ pub struct Facts {
     /// Set by the pass, not by the fold.
     #[serde(skip)]
     pub review_epoch: i64,
+    /// The review rule these facts are read under. Set by [`Shape::ruled`],
+    /// not by the fold.
+    ///
+    /// [`Shape::ruled`]: super::Shape::ruled
+    #[serde(skip)]
+    pub review: super::ReviewAsk,
     pub worktree: Option<Worktree>,
     /// The question pass ran.
     pub questions_asked: bool,
@@ -217,6 +223,12 @@ pub struct Facts {
     pub raised_under: Vec<(String, FindingId)>,
     /// The newest review of each kind and node (review-rounds.md, 1i).
     pub last_reviews: Vec<super::super::supersede::LastReview>,
+    /// The jobs whose newest model pick was of an author's family
+    /// (`job.model_picked`, `author_family`).
+    pub author_family_jobs: Vec<JobId>,
+    /// The `review` nodes whose newest review or verify was by such a job: a
+    /// repo that asks for a different family counts none of them as read.
+    pub author_family_nodes: Vec<String>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.

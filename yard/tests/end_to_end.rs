@@ -115,6 +115,8 @@ mod red_main;
 mod review_first;
 #[path = "end_to_end/review_notes.rs"]
 mod review_notes;
+#[path = "end_to_end/review_rule.rs"]
+mod review_rule;
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
 #[path = "end_to_end/ruled_parks.rs"]

@@ -1401,7 +1401,8 @@ impl GitHub for FakeCodeHost {
         let approved = self
             .statuses
             .borrow()
-            .contains(&(head.clone(), ReviewStatus::Approved));
+            .iter()
+            .any(|(commit, _)| commit == head);
         let green = self.required.borrow().iter().all(|name| {
             snapshot
                 .checks

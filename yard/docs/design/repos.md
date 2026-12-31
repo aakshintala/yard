@@ -121,7 +121,7 @@ Yard's own repo is to set `open_pr_limit = 25` through its operating setting aft
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `no_ci` (not built) | `false` | `true` says this repo has no CI, so an empty check list passes the CI wait and the merge step. Refused at config load with a non-empty `required_checks`, with `ci_verdict`, or on the repo `[service] own_repo` names (code-hosts.md section 4, "A repo with no CI") |
 | `added_checks` | `[]` | Checks a role added, each `{ name, decision }`; required alongside `required_checks`. Load refuses blank or duplicate names, names in `required_checks`, and a nonempty list with `ci_verdict` (repo-policy.md section 3) |
-| `review` (not built) | none: `[models] review_family` | `"different"`, `"prefer_different"` or `"off"`: whether a change is reviewed, and by another model family (repo-policy.md section 1) |
+| `review` | none: `[models] review_family` | `"different"`, `"prefer_different"` or `"off"`: whether a change is reviewed, and by another model family (repo-policy.md section 1) |
 | `merge_approval` (not built) | `"none"` | `"owner"`: each merge waits for the owner's press on a card (repo-policy.md section 4) |
 | `on` (not built) | `true` | `false`: a repo still being added; no ticket of it starts (repo-add.md section 3) |
 | `main_checks` | `required_checks` | Names of the checks that decide whether main is red (section 4). When both lists are empty, any failed check makes main red |

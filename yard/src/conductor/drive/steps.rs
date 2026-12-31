@@ -159,7 +159,7 @@ impl Conductor<'_> {
     /// is not deferred: the reviewer never assessed `blocks_main`.
     /// How many findings it deferred.
     pub(super) fn defer_for_red_main(&self, ticket: &Ticket) -> Result<usize, Halt> {
-        let open = self.store.open_findings(ticket.id)?;
+        let open = self.holding_findings(ticket)?;
         if open.is_empty() || self.fixing_red_main(ticket)?.is_none() {
             return Ok(0);
         }

@@ -45,6 +45,11 @@ impl Store {
                 .iter()
                 .map(|(name, repo)| (name.clone(), repo.split_lines))
                 .collect(),
+            reviews: config
+                .repos
+                .keys()
+                .map(|name| (name.clone(), config.review_rule(name).ask()))
+                .collect(),
         })
     }
 }

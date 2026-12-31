@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::conductor::pipeline_load::LoadedConfig;
+use crate::values::position::ReviewAsk;
 
 /// What a repo's review asks for: [`Config::review_rule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +13,17 @@ pub(crate) struct ReviewRule {
     pub(crate) off: bool,
     /// Whether a reviewer must be of another model family than the author.
     pub(crate) family: ReviewFamily,
+}
+
+impl ReviewRule {
+    /// Which reviews of a head this rule wants and counts.
+    pub(crate) fn ask(self) -> ReviewAsk {
+        match self.family {
+            _ if self.off => ReviewAsk::Off,
+            ReviewFamily::Different => ReviewAsk::Different,
+            ReviewFamily::PreferDifferent => ReviewAsk::Any,
+        }
+    }
 }
 
 impl Config {

@@ -23,7 +23,7 @@ use crate::values::step::ParkReason;
 /// give another value for a history it could already read, or that changes the
 /// shape of [`Facts`] or a member's key: `yardd`
 /// then fills every ticket again at its start.
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
 /// One member of a collection. `ordinal` gives the order; `key` is what an
 /// event can find it by, and is not unique in every collection.
@@ -104,6 +104,8 @@ const COLLECTIONS: &[(&str, Key)] = &[
     ("placed_reviews", Key::None),
     ("raised_under", Key::At(1)),
     ("last_reviews", Key::Fields(&["kind", "node", "commit"])),
+    ("author_family_jobs", Key::Whole),
+    ("author_family_nodes", Key::Whole),
     ("open_findings", Key::Whole),
     ("surveyor", Key::Whole),
     ("fix_findings", Key::Whole),
@@ -146,6 +148,7 @@ pub const ROUNDS_READ: &[&str] = &[
     "placed_reviews",
     "raised_under",
     "last_reviews",
+    "author_family_nodes",
     "open_findings",
     "surveyor",
     "verify_failed",
@@ -325,6 +328,7 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
             kind,
             node,
             commit,
+            job,
             ..
         } => {
             let node = node
@@ -338,6 +342,8 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
                 ("placed_reviews", All),
                 ("raised_under", Keyed(ids(findings))),
                 ("last_reviews", Moved(vec![review])),
+                ("author_family_jobs", Keyed(vec![job.0.to_string()])),
+                ("author_family_nodes", Moved(vec![node.to_string()])),
                 ("open_findings", superseded()),
                 ("surveyor", superseded()),
                 ("left_open", superseded()),
@@ -372,16 +378,24 @@ fn loads(event: &Event) -> Vec<(&'static str, Load)> {
         Event::VerifyFindingsKept { findings, .. } => {
             vec![("raised_under", Keyed(ids(findings)))]
         }
+        Event::JobModelPicked { job, .. } => {
+            vec![("author_family_jobs", Moved(vec![job.0.to_string()]))]
+        }
         Event::Verified {
+            job,
             open,
             surveyor,
             causes,
             unquoted,
+            node,
             ..
         } => {
+            let node = node.as_deref().unwrap_or("code_review");
             let given: Vec<FindingId> = causes.keys().copied().collect();
             vec![
                 ("raised_under", Keyed(ids(open))),
+                ("author_family_jobs", Keyed(vec![job.0.to_string()])),
+                ("author_family_nodes", Moved(vec![node.to_string()])),
                 ("verify_failed", All),
                 ("causes", KeyedWith(ids(&given), &["verify_failed"])),
                 (

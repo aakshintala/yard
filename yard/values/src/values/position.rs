@@ -20,10 +20,12 @@ pub mod facts;
 mod fold;
 mod group_parks;
 pub mod kept;
+mod ruled;
 
 pub use facts::*;
 pub use fold::EventState;
 pub use group_parks::*;
+pub use ruled::ReviewAsk;
 
 /// What the conductor does next with a ticket.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +61,8 @@ pub struct Shape {
     /// The limits in force when the pass began: how many equal events
     /// and merge refusals park the ticket (`docs/design/settings.md`).
     pub limits: Limits,
+    /// Which reviews the ticket's repo asks for.
+    pub review: ReviewAsk,
 }
 
 impl Shape {
@@ -93,6 +97,7 @@ impl From<TicketKind> for Shape {
             labels: super::pipeline::Labels::default(),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
+            review: ReviewAsk::Any,
         }
     }
 }
@@ -117,6 +122,7 @@ pub fn position(shape: Shape, events: &[Event], pr: Option<&PrRead>) -> Derived 
 
 /// [`position`] for a caller that already folded the record.
 pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
+    let facts = &*shape.ruled(facts);
     let mut rounds = Rounds::during(shape.round(facts));
     let state = match pr {
         Some(PrRead::Ready(snapshot)) => Some(snapshot.state),

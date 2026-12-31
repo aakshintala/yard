@@ -1009,6 +1009,7 @@ fn a_ci_fix_on_an_imported_ticket_counts_the_rounds_before_yard() {
         labels: Default::default(),
         pipeline: publish_first(),
         limits: Limits::DEFAULT,
+        review: Default::default(),
     };
 
     let derived = position(shape(3), &events, Some(&failed));

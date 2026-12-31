@@ -1328,6 +1328,7 @@ impl EventState {
                         facts.set_cause(*id, *cause);
                     }
                     let node = node.as_deref().unwrap_or(default_review_node(*kind));
+                    facts.read_by(node, *job);
                     facts.reviewed.push(*kind);
                     if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
                         facts.reviewed_repeat(*kind, findings.is_empty());
@@ -1569,6 +1570,7 @@ impl EventState {
                     node,
                     ..
                 } => {
+                    facts.read_by(node.as_deref().unwrap_or("code_review"), *job);
                     facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
@@ -1714,8 +1716,15 @@ impl EventState {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
-                Event::JobModelPicked { .. }
-                | Event::JobStarted { .. }
+                Event::JobModelPicked {
+                    job, author_family, ..
+                } => {
+                    facts.author_family_jobs.retain(|known| known != job);
+                    if *author_family {
+                        facts.author_family_jobs.push(*job);
+                    }
+                }
+                Event::JobStarted { .. }
                 | Event::CheckStarted { .. }
                 | Event::CheckSuperseded { .. }
                 // The raise that follows, or the failed-check path, moves

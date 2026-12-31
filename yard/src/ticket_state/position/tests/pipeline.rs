@@ -148,6 +148,7 @@ fn rounds_before_count_toward_the_rounds_node_s_limit() {
         labels: Default::default(),
         pipeline: Pipeline::default_pipeline(),
         limits: Limits::DEFAULT,
+        review: Default::default(),
     };
     let derived = position(shape, &up_to_review(&[1]), None);
     assert_eq!(derived.position, Position::Run(Step::Fix));

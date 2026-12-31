@@ -301,6 +301,37 @@ fn jwt_claims(authorization: &str) -> Value {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap()
 }
 
+/// The status on a head says whether a review passed it or none was asked
+/// for (repo-policy.md, section 1).
+#[test]
+fn the_review_status_says_what_it_stands_on() {
+    let status = "POST /repos/example/widgets/statuses/c1";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(status, 201, "{}"),
+        reply(status, 201, "{}"),
+    ]);
+    let h = harness(&stub, "review-status");
+    let commit = CommitSha("c1".to_string());
+
+    for asked in [ReviewStatus::Approved, ReviewStatus::NotAsked] {
+        h.code_host.post_status(REPO, &commit, asked).unwrap();
+    }
+
+    let said: Vec<Value> = (stub.sent()[2..].iter())
+        .map(|call| serde_json::from_str(&call.body).unwrap())
+        .collect();
+    let says = |text: &str| serde_json::json!({"state": "success", "context": "yard/review", "description": text});
+    assert_eq!(
+        said,
+        [
+            says("Approved by the yard review"),
+            says("This repo's rules ask for no review"),
+        ]
+    );
+}
+
 #[test]
 fn a_token_is_made_once_and_renewed_before_its_hour_ends() {
     let status = "POST /repos/example/widgets/statuses/c1";

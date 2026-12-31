@@ -104,7 +104,7 @@ A role's `model` (roles.md section 1) takes the same list form.
 
 Under either value a review is a fresh session: it never resumes the session of a build or fix job.
 
-A repo may set its own with `[repos."<owner>/<name>"] review`, which takes these two values and `"off"` (repo-policy.md section 1; **not built**). Unset, this setting holds. Config load then checks the family rule if any repo that is on asks for `"different"`.
+A repo's own `[repos."<owner>/<name>"] review` (repo-policy.md section 1) answers first for its tickets, with the same two values or `"off"`, no review. A repo that sets none follows `review_family`, and so does what still runs under `"off"`: a second review for named paths and the review of a plan. Wherever this page says `review_family` of a ticket's job, it means that answer. Config load checks the lists for a second family when the shared setting or any repo asks for `"different"`.
 
 Under `"different"`, config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
 

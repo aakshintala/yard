@@ -357,6 +357,7 @@ impl GitHub for LiveGitHub {
     ) -> Result<(), PortError> {
         let (state, description) = match status {
             ReviewStatus::Approved => ("success", "Approved by the yard review"),
+            ReviewStatus::NotAsked => ("success", "This repo's rules ask for no review"),
         };
         self.gated(|| {
             self.call(

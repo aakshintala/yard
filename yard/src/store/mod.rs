@@ -475,6 +475,8 @@ pub struct Store {
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
+    /// Which reviews each repo wants and counts.
+    reviews: std::collections::BTreeMap<String, crate::values::position::ReviewAsk>,
     /// The pipelines config loaded and each repo's choice among them: what
     /// an unpark of a park past `max_round` reads the limit now in force
     /// from. Empty in a store opened without config.
@@ -774,6 +776,7 @@ impl Store {
             hints: Default::default(),
             forms: Default::default(),
             split_lines: Default::default(),
+            reviews: Default::default(),
             pipelines: None,
             redactor: None,
             held: None,

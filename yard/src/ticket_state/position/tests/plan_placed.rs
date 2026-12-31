@@ -2,6 +2,7 @@
 //! verdicts after the placement, not the old ones (t-1198).
 
 use super::*;
+use crate::values::position::ReviewAsk;
 
 fn pipeline() -> Pipeline {
     let loaded =
@@ -65,4 +66,16 @@ fn a_ticket_placed_at_plan_verify_verifies_again_and_revises_on_findings() {
     assert_eq!(walk(&events), Step::PlanVerify);
     events.push(verified(5, &[]));
     assert_eq!(walk(&events), Step::Build);
+}
+
+/// A repo with no review still has its plans reviewed (repo-policy.md,
+/// section 1).
+#[test]
+fn a_plan_is_verified_with_review_off() {
+    let shape = Shape::from(TicketKind::Task).asking(ReviewAsk::Off);
+    let mut events = vec![claimed(), asked(&[]), planned(1)];
+    let walk = |events: &[Event]| pipeline().walk(shape, &Facts::fold(events));
+    assert_eq!(walk(&events), Step::PlanVerify);
+    events.push(verified(2, &["no test named"]));
+    assert_eq!(walk(&events), Step::Plan);
 }

@@ -505,6 +505,9 @@ pub struct FailedLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewStatus {
     Approved,
+    /// The repo's rules ask for no review (repo-policy.md, section 1): a
+    /// pass that stands for no review.
+    NotAsked,
 }
 
 /// Why an issue is closed, as GitHub records it.

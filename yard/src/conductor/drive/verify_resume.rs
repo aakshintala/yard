@@ -135,7 +135,7 @@ impl Conductor<'_> {
         model: Option<&str>,
     ) -> Result<LanePlan, Halt> {
         let events = self.events(spec.ticket)?;
-        let facts = Facts::fold(&events);
+        let facts = self.recorded_facts(spec.ticket)?;
         let node = pipeline.verify_node(&facts);
         if node == SECOND_REVIEW {
             return Ok(LanePlan::Fresh(Some("second_review")));

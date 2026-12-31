@@ -402,16 +402,24 @@ impl Conductor<'_> {
                     let Some(_act) = self.gated(&gate, Act::Post, ticket.id, facts)? else {
                         return Err(Halt::Wait(Step::Merge, Wait::Fenced));
                     };
-                    if self.asked_again(ticket.id, head, facts, false)? {
-                        return Ok(());
-                    }
-                    self.store.record_review_post(
-                        ticket.id,
-                        &ticket.repo,
-                        head,
-                        facts.review_epoch,
-                    )?;
-                    github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                    // With review off the status says so, stands for no
+                    // review, and leaves no record of one.
+                    let status = match facts.review {
+                        ReviewAsk::Off => ReviewStatus::NotAsked,
+                        ReviewAsk::Any | ReviewAsk::Different => {
+                            if self.asked_again(ticket.id, head, facts, false)? {
+                                return Ok(());
+                            }
+                            self.store.record_review_post(
+                                ticket.id,
+                                &ticket.repo,
+                                head,
+                                facts.review_epoch,
+                            )?;
+                            ReviewStatus::Approved
+                        }
+                    };
+                    github.post_status(&ticket.repo, head, status)?;
                 }
                 // A 405 clears on its own often enough (a check still due, main
                 // merged at the same moment, a branch behind under a strict
@@ -437,7 +445,9 @@ impl Conductor<'_> {
                 // The status on the head must be the one posted under this
                 // counter; one posted under a lower one, or with none recorded,
                 // is not merged on.
-                if self.asked_again(ticket.id, head, facts, true)? {
+                if facts.review != ReviewAsk::Off
+                    && self.asked_again(ticket.id, head, facts, true)?
+                {
                     return Ok(());
                 }
                 // A lock whose lease ran out may be another's by now: this

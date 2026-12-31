@@ -129,7 +129,7 @@ impl Conductor<'_> {
                 (brief, findings)
             }
             JobKind::Fix => {
-                let mut findings = self.store.open_findings(ticket.id)?;
+                let mut findings = self.holding_findings(ticket)?;
                 findings.retain(|finding| !facts.surveyor.contains(&finding.id));
                 (brief, findings)
             }

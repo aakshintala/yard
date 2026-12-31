@@ -906,7 +906,29 @@ impl Conductor<'_> {
     /// The history is read where that state cannot answer: with review trust
     /// on, which leaves some records out as they are read; with an event that
     /// does not parse, for this pass's own error; or before a rebuild.
+    ///
+    /// They are read under the repo's review rule in force now.
     pub(super) fn recorded_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
+        let mut facts = self.unruled_facts(ticket)?;
+        self.shape(&self.store.ticket(ticket)?).rule(&mut facts);
+        Ok(facts)
+    }
+
+    /// The ticket's open findings that hold it: with review off, none but a
+    /// second review's.
+    pub(super) fn holding_findings(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Vec<crate::store::Finding>, ConductorError> {
+        let mut open = self.store.open_findings(ticket.id)?;
+        if self.settings().review_rule().off {
+            let facts = self.recorded_facts(ticket.id)?;
+            open.retain(|finding| facts.open_findings.contains(&finding.id));
+        }
+        Ok(open)
+    }
+
+    fn unruled_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
         if !self.store.review_trusted()? {
             match self.store.facts(ticket) {
                 Ok(facts) => return Ok(facts),

@@ -1,6 +1,6 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: partly built, 2026-12-30 (t-3117). Added checks load and are enforced; review and approval changes and `no_ci` are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: partly built, 2026-12-31 (t-3117, t-3121). Added checks and `review` load and are enforced; the approval, `no_ci` and the commands and card that change a rule are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -16,7 +16,7 @@ The chief asks three things about each repo. Each can be changed later.
 | Is there a review, and by a different model? | `review` | `"different"`: by another model family than the author's. `"prefer_different"`: another family when there is one, else a fresh session of the same. `"off"`: none. Unset: `[models] review_family`, which has the same first two values (models.md) |
 | Who merges? | `merge_approval` | `"owner"`: yard waits for the owner's yes on each merge. `"none"`: yard merges by itself. Unset: `"none"` |
 
-Any other value fails config load, naming the values allowed. Until built, load refuses any `review`, `merge_approval = "owner"`, and `on = false`, naming the repo and key and saying this version of yard cannot carry it out yet. `merge_approval = "none"` and `on = true` load.
+Any other value fails config load, naming the values allowed. `review = "different"` with models of one family only also fails load, naming both ways on: log in to a second family, or `"prefer_different"`. Until built, load refuses `merge_approval = "owner"` and `on = false`, naming the repo and key and saying this version of yard cannot carry it out yet. `merge_approval = "none"` and `on = true` load.
 
 The unset values are what every repo does today, so yard's own repo stays automatic with no change to its config. A new repo never relies on them: the add writes `review` and `merge_approval` out, with a review and the owner's approval on unless the person chose otherwise (repo-add.md section 3).
 
@@ -245,10 +245,10 @@ The code host rename (t-1846) is deferred. These rows build on today's GitHub na
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Part built:** existing repo keys load from `repos.d`; `review`, `merge_approval`, `added_checks`, and `on` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
+| 1 | **Part built:** existing repo keys load from `repos.d`; `merge_approval = "owner"` and `on = false` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
 | 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
-| 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |
+| 4 | **Built (t-3121).** `review` per repo: which models a review may take, and `off` | `src/config/repo_policy.rs` says what a repo asks for; `values/src/values/position/ruled.rs` lays it over what the ticket's record says; `src/conductor/drive/dispatch.rs` posts `yard/review` | 1 |
 | 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
 | 6 | **Not built.** The wait: ask, hold no lane, carry or withdraw, merge | `src/conductor/drive/merging.rs`, `src/conductor/drive/pr.rs`, `src/conductor/drive/steps/check.rs`, `src/ticket_state/event.rs`, `src/ticket_state/position.rs`, `values/src/values/position/facts.rs`, `src/dispatcher.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/watch.rs`, `src/store/waits.rs`, `src/service/server/status.rs`, `tests/end_to_end/` | 5 |
 | 7 | **Not built.** The card on the page and in the app: one button, the link, the states after a press | `console/`, `console/fixtures/`, `app/src/ui/`, `app/src/client/` tests (app paths are relative to the repo root) | 5 |

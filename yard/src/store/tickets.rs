@@ -1367,6 +1367,7 @@ impl From<&Ticket> for Shape {
             labels: crate::values::pipeline::Labels::of(&ticket.labels),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
+            review: Default::default(),
         }
     }
 }

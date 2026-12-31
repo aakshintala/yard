@@ -722,6 +722,7 @@ impl Config {
         crate::conductor::Shape::from(ticket)
             .on(self.repo_pipelines(&ticket.repo).for_kind(ticket.kind))
             .under(self.limits)
+            .asking(self.review_rule(&ticket.repo).ask())
     }
 
     /// Each repo's `milestones`, for the one read that seeds the store's
