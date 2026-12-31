@@ -311,3 +311,42 @@ fn each_alert_goes_to_the_yardd_role_or_hosts() {
         }
     }
 }
+
+#[test]
+fn work_under_way_when_memory_rose_is_kept_over_a_restart() {
+    let mut rig = Rig::new();
+    let memory = Arc::new(Mutex::new(40_u64));
+    let shared = rig.dispatcher.shared.clone();
+    let read = memory.clone();
+    shared.work.read_with(move || {
+        let bytes = *read.lock().unwrap() << 20;
+        Some(Own {
+            now_bytes: bytes,
+            peak_bytes: bytes,
+        })
+    });
+    let clock = rig.clock.clone();
+    // Still running at the tick that writes it, as when yardd dies with it.
+    let span = shared.work.span(&*clock, "GET /api/tickets");
+    *memory.lock().unwrap() = 240;
+    rig.dispatcher.tick().unwrap();
+    rig.restart();
+    drop(span);
+
+    let kept = rig.store.yardd_work(Timestamp(0)).unwrap();
+    let kind = &kept[0].kinds["GET /api/tickets"];
+    assert_eq!(
+        (kind.runs, kind.rise_bytes, kind.high_bytes),
+        (1, Some(200 << 20), Some(240 << 20))
+    );
+    assert!(kept[0].kinds.contains_key("dispatcher tick"));
+    assert!(
+        !kept[0].kinds.keys().any(|name| name.starts_with("tick: ")),
+        "a step that raised nothing is not listed"
+    );
+
+    // 28 days are kept.
+    rig.clock.advance(Duration::from_secs(29 * 86_400));
+    rig.dispatcher.tick().unwrap();
+    assert_eq!(rig.store.yardd_work(Timestamp(0)).unwrap().len(), 1);
+}

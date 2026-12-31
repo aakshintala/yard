@@ -4,13 +4,14 @@
 //!
 //! Edit it for: What the history shows.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::ports::clock::Clock;
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, WorkWindow};
 
 /// How far back `yard status --history` reads.
 const HISTORY_HOURS: i64 = 24;
@@ -18,7 +19,7 @@ const HISTORY_HOURS: i64 = 24;
 /// `yard status --history`: the samples `yardd` kept of itself in the last
 /// [`HISTORY_HOURS`], oldest first, as `samples[]` of `{at, now_bytes,
 /// peak_bytes, cpu_percent}`, each figure null when it was not read, and one
-/// line each.
+/// line each, then `work[]`, what ran in each five minutes.
 pub(super) fn status_history(
     config: &Config,
     clock: &Arc<dyn Clock>,
@@ -53,7 +54,21 @@ pub(super) fn status_history(
             )
         })
         .collect();
+    let work = store.yardd_work(since)?;
+    let mut lines = lines;
+    lines.extend(work.iter().map(work_line));
     let value = json!({
+        "work": work.iter().map(|window| json!({
+            "at": window.at,
+            "run_started": window.run_started,
+            "kinds": window.kinds.iter().map(|(name, kind)| json!({
+                "kind": name,
+                "runs": kind.runs,
+                "rise_bytes": kind.rise_bytes,
+                "peak_rise_bytes": kind.peak_rise_bytes,
+                "high_bytes": kind.high_bytes,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "samples": samples.iter().map(|sample| json!({
             "at": sample.at.0,
             "now_bytes": sample.now_bytes,
@@ -67,6 +82,31 @@ pub(super) fn status_history(
         false => lines.join("\n"),
     };
     Ok((value, text))
+}
+
+/// One window's work, what grew memory most first. Megabytes are of the
+/// kind's largest run, and take in what ran beside it.
+fn work_line(window: &WorkWindow) -> String {
+    let mut kinds: Vec<_> = window.kinds.iter().collect();
+    kinds.sort_by_key(|(_, kind)| Reverse(kind.rise_bytes.max(kind.peak_rise_bytes)));
+    let megabytes = |bytes: Option<u64>| bytes.map_or("-".into(), |n| (n >> 20).to_string());
+    let kinds: Vec<String> = kinds
+        .iter()
+        .map(|(name, kind)| {
+            format!(
+                "{name} x{} +{} MB (peak +{}, high {})",
+                kind.runs,
+                megabytes(kind.rise_bytes),
+                megabytes(kind.peak_rise_bytes),
+                megabytes(kind.high_bytes),
+            )
+        })
+        .collect();
+    format!(
+        "work {}: {}",
+        crate::store::format_at(crate::types::Timestamp(window.at)),
+        kinds.join("; ")
+    )
 }
 
 #[cfg(test)]
@@ -103,11 +143,26 @@ mod tests {
         ] {
             store.note_yardd_sample(&kept).unwrap();
         }
+        let grown = crate::store::WorkKind {
+            runs: 2,
+            rise_bytes: Some(30 << 20),
+            peak_rise_bytes: None,
+            high_bytes: Some(90 << 20),
+        };
+        let window = WorkWindow {
+            at: 2 * 86_400_000,
+            run_started: 0,
+            kinds: [("dispatcher pass".to_string(), grown)].into(),
+        };
+        store.save_yardd_work(&[window], 2 * 86_400_000).unwrap();
         let (value, text) = status_history(&config, &clock).unwrap();
+        assert_eq!(value["work"][0]["kinds"][0]["kind"], "dispatcher pass");
+        assert_eq!(value["work"][0]["kinds"][0]["peak_rise_bytes"], Value::Null);
         assert_eq!(
             text,
             "1970-01-02T23:55Z  memory 84 MB (peak 84 MB)  cpu 130.5%  allocator in-use 12 MB free 72 MB arenas 87\n\
-             1970-01-03T00:00Z  memory - (peak -)  cpu -"
+             1970-01-03T00:00Z  memory - (peak -)  cpu -\n\
+             work 1970-01-03T00:00Z: dispatcher pass x2 +30 MB (peak +-, high 90)"
         );
         assert_eq!(value["samples"][0]["cpu_percent"], 130.5);
         assert_eq!(value["samples"][1]["now_bytes"], Value::Null);

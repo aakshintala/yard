@@ -96,6 +96,9 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
   Unknown and refused connections are `other`.
   Time is null where the thread clock is unavailable.
   The in-memory totals reset on restart; the history JSON adds `requests: {since, kinds: [{kind, count, cpu_ms, max_cpu_ms}]}` and keeps `samples` unchanged.
+- Work and memory (t-3305): `yard status --history` also shows which dispatcher passes, tick steps and request kinds ran in each five-minute window of the last 24 hours, with how far `yardd`'s memory rose over them; its JSON adds `work[]`.
+  It is kept 28 days across restarts, unlike the request CPU totals, and names requests by the same fixed kinds (contracts.md, What `yardd` was doing).
+  Work that ran at once shows the same rise, so it says what overlapped, not what holds the memory.
 - Slow reads: `yardd` logs a read of `/api/` that takes longer than a second, with how long each part took (the request, the session check, the read's store open, its queries and, for System, the state lock, the hosts and the totals, then serialising the reply, then the write to the socket), so the part that is slow is measured on the live store rather than guessed (t-1178, `console/timing.rs`).
 - Text entry: every place the owner writes is a plain `<textarea>`, with no autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it.
   A half-written post is kept in `localStorage` under `yard.draft.<topic id>` (a new thread's under `yard.draft.note.<role>`) on every `input` event, restored when the thread opens again, and cleared when yardd accepts the write.

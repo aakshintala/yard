@@ -251,6 +251,7 @@ mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 mod yardd_samples;
+mod yardd_work;
 #[cfg(test)]
 pub(crate) use work_edit::WORK_EDITED;
 pub(crate) use work_edit::WorkEdit;
@@ -409,6 +410,7 @@ pub(crate) use workflow_edits::{BranchHeads, PUSH_HELD};
 pub(crate) use workflow_edits::{CLOSE_HELD, ParkCommit};
 pub(crate) use works::{NewWork, Work};
 pub(crate) use yardd_samples::YarddSample;
+pub(crate) use yardd_work::{WorkKind, WorkWindow};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
