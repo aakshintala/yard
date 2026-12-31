@@ -26,7 +26,10 @@ main's history (at either place, and in each repointing) named that ticket.
 quarantine-check.sh checks the ticket's text, not that it exists or is open:
 the merge step refuses a closed ticket or the ticket being merged, and review
 checks the ticket is real. An entry whose first line is not a `t-<n>` ticket,
-or whose history cannot be read, fails the check.
+or whose history cannot be read, fails the check. A shallow base fails every
+entry it does not hold, since its history stops at the boundary. On main, a
+brought-back entry that fails the ticket rule only warns; unreadable or shallow
+history fails in every mode.
 
 scripts/quarantine-skips.sh <workspace> reads that workspace's folder for CI
 and the tracked lane check's app tests. Its --check-listed mode is the CI check

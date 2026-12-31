@@ -270,6 +270,77 @@ fn a_brought_back_entry_whose_history_cannot_be_read_fails() {
     assert!(text.contains("cannot read"), "{text}");
 }
 
+/// F-9970: a side branch repointed a::b to t-5, then main merged it keeping
+/// main's deletion. The side's version sits only behind the merge's second
+/// parent, so a history walk that follows first parents never reads t-5; a
+/// branch that brings a::b back under t-5 must still fail.
+#[test]
+fn a_brought_back_entry_under_a_ticket_a_merged_side_named_fails() {
+    let root = repo("quarantine-check-merged-side");
+    git(&root, &["checkout", "-qb", "side"]);
+    add(&root, "a::b", "t-5");
+    commit(&root, "side repoints a::b to t-5");
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(
+        &root,
+        &[
+            "merge",
+            "-q",
+            "-s",
+            "ours",
+            "side",
+            "-m",
+            "merge side, keep the deletion",
+        ],
+    );
+    assert!(!root.join(DIR).join("a::b").exists());
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "a::b", "t-5");
+
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
+    assert!(
+        !ok,
+        "t-5 was named for a::b on a merged side, should fail: {text}"
+    );
+}
+
+/// F-9971: a shallow base hides history older than its boundary, so a
+/// brought-back entry cannot be checked against it and fails.
+#[test]
+fn a_brought_back_entry_on_a_shallow_base_fails() {
+    let root = repo("quarantine-check-shallow");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    let base = rev(&root, "main");
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "a::b", "t-9");
+    commit(&root, "branch brings a::b back under t-9");
+    std::fs::write(root.join(".git/shallow"), format!("{base}\n")).unwrap();
+
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
+    assert!(!ok, "a shallow base should fail: {text}");
+    assert!(text.contains("shallow"), "{text}");
+}
+
+/// F-9972: on main an entry whose old version cannot be read is an error, not
+/// a warning, so the check exits non-zero.
+#[test]
+fn on_main_an_unreadable_history_fails() {
+    let root = repo("quarantine-check-main-unreadable");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    add(&root, "a::b", "t-9");
+    commit(&root, "main brings a::b back under t-9");
+    let blob = rev(&root, &format!("HEAD~2:{DIR}/a::b"));
+    std::fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+
+    let (ok, text) = check(&root, ("QUARANTINE_MODE", "main"));
+    assert!(!ok, "unreadable history on main should fail: {text}");
+    assert!(text.contains("cannot read"), "{text}");
+}
+
 fn rev(root: &Path, spec: &str) -> String {
     let output = hermetic::command("git")
         .args(["rev-parse", spec])
