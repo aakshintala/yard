@@ -64,6 +64,9 @@ pub(super) const ACTION_SECS: u64 = 600;
 const LINE_CHARS: usize = 300;
 /// How long the machine waits, up and paid for, for the person to sign in.
 const SIGN_IN_MILLIS: i64 = 60 * 60 * 1000;
+/// The file in `yard-lane`'s home by which the person says they have signed in
+/// to the tools yard cannot check. `logins.sh` names it too.
+const SIGNED_IN: &str = ".yard-signed-in";
 /// A token with less left than this is replaced at a start.
 const TOKEN_LEFT_SECS: u32 = 24 * 60 * 60;
 
@@ -341,8 +344,7 @@ pub fn prepare(
 
 /// `prepare` just after a start, before the worker is waited for: a machine
 /// that lost its network identity joins again, and one whose token has under a
-/// day left gets a new one. An hour to sign in that a stop cut short begins
-/// again. Call it until it no longer fails, then `prepare`.
+/// day left gets a new one. Call it until it no longer fails, then `prepare`.
 pub fn wake(
     store: &Store,
     rental: &dyn Rental,
@@ -389,10 +391,13 @@ fn through(
     }
     let state = rental.read(&machine)?.state;
     if state != State::Up {
+        // A stop cuts the hour to sign in short: the next start gets a new one.
+        // A polled wake of a machine that stayed up does not.
+        let logins = open.filter(|(_, name, _)| *name == op_of(Step::Logins));
+        if let Some((op, ..)) = logins.filter(|_| state == State::Stopped) {
+            store.answer_machine_op(op, "dropped", millis(now))?;
+        }
         return Ok(Outcome::NotUp(state));
-    }
-    if woken && let Some((op, ..)) = open.take_if(|(_, name, _)| *name == op_of(Step::Logins)) {
-        store.answer_machine_op(op, "dropped", millis(now))?;
     }
     let first = match row.setup_step.as_deref() {
         None => 0,
@@ -472,6 +477,13 @@ fn through(
                     inputs.terminal,
                     listed(inputs.tools),
                 );
+                let words = match inputs.tools.iter().any(|tool| tool.status.is_none()) {
+                    true => format!(
+                        "{words} When you have signed in to those yard cannot check, \
+                         run `touch ~/{SIGNED_IN}` there."
+                    ),
+                    false => words,
+                };
                 if millis(now).saturating_sub(since) < SIGN_IN_MILLIS {
                     return Ok(Outcome::SignIn { words });
                 }

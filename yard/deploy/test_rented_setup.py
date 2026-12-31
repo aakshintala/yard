@@ -5,14 +5,18 @@ the update helper and the wait for it are fakes on PATH; the helper's installer
 is the real one. No user, service or network is touched.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import socket
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).parent
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -230,6 +234,14 @@ class RentedSetupTests(unittest.TestCase):
             told = self.run_it(["/usr/bin/python3", "-I", "-c"], "probe.py", "127.0.0.1", *ports)
         self.assertEqual(told, "connected refused\n")
 
+    def test_the_probe_says_when_a_port_timed_out(self):
+        said = io.StringIO()
+        with mock.patch("socket.create_connection", side_effect=TimeoutError), \
+                mock.patch("sys.argv", ["probe.py", "192.0.2.1", "9"]), \
+                contextlib.redirect_stdout(said):
+            runpy.run_path(str(HERE / "rented/probe.py"))
+        self.assertEqual(said.getvalue(), "timed-out\n")
+
     def test_the_worker_token_is_the_workers_alone_and_a_dead_one_does_not_pass(self):
         self.shell("users.sh", "act", EMAIL)
         live = hashlib.sha256(TOKEN.encode()).hexdigest()
@@ -316,6 +328,12 @@ class RentedSetupTests(unittest.TestCase):
                       self.shell("logins.sh", "model-tool auth status", code=1))
         (self.fake / "signed-in").touch()
         self.shell("logins.sh", "model-tool auth status")
+
+    def test_the_persons_word_stands_for_a_tool_that_cannot_be_asked(self):
+        self.shell("users.sh", "act", EMAIL)
+        self.assertIn("yard-cannot-check", self.shell("logins.sh", "--person-says", code=1))
+        (self.root / "var/lib/yard-lane/.yard-signed-in").touch()
+        self.shell("logins.sh", "--person-says")
 
     def test_the_last_check_names_a_service_that_is_down_or_a_token_a_lane_can_read(self):
         self.shell("users.sh", "act", EMAIL)

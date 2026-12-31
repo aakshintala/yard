@@ -272,7 +272,11 @@ impl Host<'_> {
     }
 
     pub(super) fn check_logins(&self, tools: &[Tool]) -> Result<Ended, Failure> {
-        let asks: Vec<&str> = tools.iter().filter_map(|t| t.status.as_deref()).collect();
+        let mut asks: Vec<&str> = tools.iter().filter_map(|t| t.status.as_deref()).collect();
+        // A tool with no such command waits for the person's own word.
+        if tools.iter().any(|tool| tool.status.is_none()) {
+            asks.push("--person-says");
+        }
         if asks.is_empty() {
             return Ok(Ended::passed());
         }

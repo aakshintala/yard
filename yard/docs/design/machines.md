@@ -286,6 +286,7 @@ An action that can outlast the service's limit on one command (10 minutes on bot
   It gives the command that opens a terminal on the machine through the service, and stops the machine if nobody has signed in after an hour.
   `yard host rent <name>` starts it again at that step, with a new hour.
   A model tool with no command that says whether it is signed in is named to the person and not checked.
+  For those the person runs `touch ~/.yard-signed-in` as `yard-lane` once signed in, and the step waits for that file as it waits for a sign-in, within the same hour.
 - Steps 6 and 7 are the ones that run as a unit, so a restart of `yardd` finds the unit still there and reads its end.
 - A step that fails three times stops the machine and tells the person which step and its last error line.
   A half-made machine is never left running.

@@ -5,6 +5,9 @@
 #
 #   sh logins.sh <a tool's own question, as one argument: "claude auth status">...
 #
+# `--person-says` asks for the file the person makes once they have signed in to
+# the tools that have no such question.
+#
 # It only asks: signing in is the person's, and yard never copies a login.
 set -eu
 
@@ -20,6 +23,10 @@ fi
 cd /
 missing=
 for question; do
+  if [ "$question" = --person-says ]; then
+    [ -e "$R$lane/.yard-signed-in" ] || missing="$missing the-tools-yard-cannot-check"
+    continue
+  fi
   # The words are yard's own, with no quoting in them.
   # shellcheck disable=SC2086
   runuser -u yard-lane -- env HOME="$R$lane" PATH="$path" timeout 20 $question \

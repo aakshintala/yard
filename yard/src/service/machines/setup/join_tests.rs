@@ -109,6 +109,10 @@ struct Rig {
     /// The GitHub tokens minted so far.
     minted: Cell<u32>,
     said: RefCell<String>,
+    /// The host serves only tools yard cannot check.
+    unchecked_only: bool,
+    connected: bool,
+    slot: Result<(), String>,
 }
 
 type Pass =
@@ -133,6 +137,9 @@ impl Rig {
             on,
             minted: Cell::new(0),
             said: RefCell::default(),
+            unchecked_only: false,
+            connected: true,
+            slot: Ok(()),
         }
     }
 
@@ -149,10 +156,14 @@ impl Rig {
             status: status.map(String::from),
         };
         let tools = [tool("claude", Some("claude auth status")), tool("pi", None)];
+        let connected = || self.connected;
+        let slot = || self.slot.clone();
         let inputs = Inputs {
+            connected: &connected,
+            slot: &slot,
             repos: &repos,
             toolchain: Some("#!/bin/sh\nexit 0\n"),
-            tools: &tools,
+            tools: &tools[usize::from(self.unchecked_only)..],
             ..inputs(&self.network, &mint)
         };
         let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
@@ -310,17 +321,71 @@ fn an_hour_without_a_sign_in_stops_the_machine_and_a_start_gives_another() {
     assert!(why.starts_with("setup stopped at step logins: nobody signed in within an hour"));
     assert_eq!(rig.row().wanted, "asleep");
 
-    // Started again it waits at that step. The service's own deadline stops
-    // it this time, and the hour is new after that start too.
+    // Started again it waits at that step, and waking it again and again does
+    // not move the end of the hour.
     rig.start_again(8_000);
     let acted = rig.on.lock().unwrap().acted.clone();
-    for now in [9_000, 9_000 + 2 * HOUR] {
+    for now in [9_000, 9_000 + HOUR - 1] {
         let waits = rig.pass(wake, now).unwrap();
         assert!(matches!(waits, Outcome::SignIn { .. }), "{waits:?}");
     }
+    let ended = rig.pass(wake, 9_000 + HOUR).unwrap();
+    assert!(matches!(ended, Outcome::Stopped { .. }), "{ended:?}");
+
+    // The service's own deadline cuts the next hour short: a new one follows.
+    rig.start_again(14_000);
+    rig.pass(wake, 14_000).unwrap();
+    rig.rental.set_state(&rig.machine, State::Stopped);
+    assert_eq!(
+        rig.pass(prepare, 15_000).unwrap(),
+        Outcome::NotUp(State::Stopped)
+    );
+    rig.rental.set_state(&rig.machine, State::Up);
+    let waits = rig.pass(wake, 14_000 + 2 * HOUR).unwrap();
+    assert!(matches!(waits, Outcome::SignIn { .. }), "{waits:?}");
     rig.on.lock().unwrap().signed_in = true;
-    assert_eq!(rig.pass(prepare, 16_300).unwrap(), Outcome::Prepared);
+    assert_eq!(
+        rig.pass(prepare, 14_100 + 2 * HOUR).unwrap(),
+        Outcome::Prepared
+    );
     assert_eq!(rig.on.lock().unwrap().acted, acted);
+}
+
+#[test]
+fn tools_yard_cannot_check_still_wait_for_the_person() {
+    let mut rig = Rig::new();
+    rig.unchecked_only = true;
+    rig.on.lock().unwrap().signed_in = false;
+    for step in [Step::Clones, Step::Toolchain] {
+        assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Running(step));
+    }
+    let Outcome::SignIn { words } = rig.pass(prepare, 1100).unwrap() else {
+        panic!("{}", rig.said.borrow());
+    };
+    assert!(words.contains("pi (yard cannot check this one)"), "{words}");
+    assert!(words.contains("`touch ~/.yard-signed-in`"), "{words}");
+}
+
+#[test]
+fn a_host_with_no_worker_or_no_build_slot_is_not_prepared() {
+    let mut rig = Rig::new();
+    rig.connected = false;
+    for step in [Step::Clones, Step::Toolchain] {
+        assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Running(step));
+    }
+    let failed = |line: &str| Outcome::Failed {
+        step: Step::Check,
+        line: line.into(),
+    };
+    let ended = rig.pass(prepare, 1100).unwrap();
+    assert_eq!(ended, failed("the worker has not connected to yardd"));
+    rig.connected = true;
+    rig.slot = Err("no build slot ran".into());
+    assert_eq!(
+        rig.pass(prepare, 1100).unwrap(),
+        failed("no build slot ran")
+    );
+    assert_eq!(rig.row().setup_step.as_deref(), Some("logins"));
 }
 
 #[test]
