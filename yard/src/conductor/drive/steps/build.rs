@@ -210,8 +210,9 @@ impl Conductor<'_> {
                 (job, result.log)
             }
         };
-        // All attempts in this build share its recorded starting head.
-        let baseline = build_baseline(self.store, ticket.id)?
+        // An edit made while this job starts or runs does not change its
+        // starting head; it ends the baseline's scope for a later build.
+        let baseline = build_job_baseline(self.store, ticket.id)?
             .ok_or(Halt::Error(ConductorError::Missing("a build baseline")))?;
         let commit = match self.git.changed(worktree)? {
             true => {

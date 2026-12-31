@@ -77,7 +77,8 @@ Its attempts share that baseline, including after an interrupted pass.
 When a build ends done, yard commits any files it left changed; if it left none, its head must differ from the baseline.
 Otherwise it parks `nothing_built` immediately rather than running a check or review on old work.
 A commit an earlier attempt or the conductor made counts.
-A completed build, placement, ticket edit or reopening, or a `nothing_built` park ends the baseline's scope (D-1302-1).
+A completed build, placement, ticket edit or reopening, or a `nothing_built` park ends the baseline's scope for a subsequent build (D-1302-1).
+A build already starting or running keeps its recorded baseline when the ticket is edited; the edit cannot turn its completed work into a missing-baseline error.
 
 A branch whose diff against main is empty has nothing to merge: main already carries its change, landed by another PR.
 CI on it can only fail, since a job that scopes itself by changed paths skips, and every rerun fails the same way (t-1125).
