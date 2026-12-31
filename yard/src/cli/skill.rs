@@ -44,6 +44,12 @@ pub(crate) fn skill_command(
     cap: Option<u64>,
     pin: Option<&Pin>,
 ) -> Result<Output, CliError> {
+    // A run started without a pack keeps that absence on later reads.
+    if pin.is_some_and(|pin| pin.repo.is_empty()) {
+        return Err(CliError::Usage(
+            "the skills pack is not set up: the config has no [skills]".to_string(),
+        ));
+    }
     // A pin names its own pack, which `[skills]` may have left since.
     let pack = match pin {
         Some(pin) => Pack::at(config, &pin.repo),
@@ -53,7 +59,9 @@ pub(crate) fn skill_command(
     };
     let mut state = pack.state();
     if let Some(pin) = pin {
-        state.index = Some(pin.index());
+        // An activation pinned before the first fetch must not see a later
+        // version, or report an empty pack as a successfully read version.
+        state.index = (!pin.version.is_empty()).then(|| pin.index());
         state.failing = None;
     }
     let Some(index) = &state.index else {

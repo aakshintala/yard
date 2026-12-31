@@ -796,10 +796,19 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         if config.skills.is_none() {
-            let named = config.pipelines.pipelines.values().find_map(|pipeline| {
-                let node = pipeline.nodes.iter().find(|node| node.skills.is_some())?;
-                Some(format!("pipeline.{}.{}.skills", pipeline.name, node.name))
-            });
+            let named = config
+                .pipelines
+                .pipelines
+                .values()
+                .find_map(|pipeline| {
+                    let node = pipeline.nodes.iter().find(|node| node.skills.is_some())?;
+                    Some(format!("pipeline.{}.{}.skills", pipeline.name, node.name))
+                })
+                .or_else(|| {
+                    config.roles.as_ref()?.iter().find_map(|(name, role)| {
+                        role.skills.as_ref().map(|_| format!("roles.{name}.skills"))
+                    })
+                });
             if let Some(key) = named {
                 return Err(serde::de::Error::custom(format!(
                     "{key} is set and there is no [skills] repo to read them from"

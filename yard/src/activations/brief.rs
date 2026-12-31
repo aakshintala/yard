@@ -14,6 +14,7 @@ use crate::store::{Activation, Store, Subject, SubjectKind};
 /// The brief `name` gets for `subject` from the store as it is now, with
 /// `owners` given as messages of their own and `read_at` the `shown_seq` its
 /// prompt will record. `turn` is whether it is for a stand-up's run.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)] // what one brief is built from, each named at the call
 pub(crate) fn brief_of(
     store: &Store,
@@ -25,6 +26,34 @@ pub(crate) fn brief_of(
     owners: Owners,
     read_at: i64,
     turn: bool,
+) -> Result<crate::brief::Brief, String> {
+    let names = crate::skills::names(config);
+    brief_with_pack(
+        store,
+        config,
+        name,
+        charter_path,
+        subject,
+        carried,
+        owners,
+        read_at,
+        turn,
+        names.as_deref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn brief_with_pack(
+    store: &Store,
+    config: &Config,
+    name: &str,
+    charter_path: &Path,
+    subject: Subject,
+    carried: Option<i64>,
+    owners: Owners,
+    read_at: i64,
+    turn: bool,
+    pack_names: Option<&[String]>,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -65,11 +94,8 @@ pub(crate) fn brief_of(
             &single_charter,
         ),
         _ => {
-            let preamble = crate::briefs::activation_preamble(
-                &config.jobs.briefs,
-                &names,
-                crate::skills::names(config).as_deref(),
-            )?;
+            let preamble =
+                crate::briefs::activation_preamble(&config.jobs.briefs, &names, pack_names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             let mut brief = crate::brief::build_carrying(
                 store,
@@ -138,7 +164,21 @@ fn activation_brief(
     owners: Owners,
     read_at: i64,
 ) -> Result<crate::brief::Brief, String> {
-    let mut brief = brief_of(
+    let pin = store
+        .activation_skills(row.id)
+        .map_err(|error| error.to_string())?;
+    let names = match &pin {
+        Some(pin) if pin.repo.is_empty() => None,
+        Some(pin) => Some(
+            pin.index()
+                .skills
+                .into_iter()
+                .map(|skill| skill.name)
+                .collect(),
+        ),
+        None => crate::skills::names(config),
+    };
+    let mut brief = brief_with_pack(
         store,
         config,
         &row.role,
@@ -148,6 +188,7 @@ fn activation_brief(
         owners,
         read_at,
         row.standup.is_some(),
+        names.as_deref(),
     )?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
@@ -160,6 +201,48 @@ fn activation_brief(
         let ask = read(crate::standup::ask_file(row.role == store.standup_chair()))?;
         let part = crate::standup::part(&text, &ask, standup, subject.id.unwrap_or_default())?;
         crate::standup::into_brief(&mut brief, part);
+    }
+    if let Some(pin) = pin
+        && !pin.skills.is_empty()
+    {
+        let pack = crate::skills::Pack::at(config, &pin.repo);
+        let text = pack.text(&pin);
+        let mut section = std::fs::read_to_string(config.jobs.briefs.join("role-skills.md"))
+            .map_err(|error| error.to_string())?;
+        for (name, how, said) in text.skills {
+            match how {
+                crate::values::pipeline::SkillUse::Always => {
+                    section.push_str(&format!(
+                        "\n### Skill: {name}\n\n{}\n",
+                        crate::brief::plain(said.trim_end())
+                    ));
+                }
+                crate::values::pipeline::SkillUse::Useful => {
+                    let word = if name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                    {
+                        name.clone()
+                    } else {
+                        format!("'{}'", name.replace('\'', "'\\''"))
+                    };
+                    section.push_str(&format!("\n- `yard skill show {word}`: {said}\n"));
+                }
+            }
+        }
+        section.push('\n');
+        brief.stable_bytes += section.len();
+        // Shared charters cache the first three parts across roles. Skills
+        // belong to the role-specific fixed frame, never that common prefix.
+        let at = if brief.cache_bytes.is_some() { 3 } else { 0 };
+        brief.parts.insert(
+            at,
+            crate::brief::Part {
+                name: "Role skills",
+                budget: section.len(),
+                text: section,
+            },
+        );
     }
     // Every skill of the thread: this conversation starts from here.
     crate::brief::with_thread_skills(store, subject, brief).map_err(|error| error.to_string())

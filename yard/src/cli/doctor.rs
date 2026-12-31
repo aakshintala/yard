@@ -105,6 +105,7 @@ pub(crate) fn brief_files() -> Vec<String> {
             TESTS_BRIEF,
             SKILLS_BRIEF,
             USEFUL_SKILLS_BRIEF,
+            "role-skills.md",
             crate::conductor::EXISTING_WORK_BRIEF,
             crate::conductor::SLOT_KEPT_BRIEF,
             crate::conductor::FIX_CI_BRIEF,
