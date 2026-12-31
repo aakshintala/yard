@@ -325,9 +325,8 @@ fn a_slow_sweep_of_slot_helpers_logs_its_own_step() {
     );
 }
 
-/// Seed finished local jobs so the session-log sweep can be measured on the
-/// same workload before and after changes. The assertion also ensures the
-/// fixture really represents durable completion receipts.
+/// Seed finished local and role jobs so quiet ticks cannot hide repeated
+/// completion queries behind already-stored logs.
 #[test]
 fn finished_session_log_sweep_cost() {
     let (config, _dir) = config("finished-session-log-cost");
@@ -347,6 +346,15 @@ fn finished_session_log_sweep_cost() {
         std::fs::write(dir.join("exit"), "ended").unwrap();
         keys.push(key);
     }
+    // These runner marks already have durable receipts; no socket is needed.
+    // Without the role-log cache, every quiet sweep queries each receipt.
+    for n in 0..200 {
+        let key = format!("t-0-activation-1000-{n}");
+        let dir = config.jobs.state.join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("runner"), "completed").unwrap();
+        store.complete_session_log(&key).unwrap();
+    }
     let mut dispatcher = Dispatcher::new(
         config.clone(),
         clock,
@@ -362,7 +370,7 @@ fn finished_session_log_sweep_cost() {
         dispatcher.keep_session_log();
     }
     eprintln!(
-        "400 finished logs, five quiet sweeps: {:?} thread CPU; SQL work {:?}",
+        "400 finished local and 200 role logs, five quiet sweeps: {:?} thread CPU; SQL work {:?}",
         crate::cpu_time::thread().unwrap() - cpu,
         work.taken()
     );
