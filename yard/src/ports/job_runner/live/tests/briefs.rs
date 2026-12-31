@@ -729,6 +729,7 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
         if name == "merge.md" {
             assert!(brief.contains("Exception: a refused final format, lint or scan, including one refused in an earlier job of this session, goes in `traps` and the job commits the merge and ends as otherwise; the local check runs lint on the merged code before push. A refused test still ends `denied`."));
             assert!(brief.contains("A refused final format, lint or scan, including one refused in an earlier job of this session, does not stop the merge: name the refusal in `traps` and finish as otherwise."));
+            assert!(brief.contains("A refused test still ends `denied`, except one whose only failure is the sandbox refusing a Unix socket (`PermissionError: [Errno 1] Operation not permitted` from `socket.socket(socket.AF_UNIX)`) when `bash yard/scripts/lane-check.sh --dry-run` lists the suite that runs it. Then name the test and that error line in `traps`, commit the merge and end as otherwise; the local check still runs the test on the merged head."));
         }
         if says.is_empty() {
             assert!(
