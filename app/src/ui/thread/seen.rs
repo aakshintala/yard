@@ -34,7 +34,7 @@ pub(in crate::ui) fn measure_position(st: &State) -> Option<ScrollPos> {
 }
 
 /// Reveal all already-read posts before the opt-in scroll measurement starts.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 pub(in crate::ui) fn measure_reveal_all(st: &mut State) -> bool {
     let Screen::Thread(t) = st.conversation_top_mut() else {
         return false;

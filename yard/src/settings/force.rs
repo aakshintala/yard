@@ -59,8 +59,42 @@ pub(super) fn merged(
     rows: &[&SettingRow],
 ) -> Result<Config, (Option<String>, String)> {
     let sets = sets_of(file, rows).map_err(|(key, why)| (Some(key), why))?;
-    let mut config = Config::parse_with(&file.file.0, &file.file.1, &sets)
+    let ordinary: Vec<_> = sets
+        .iter()
+        .filter(|(path, _)| path[0] != "pipeline")
+        .cloned()
+        .collect();
+    let mut config = Config::parse_with(&file.file.0, &file.file.1, &ordinary)
         .map_err(|error| (None, error.to_string().trim().to_string()))?;
+    // Pipeline loading reads the original text to preserve node order. Apply
+    // only the skill selections to a copy of its already validated graph.
+    for (path, value) in sets.iter().filter(|(path, _)| path[0] == "pipeline") {
+        let mut pipeline = config
+            .pipelines
+            .get(&path[1])
+            .ok_or_else(|| {
+                (
+                    Some(path.join(".")),
+                    "pipeline no longer exists".to_string(),
+                )
+            })?
+            .clone();
+        let node = pipeline
+            .nodes
+            .iter_mut()
+            .find(|node| node.name == path[2])
+            .ok_or_else(|| (Some(path.join(".")), "node no longer exists".to_string()))?;
+        node.skills = Some(
+            value
+                .clone()
+                .try_into()
+                .map_err(|error: toml::de::Error| (None, error.to_string()))?,
+        );
+        config.pipelines.pipelines.insert(
+            path[1].clone(),
+            crate::values::pipeline::Pipeline::keep(pipeline),
+        );
+    }
     config.source = file.source.clone();
     // Found in roles.d at load; a reparse of the merged text cannot see where.
     config.role_files = file.role_files.clone();

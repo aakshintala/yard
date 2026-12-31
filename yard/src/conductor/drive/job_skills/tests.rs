@@ -171,6 +171,45 @@ fn given(text: &SkillText) -> Vec<(&str, SkillUse)> {
 }
 
 #[test]
+fn a_job_started_during_a_pass_reads_the_current_selection() {
+    let dir = crate::testing::TempDir::new("job-skills", "fresh-selection");
+    let (store, _) = store();
+    let ticket = ticket(&store, "review", &[]);
+    let started = configured(&dir, &ticket.repo, "");
+    let current = configured(
+        &dir,
+        &ticket.repo,
+        "[pipeline.default.code_review]\nskills = { tables = \"useful\" }\n",
+    );
+    publish(&dir, &current, &[("tables", "Current instructions.")]);
+    let jobs = FakeJobRunner::new();
+    let (git, code_host) = (FakeGit::new(), FakeCodeHost::new());
+    let world = World {
+        store: &store,
+        config: &started,
+        dir: &dir,
+        jobs: &jobs,
+        git: &git,
+        code_host: &code_host,
+    };
+    let fresh = || current.clone();
+    let mut conductor = world.conductor(&ticket);
+    conductor.fresh = Some(&fresh);
+    store.claim(ticket.id, "lane", LEASE).unwrap();
+    let run = store.start_run(ticket.id, "lane").unwrap();
+    let head = CommitSha("a".repeat(40));
+    let _ = conductor.run_job(
+        Step::Review,
+        run,
+        &world.spec(&ticket, JobKind::Review),
+        Some(&head),
+        false,
+    );
+    let job = jobs.started().pop().unwrap();
+    assert_eq!(given(&job.lane.skills), vec![("tables", SkillUse::Useful)]);
+}
+
+#[test]
 fn a_build_and_a_merge_repair_get_their_own_nodes_skills() {
     let dir = crate::testing::TempDir::new("job-skills", "build");
     let (store, _) = store();

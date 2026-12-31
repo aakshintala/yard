@@ -13,6 +13,19 @@ pub(crate) fn set_decided(
     attribution: (&str, &str),
     decision: Option<i64>,
 ) -> Result<SettingEvent, StoreError> {
+    set_retaining(file, store, name, text, attribution, decision, None)
+}
+
+/// Apply a one-skill edit while retaining unchanged names absent from the pack.
+pub(super) fn set_retaining(
+    file: &Config,
+    store: &Store,
+    name: &str,
+    text: Option<&str>,
+    attribution: (&str, &str),
+    decision: Option<i64>,
+    retained: Option<&toml::Table>,
+) -> Result<SettingEvent, StoreError> {
     let (by, why) = attribution;
     let refused = StoreError::SettingRefused;
     let why = why.trim();
@@ -27,12 +40,16 @@ pub(crate) fn set_decided(
             why.len()
         )));
     }
-    let (key, value) = asked(file, name, text, by).map_err(refused)?;
+    let (key, value) = asked(file, name, text, by, retained).map_err(refused)?;
     store.joined(|| {
         store.try_setting(name, value.as_deref(), by, file.chief(), |rows| {
             loads(file, name, rows)
         })?;
-        let needed = decision_needed(file, store, name, text, by)?;
+        let needed = if key.path[0] == "repos" {
+            decision_needed(file, store, name, text, by)?
+        } else {
+            false
+        };
         if !needed && decision.is_some() {
             return Err(refused(format!("{name}: this change needs no decision")));
         }
@@ -65,7 +82,7 @@ pub(crate) fn decision_needed(
     text: Option<&str>,
     by: &str,
 ) -> Result<bool, StoreError> {
-    let (key, _) = asked(file, name, text, by).map_err(StoreError::SettingRefused)?;
+    let (key, _) = asked(file, name, text, by, None).map_err(StoreError::SettingRefused)?;
     if crate::store::holds_settings(by) || key.path[0] != "repos" {
         return Ok(false);
     }

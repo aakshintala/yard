@@ -20,7 +20,8 @@ impl Conductor<'_> {
         member: Option<&str>,
         read: Option<&Facts>,
     ) -> Result<Box<JobSpec>, Halt> {
-        let pack = Pack::of(&self.config);
+        let current = self.settings().config();
+        let pack = Pack::of(&current);
         let ticket = self.store.ticket(started.ticket)?;
         let shape = self.shape(&ticket);
         let pipeline = shape.pipeline;
@@ -89,14 +90,21 @@ impl Conductor<'_> {
                     None => ("", None),
                 };
                 let none = Default::default();
-                let named = node.skills.as_ref().unwrap_or(&none);
+                // Keep the pass's graph, but read this node's selection at
+                // launch so a set made during the pass reaches the next job.
+                let selected = current
+                    .pipelines
+                    .get(&pipeline.name)
+                    .and_then(|pipeline| pipeline.node(&node.name))
+                    .unwrap_or(node);
+                let named = selected.skills.as_ref().unwrap_or(&none);
                 let (pin, missing) = Pin::of(repo, &node.name, named, index.as_ref());
                 self.alert_missing_skills(&ticket, &pipeline.name, &node.name, &missing)?;
                 pin
             }
         };
         self.store.set_job_skills(job.id, &pin)?;
-        started.lane.skills = Pack::at(&self.config, &pin.repo).text(&pin);
+        started.lane.skills = Pack::at(&current, &pin.repo).text(&pin);
         started.lane.skills.held = held;
         Ok(started)
     }

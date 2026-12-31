@@ -31,6 +31,15 @@ struct SetBody {
     why: String,
 }
 
+/// One selection addressed by its settings key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillSetBody {
+    target: String,
+    skill: String,
+    value: String,
+}
+
 /// `POST /api/passkeys/{id}`'s body: a new label, or `remove`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +79,87 @@ pub(super) fn kept(config: &Config) -> Vec<Value> {
     ]
 }
 
+/// `GET /api/skills`: the collection and the selections in force.
+pub(super) fn skills_read(file: &Config, store: &Store) -> Result<Value, StoreError> {
+    use crate::values::pipeline::{NodeType, SkillUse};
+    use crate::values::ticket::{ReviewKind, TicketKind};
+    let config = crate::settings::in_force(file, store)?;
+    let (configured, version, read_at, skills) = match crate::skills::Pack::of(&config) {
+        None => (false, None, None, Vec::new()),
+        Some(pack) => {
+            let state = pack.state();
+            let (version, skills) = match state.index {
+                Some(index) => (Some(index.version), index.skills.into_iter().map(|skill| {
+                    json!({"name": skill.name, "description": skill.description, "bytes": skill.size})
+                }).collect()),
+                None => (None, Vec::new()),
+            };
+            (true, version, state.read_at, skills)
+        }
+    };
+    let selection = |skills: &Option<std::collections::BTreeMap<String, SkillUse>>| {
+        skills
+            .as_ref()
+            .into_iter()
+            .flatten()
+            .map(|(name, value)| {
+                (
+                    name.clone(),
+                    match value {
+                        SkillUse::Always => "always",
+                        SkillUse::Useful => "useful",
+                    },
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let labels = store.role_names()?;
+    let roles: Vec<_> = config.role_names().into_iter().map(|name| {
+        json!({"name": name, "display_name": labels.get(name).map_or(name, String::as_str), "skills": selection(&config.role(name).skills)})
+    }).collect();
+    let mut names: Vec<_> = config.pipelines.pipelines.keys().cloned().collect();
+    if !names.iter().any(|name| name == "default") {
+        names.push("default".into());
+    }
+    names.sort();
+    let pipelines: Vec<_> = names
+        .into_iter()
+        .filter_map(|name| {
+            let pipeline = config.pipelines.get(&name)?;
+            let repos: Vec<_> = config
+                .repos
+                .iter()
+                .filter(|(_, repo)| {
+                    [TicketKind::Task, TicketKind::Bug, TicketKind::Sweep]
+                        .into_iter()
+                        .any(|kind| {
+                            repo.pipeline
+                                .as_ref()
+                                .map_or("default", |choice| choice.name(kind))
+                                == name
+                        })
+                })
+                .map(|(repo, _)| repo.clone())
+                .collect();
+            let nodes: Vec<_> = pipeline.nodes.iter().filter_map(|node| {
+            let label = match node.kind {
+                NodeType::Job(brief) => brief.name(),
+                NodeType::Review(ReviewKind::Code) => "code review",
+                NodeType::Review(ReviewKind::Behaviour) => "behaviour review",
+                NodeType::Review(ReviewKind::Verify) => "verify",
+                NodeType::Review(ReviewKind::Merge) => "merge review",
+                _ => return None,
+            };
+            Some(json!({"name": node.name, "label": label, "skills": selection(&node.skills)}))
+        }).collect();
+            Some(json!({"name": name, "repos": repos, "nodes": nodes}))
+        })
+        .collect();
+    Ok(
+        json!({"configured": configured, "version": version, "read_at": read_at, "skills": skills, "roles": roles, "pipelines": pipelines}),
+    )
+}
+
 /// `GET /api/settings`'s value.
 pub(super) fn read(config: &Config, store: &Store) -> Result<Value, StoreError> {
     Ok(json!({
@@ -97,6 +187,41 @@ fn body_of<T: serde::de::DeserializeOwned>(
 }
 
 impl Console {
+    /// `POST /api/skills/set`: change one skill as the owner.
+    pub(super) fn skill_set(
+        &self,
+        by: &passkey::Admitted,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        let done = body_of::<SkillSetBody>(content_type, body).and_then(|set| {
+            let file = self.config.get();
+            let store = Store::open_configured(&file, self.clock.clone())?;
+            by.run(&store, || {
+                let event = crate::settings::set_one_skill(
+                    &file,
+                    &store,
+                    &set.target,
+                    &set.skill,
+                    &set.value,
+                    OWNER,
+                )
+                .map_err(|error| match error {
+                    StoreError::SettingRefused(why) => Refusal::new(400, why),
+                    error => Refusal::from(error),
+                })?;
+                Ok((
+                    json!({"ok": true, "text": "From the next job", "event": event.payload}),
+                    None,
+                ))
+            })
+        });
+        match done {
+            Ok(value) => Answer::json(200, &value),
+            Err(refusal) => refusal.answer(),
+        }
+    }
+
     /// `POST /api/settings`: `yard set` by `owner`, held as admin's is.
     pub(super) fn settings_write(
         &self,
