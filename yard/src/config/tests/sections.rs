@@ -1061,7 +1061,16 @@ fn the_setup_programs_config_files_load() {
         let name = Path::new(file).file_name().unwrap();
         std::fs::copy(Path::new("deploy").join(file), etc.join(name)).unwrap();
     }
+    std::fs::create_dir(etc.join("roles.d")).unwrap();
+    for (source, target) in [
+        ("deploy/setup/chief.toml", "roles.d/chief.toml"),
+        ("deploy/starter/chief.md", "roles.d/chief.md"),
+    ] {
+        std::fs::copy(source, etc.join(target)).unwrap();
+    }
     let config = Config::load(&etc.join("yard.toml")).unwrap();
+    assert_eq!(config.role_names(), ["chief"]);
+    assert_eq!(config.chief(), Some("chief"));
     assert!(config.github.is_none());
     assert!(config.repos.is_empty());
     assert!(config.remote(&config.service.host));
