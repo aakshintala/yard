@@ -319,8 +319,8 @@ impl Store {
             let topic = self.topic(id)?;
             let open = std::iter::once(&topic.root)
                 .chain(&topic.replies)
-                .any(|post| post.id == id && !topic.is_answered(post));
-            if topic.open && open {
+                .any(|post| post.id == id && topic.awaits_answer(post));
+            if open {
                 return Ok(true);
             }
         }

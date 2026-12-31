@@ -277,6 +277,7 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `posts[].ticket`, `posts[].ticket_title` | string or null | The ticket the post itself names, and its current title; null with no ticket, and the title null for one the console cannot read. A message of a Direct conversation names its ticket with them (app.md, The ticket a thread is about) | posts.ticket, tickets.title |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
+| `posts[].question_state` | string or null | For a question, its own state: `open`, `answered`, `dismissed`, `closed_with_note`, `withdrawn` or `resolved` (The board, One question's own state). `null` for every other kind. A client from before the field ignores it | the thread's posts, read |
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
 | `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (The board, Whether the role has it) | post_pickups |
 | `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |

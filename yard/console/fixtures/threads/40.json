@@ -103,6 +103,7 @@
         "options": [],
         "recommendation": "Thursday, both machines: the queue is shortest then."
       },
+      "question_state": "answered",
       "quote": null,
       "thread": null,
       "ticket": null,
@@ -150,6 +151,7 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
+      "question_state": null,
       "quote": null,
       "thread": null,
       "ticket": null,

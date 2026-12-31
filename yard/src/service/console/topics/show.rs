@@ -292,6 +292,7 @@ pub(super) fn post_json(
         "quote": quote_json(post, topic, quotes),
         "question": question.as_ref().map(question_json),
         "answered": answered,
+        "question_state": question.as_ref().map(|_| topic.question_state(post).word()),
         "to": question.as_ref().map(|_| post.addressee.clone()),
         "picked_up": picked,
         "picked_up_by_all": by_all,

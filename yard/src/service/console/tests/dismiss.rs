@@ -7,7 +7,7 @@ use super::*;
 use crate::store::cards::Card;
 use crate::store::{NewPost, PostFilter, PostKind};
 
-fn dismiss(world: &World, phone: &Authenticator, body: &str) -> (String, Value) {
+pub(super) fn dismiss(world: &World, phone: &Authenticator, body: &str) -> (String, Value) {
     let answer = request(
         world.addr,
         Some(&phone.session),
@@ -35,7 +35,7 @@ fn alert(world: &World, key: &str, first: &str) -> i64 {
 }
 
 /// The topic ids in `GET /api/needs-you`.
-fn needs_you(world: &World) -> Vec<i64> {
+pub(super) fn needs_you(world: &World) -> Vec<i64> {
     json_of(world, "/api/needs-you")["topics"]
         .as_array()
         .unwrap()
@@ -44,7 +44,7 @@ fn needs_you(world: &World) -> Vec<i64> {
         .collect()
 }
 
-fn count(world: &World) -> (usize, Value) {
+pub(super) fn count(world: &World) -> (usize, Value) {
     (
         crate::service::console::topics::needs_you_count(&world.store).unwrap(),
         json_of(world, "/api/nav")["needs_you"].clone(),

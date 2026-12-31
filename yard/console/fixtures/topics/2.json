@@ -91,6 +91,7 @@
         ],
         "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
       },
+      "question_state": "open",
       "quote": null,
       "reactions": [],
       "reply_to": null,

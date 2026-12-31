@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::store::OWNER;
 use crate::store::{
     ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, QuestionBody, QuestionCard,
-    ShelfPlace, Store, StoreError, WorkEdit, check_title,
+    QuestionState, ShelfPlace, Store, StoreError, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -303,7 +303,7 @@ impl From<StoreError> for Refusal {
                 };
                 return Refusal::coded(status, code, reason);
             }
-            StoreError::Settled(_) | StoreError::Taken(_) => 409,
+            StoreError::Settled(_) | StoreError::QuestionSettled(_) | StoreError::Taken(_) => 409,
             StoreError::NotAParty { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
             // A board rule refused it: a tag of a name that is no role, say.
@@ -1436,25 +1436,37 @@ fn answer_write(
         StoreError::NotInTopic(id) => StoreError::NotAQuestion(id),
         error => error,
     })?;
-    if !topic.open {
+    // `{id}` names a question inside the thread, or any post of a
+    // topic whose root is the question. One inside the thread is refused on
+    // its own state, never on its thread's.
+    let named = store.post(id)?;
+    let inside = named.kind == PostKind::Question && named.id != topic.root.id;
+    let state = topic.question_state(match inside {
+        true => &named,
+        false => &topic.root,
+    });
+    let settled = match inside {
+        // An answered one is refused below, as answered.
+        true => !matches!(state, QuestionState::Open | QuestionState::Answered),
+        false => !topic.open,
+    };
+    if settled {
+        let question = if inside { named.id } else { topic.root.id };
         // A card its ticket's close or its role withdrew is told apart from
         // one an answer settled (console-api.md, Errors, 409).
-        let withdrawn = topic
-            .settled_by
-            .as_ref()
-            .is_some_and(|post| crate::store::resolves(post) && post.body.starts_with("Withdrawn"));
-        if withdrawn {
+        if state == QuestionState::Withdrawn {
             return Err(Refusal::coded(
                 409,
                 "withdrawn",
-                &format!("question {} was withdrawn", topic.root.id),
+                &format!("question {question} was withdrawn"),
             ));
         }
-        return Err(StoreError::Settled(topic.root.id).into());
+        return Err(match inside {
+            true => StoreError::QuestionSettled(question),
+            false => StoreError::Settled(question),
+        }
+        .into());
     }
-    // `{id}` names a question inside the thread, or any post of a
-    // topic whose root is the question.
-    let named = store.post(id)?;
     let question = match (named.kind, topic.root.kind) {
         (PostKind::Question, _) => named,
         (_, PostKind::Question) => topic.root.clone(),

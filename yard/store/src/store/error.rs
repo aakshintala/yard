@@ -137,6 +137,8 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("thread {0} is settled already: its question is answered or yardd resolved it")]
     Settled(i64),
+    #[error("question {0} is settled already: it was answered, dismissed, closed or withdrawn")]
+    QuestionSettled(i64),
     /// A post into a topic written against a stale read: `newer` are the
     /// topic's posts after `seen`, `newest` the topic's newest post.
     #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
