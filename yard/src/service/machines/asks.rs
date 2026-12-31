@@ -94,7 +94,7 @@ impl Asks<'_> {
             return refuse("Renting machines isn't ready yet".into());
         }
         match command {
-            HostCommand::Rent { host } => self.rent(host),
+            HostCommand::Rent { host } => self.rent(host, None),
             HostCommand::Sleep { host, now } => self.sleep(host, *now),
             HostCommand::Delete { host } => self.delete(host),
             HostCommand::List => self.list(),
@@ -102,7 +102,9 @@ impl Asks<'_> {
         }
     }
 
-    pub(super) fn rent(&self, host: &str) -> Result<Output, CliError> {
+    /// Ask for a yes to renting `host`'s machine. `billed` is what an hour of
+    /// the one it has costs, when that is above its size's price.
+    pub(super) fn rent(&self, host: &str, billed: Option<f64>) -> Result<Output, CliError> {
         let shown = shown_host(host);
         let Some(wanted) = self.config.hosts.get(host).and_then(|h| h.rented.as_ref()) else {
             return refuse(format!(
@@ -142,6 +144,7 @@ impl Asks<'_> {
             ))
         })?;
         let hourly_price = stated(price.hourly, "the hourly price")?;
+        let hourly_price = billed.map_or(hourly_price, |billed| billed.max(hourly_price));
         let storage_price = stated(price.stopped_monthly, "the price of a stopped machine")?;
         let plan = price.plan.unwrap_or_default();
         let monthly_limit = wanted.monthly_limit_usd.0;

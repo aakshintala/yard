@@ -22,7 +22,7 @@ use crate::service::{Shared, hosts};
 use crate::store::Revoke;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{Card, host_back, host_card};
-use crate::store::machine_asks::{ASLEEP, DELETED, UP, dollars};
+use crate::store::machine_asks::{ASLEEP, DELETED, RentAsk, UP, dollars};
 use crate::store::machines::{MachineWatch, RentedMachine, utc_date};
 use crate::store::{KeepItem, Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
@@ -366,21 +366,38 @@ impl Look<'_> {
         operation: &str,
         call: impl FnOnce(&dyn Rental, &str) -> Result<Machine, Failure>,
     ) -> Result<Result<Machine, Failure>, PassError> {
-        let (store, now) = (self.pass.store, self.pass.now);
         let op = self.begin(operation)?;
         let answer = call(self.rental.as_ref(), &self.id);
-        match &answer {
+        self.answered(op, &answer)?;
+        Ok(answer)
+    }
+
+    /// Close `op` with its answer, when it has one.
+    fn answered(&mut self, op: i64, answer: &Result<Machine, Failure>) -> Result<(), PassError> {
+        let (store, now) = (self.pass.store, self.pass.now);
+        match answer {
             Err(Failure::NoAnswer) => {}
             Err(failure) => store.answer_machine_op(op, &said(failure), now)?,
             Ok(machine) => {
                 store.answer_machine_op(op, &format!("{:?}", machine.state).to_lowercase(), now)?
             }
         }
-        if let Err(Failure::Busy(wait)) = &answer {
+        if let Err(Failure::Busy(wait)) = answer {
             let wait = wait.map_or(BUSY_WAIT, |secs| (secs as i64).saturating_mul(1000));
             self.watch.retry_at = Some(now.saturating_add(wait));
         }
-        Ok(answer)
+        Ok(())
+    }
+
+    /// A start took effect. Saved with the answer that says so: once the call
+    /// is closed, nothing else tells a stop at the deadline from a machine
+    /// that never ran.
+    fn has_started(&mut self) -> Result<(), PassError> {
+        self.watch.started = true;
+        if self.watch.recovery == 1 {
+            self.watch.recovery = 2;
+        }
+        self.save()
     }
 
     fn step(mut self) -> Result<(), PassError> {
@@ -399,6 +416,10 @@ impl Look<'_> {
             read => read,
         };
         self.settle(&read)?;
+        // Setup or a person gave it this one; yard must stop its jobs before.
+        if self.watch.deadline.is_none() {
+            self.watch.deadline = read.as_ref().ok().and_then(Machine::deadline_ms);
+        }
         let state = read.as_ref().map(|machine| machine.state);
         // Setup and deleting move the machine themselves; the pass only keeps
         // it from stopping under them.
@@ -478,12 +499,17 @@ impl Look<'_> {
     /// Close the call whose answer was lost, and the machine's running span,
     /// by what the service says now.
     fn settle(&mut self, read: &Result<Machine, Failure>) -> Result<(), PassError> {
-        let (store, now) = (self.pass.store, self.pass.now);
+        let store = self.pass.store;
         let state = match read {
             Ok(machine) => Some(machine.state),
             Err(Failure::Gone) => None,
             Err(_) => return Ok(()),
         };
+        store.joined(|| self.settle_as(state))
+    }
+
+    fn settle_as(&mut self, state: Option<State>) -> Result<(), PassError> {
+        let (store, now) = (self.pass.store, self.pass.now);
         let op = store.open_machine_op(self.row.id)?;
         if let Some(op) = &op {
             let answer = match state {
@@ -500,7 +526,9 @@ impl Look<'_> {
                     let from = start.as_ref().map_or(now, |op| op.sent_at);
                     store.begin_machine_run(self.row.id, from, self.row.hourly_price)?;
                 }
-                self.watch.started |= start.is_some();
+                if start.is_some() {
+                    self.has_started()?;
+                }
             }
             Some(State::Stopped) | None => {
                 if let Some((run, _)) = run {
@@ -508,7 +536,7 @@ impl Look<'_> {
                 }
                 // It ran until its deadline, unseen.
                 if start.is_some() && self.watch.deadline.is_some_and(|at| at <= now) {
-                    self.watch.started = true;
+                    self.has_started()?;
                 }
             }
             _ => {}
@@ -601,12 +629,30 @@ impl Look<'_> {
         }
     }
 
+    /// Whether the owner has a question open on renting it for at least `price`.
+    fn price_asked(&self, price: f64) -> Result<bool, PassError> {
+        let store = self.pass.store;
+        let Some(open) = store.open_machine_ask(KeepItem::Spend, &self.row.host)? else {
+            return Ok(false);
+        };
+        let ask = RentAsk::from_body(&store.post(open)?.body);
+        Ok(ask.is_some_and(|ask| ask.hourly_price >= price - 1e-9))
+    }
+
     /// Say that the price is above the yes, and ask for a new one.
     fn ask_price(&mut self, price: f64) -> Result<(), PassError> {
         if self.watch.asked_price.is_some_and(|asked| price <= asked) {
             return Ok(());
         }
         let host = shown_host(&self.row.host);
+        if self.pass.rented_in_config(&self.row.host)
+            && !self.price_asked(price)?
+            && let Err(error) = self.pass.asks().rent(&self.row.host, Some(price))
+        {
+            eprintln!("yardd: asking for a new yes for {host}: {error}");
+        }
+        // With no such question, it is asked again at a later look.
+        let asked = self.price_asked(price)?;
         self.tell(
             "price",
             format!(
@@ -615,16 +661,14 @@ impl Look<'_> {
                 dollars(self.row.hourly_price)
             ),
             "Yard does not run it at that price.",
-            "Answer the question on renting it, or delete it.",
+            match asked {
+                true => "Answer the question on renting it, or delete it.",
+                false => "Yard could not ask for a new yes, and tries again. Or delete it.",
+            },
         )?;
-        if self.pass.rented_in_config(&self.row.host)
-            && let Err(error) = self.pass.asks().rent(&self.row.host)
-        {
-            // Asked again at a later look.
-            eprintln!("yardd: asking for a new yes for {host}: {error}");
-            return Ok(());
+        if asked {
+            self.watch.asked_price = Some(price);
         }
-        self.watch.asked_price = Some(price);
         Ok(())
     }
 
@@ -665,18 +709,24 @@ impl Look<'_> {
         self.watch.deadline_moved_at = Some(self.pass.now);
         self.save()?;
         let secs = (deadline / 1000) as u64;
-        match self.send("start", |rental, id| rental.start(id, secs))? {
-            Ok(_) => {
-                let store = self.pass.store;
-                self.watch.started = true;
+        let op = self.begin("start")?;
+        let answer = self.rental.start(&self.id, secs);
+        let store = self.pass.store;
+        store.joined(|| {
+            self.answered(op, &answer)?;
+            if answer.is_ok() {
                 self.watch.up_since = None;
                 self.watch.stopped_at = None;
                 self.watch.retry_at = None;
                 if store.open_machine_run(self.row.id)?.is_none() {
                     store.begin_machine_run(self.row.id, self.pass.now, price)?;
                 }
-                Ok(Start::Sent)
+                self.has_started()?;
             }
+            Ok::<_, PassError>(())
+        })?;
+        match answer {
+            Ok(_) => Ok(Start::Sent),
             Err(Failure::NoAnswer) => Ok(Start::Later),
             Err(failure) => {
                 (self.watch.deadline, self.watch.deadline_moved_at) = before;
@@ -718,9 +768,6 @@ impl Look<'_> {
         };
         match self.start(price)? {
             Start::Sent => {
-                if recovering {
-                    self.watch.recovery = 2;
-                }
                 let text = format!("{host} was started.");
                 Ok(self
                     .pass

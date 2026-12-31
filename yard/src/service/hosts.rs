@@ -458,12 +458,18 @@ pub(crate) fn forget(
             "{host} is not a worker host in [hosts]: there is nothing to forget"
         ));
     }
-    let machine = store.live_rented_machine(host).map_err(read)?;
-    if machine.is_some_and(|machine| machine.wanted == ASLEEP) {
-        return Err(format!(
+    let asleep = || {
+        let machine = store.live_rented_machine(host)?;
+        Ok::<_, StoreError>(machine.is_some_and(|machine| machine.wanted == ASLEEP))
+    };
+    let refused = || {
+        format!(
             "{host} is asleep, not gone, and its disk holds its tickets' work: to give it up, \
              run yard host delete {host}"
-        ));
+        )
+    };
+    if asleep().map_err(read)? {
+        return Err(refused());
     }
     // Held to the end: a worker that registers meanwhile waits, so none
     // renews the lease or takes a job while the tickets are parked.
@@ -484,7 +490,15 @@ pub(crate) fn forget(
     }
     let seen =
         format!("{by} ran yard host forget {host}: the host is gone, and its worktree with it");
-    let tickets = park_lost(store, host, &seen).map_err(read)?;
+    // Read again in the transaction that parks: a sleep asked for since the
+    // first read is seen here, and one asked for from here on waits.
+    let parked = store.atomically(|| match asleep()? {
+        true => Ok(None),
+        false => park_lost(store, host, &seen).map(Some),
+    });
+    let Some(tickets) = parked.map_err(read)? else {
+        return Err(refused());
+    };
     end_lost_jobs(store, shared, host, &format!("yard host forget {host}")).map_err(read)?;
     Ok(tickets)
 }

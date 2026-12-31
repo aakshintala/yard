@@ -1,5 +1,6 @@
 //! Runs the pass over rented machines: one thread for each machine and one for
-//! each service's labels, so a service that hangs holds up only its own.
+//! each service's labels, so a service that hangs holds up only its own, and
+//! that only for the time `machines/bounded.rs` gives a call.
 //!
 //! Edit it for: how often and on which thread a machine is looked at. What a
 //! look does is in `machines/pass.rs`.
@@ -18,6 +19,7 @@ use crate::service::{Lanes, Shared};
 use crate::store::{Store, StoreError};
 use crate::values::clock::Clock;
 
+use super::bounded::{Bounded, Calls, LIMIT};
 use super::pass::{Pass, PassError};
 
 const EVERY: Duration = Duration::from_secs(30);
@@ -34,6 +36,9 @@ pub(crate) struct Watcher {
     pub lanes: Arc<dyn Lanes>,
     pub rental: Box<RentalFor>,
     pub network: Box<NetworkFor>,
+    /// How long a look waits for one answer of a service.
+    pub limit: Duration,
+    calls: Calls,
     /// The looks still running, by name: none is started twice at once.
     running: Mutex<BTreeSet<String>>,
     /// When each service's labels were last found settled.
@@ -70,6 +75,8 @@ impl Watcher {
             lanes,
             rental,
             network,
+            limit: LIMIT,
+            calls: Calls::default(),
             running: Mutex::default(),
             listed: Mutex::default(),
         }
@@ -132,20 +139,31 @@ impl Watcher {
         let running = Running(self.clone(), name);
         Some(named_thread("machine", move || {
             let Running(watcher, name) = &running;
-            if let Err(error) = watcher.look(look) {
+            if let Err(error) = watcher.look(name, look) {
                 eprintln!("yardd: the pass over {name}: {error}");
             }
         }))
     }
 
-    fn look(&self, look: impl FnOnce(&Pass<'_>) -> Result<(), PassError>) -> Result<(), PassError> {
+    fn look(
+        &self,
+        name: &str,
+        look: impl FnOnce(&Pass<'_>) -> Result<(), PassError>,
+    ) -> Result<(), PassError> {
         let config = self.current.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
         look(&Pass {
             store: &store,
             config: &config,
             shared: &self.shared,
-            rental: &|name| (self.rental)(&config, name),
+            rental: &|service| {
+                Some(Arc::new(Bounded {
+                    rental: (self.rental)(&config, service)?,
+                    look: name.to_string(),
+                    calls: self.calls.clone(),
+                    limit: self.limit,
+                }))
+            },
             network: (self.network)(&config),
             stop_jobs: &|ticket, keys| {
                 let stopped = self.lanes.stop_jobs(ticket, Some(keys), &self.shared);

@@ -309,6 +309,30 @@ fn a_start_with_a_lost_answer_is_read_after_a_restart_and_not_sent_again() {
     assert_eq!(runs[0].started_at, START);
 }
 
+/// yardd dies while it stores a start's answer, and is back after the
+/// deadline: the machine ran and was stopped, so it is not started again.
+#[test]
+fn a_start_whose_answer_was_not_stored_is_not_sent_again_after_its_deadline() {
+    let mut world = World::new(UP, "a ticket needs it", State::Stopped);
+    let sql = |text: &str| {
+        testing::connection(&world.store)
+            .execute_batch(text)
+            .unwrap()
+    };
+    sql("CREATE TRIGGER dies BEFORE INSERT ON machine_runs \
+         BEGIN SELECT RAISE(ABORT, 'yardd died'); END");
+    assert!(world.with(|pass| pass.look(HOST)).is_err());
+    sql("DROP TRIGGER dies");
+    world.fake.set_state("m-rented-1", State::Up);
+    world.restart();
+    world.after(AHEAD + MINUTE);
+    assert_eq!(world.sent("start"), 1);
+    assert_eq!(
+        world.wants(),
+        (ASLEEP.into(), "it was stopped at its deadline".into())
+    );
+}
+
 /// Yard may not spend on a price it has not read or got a yes for.
 #[test]
 fn no_machine_starts_without_a_price_within_the_yes() {
@@ -326,7 +350,8 @@ fn no_machine_starts_without_a_price_within_the_yes() {
     assert!(ask.is_some(), "no new yes was asked for");
 }
 
-/// The multiplier a machine is billed at counts as its price too.
+/// The multiplier a machine is billed at counts as its price too, and the
+/// question for a new yes states it.
 #[test]
 fn a_machine_billed_above_its_size_is_not_started() {
     let world = World::new(UP, "a ticket needs it", State::Stopped);
@@ -335,6 +360,12 @@ fn a_machine_billed_above_its_size_is_not_started() {
     world.fake.insert_machine("yard-rented-1".into(), billed);
     world.look();
     assert_eq!(world.sent("start"), 0);
+    let ask = world.store.open_machine_ask(KeepItem::Spend, HOST).unwrap();
+    let ask = world
+        .store
+        .post(ask.expect("no new yes was asked for"))
+        .unwrap();
+    assert!(ask.body.contains("$0.072"), "{}", ask.body);
 }
 
 #[test]
@@ -384,6 +415,23 @@ fn an_unread_price_stops_the_machine_ten_minutes_before_its_deadline() {
     world.look();
     assert_eq!(world.sent("stop"), 0);
     assert_eq!(world.deadline(), START + AHEAD);
+    world.after(MINUTE);
+    assert_eq!(world.sent("stop"), 1);
+    assert_eq!(world.wants().0, ASLEEP);
+}
+
+/// Setup gave the machine its deadline; yard has moved none yet.
+#[test]
+fn an_unread_price_stops_a_machine_from_setup_before_its_first_deadline() {
+    let mut world = World::new(UP, "setup", State::Up);
+    let mut made = machine("m-rented-1", State::Up);
+    made.deadline = Some(((START + HOUR) / 1000).to_string());
+    world.fake.insert_machine("yard-rented-1".into(), made);
+    world.fake.hide_price(true);
+    let _worker = world.connect();
+    world.look();
+    world.after(49 * MINUTE);
+    assert_eq!(world.sent("stop"), 0);
     world.after(MINUTE);
     assert_eq!(world.sent("stop"), 1);
     assert_eq!(world.wants().0, ASLEEP);
@@ -800,7 +848,8 @@ impl crate::service::Lanes for NoLanes {
     }
 }
 
-/// A service that hangs holds up its own machine only.
+/// A service that hangs holds up its own machine only, and that one still
+/// goes to sleep before its deadline.
 #[test]
 fn a_hanging_service_does_not_hold_up_another_host() {
     use crate::StoreConfig;
@@ -821,22 +870,22 @@ fn a_hanging_service_does_not_hold_up_another_host() {
         .unwrap();
     let mut other = row("rented-2", UP, "a ticket");
     other.service = "slow".into();
-    store.create_rented_machine(&other).unwrap();
+    let other = store.create_rented_machine(&other).unwrap();
     let (fast, hung) = (Arc::new(Fake::default()), Arc::new(Fake::default()));
     fast.insert_machine(
         "yard-rented-1".into(),
         machine("m-rented-1", State::Stopped),
     );
-    hung.insert_machine(
-        "yard-rented-2".into(),
-        machine("m-rented-2", State::Stopped),
-    );
+    hung.insert_machine("yard-rented-2".into(), machine("m-rented-2", State::Up));
     let now = crate::ports::clock::Clock::now(clock.as_ref()).0;
     for fake in [&fast, &hung] {
         fake.set_time((now / 1000) as u64);
     }
+    let mut watch = store.machine_watch(other).unwrap();
+    watch.deadline = Some(now + 9 * MINUTE);
+    store.put_machine_watch(other, &watch).unwrap();
     let (one, two) = (fast.clone(), hung.clone());
-    let watcher = Arc::new(Watcher::new(
+    let mut watcher = Watcher::new(
         crate::config::Live::loaded(config, toml::Table::new()),
         clock,
         Arc::new(Shared::new(1)),
@@ -846,7 +895,9 @@ fn a_hanging_service_does_not_hold_up_another_host() {
             _ => Some(one.clone()),
         }),
         Box::new(|_| None),
-    ));
+    );
+    watcher.limit = Duration::from_secs(1);
+    let watcher = Arc::new(watcher);
     let hold = hung.hang();
     let looks = watcher.tick().unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -854,11 +905,16 @@ fn a_hanging_service_does_not_hold_up_another_host() {
         assert!(std::time::Instant::now() < deadline, "held up");
         std::thread::sleep(Duration::from_millis(5));
     }
-    drop(hold);
-    for look in looks {
-        look.join().unwrap();
+    while !looks.iter().all(|look| look.is_finished()) {
+        assert!(std::time::Instant::now() < deadline, "its own look hangs");
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(hung.read("m-rented-2").unwrap().state, State::Starting);
+    let slept = store.rented_machine(other).unwrap().unwrap();
+    assert_eq!(
+        (slept.wanted.as_str(), slept.why.as_str()),
+        (ASLEEP, "slow gave no price in time")
+    );
+    drop(hold);
 }
 
 /// `yard status` says why a host sleeps, and never offers to forget it:
@@ -878,4 +934,41 @@ fn an_asleep_host_shows_its_reason_and_is_not_forgotten() {
     assert!(text.contains("asleep: no ticket for 20 minutes"), "{text}");
     let error = hosts::forget(&store, &config, &shared, HOST, "admin", 0).unwrap_err();
     assert!(error.to_string().contains("asleep"), "{error}");
+}
+
+/// A sleep asked for while a forget is under way is seen before it parks.
+#[test]
+fn a_host_put_to_sleep_during_a_forget_is_not_forgotten() {
+    use crate::StoreConfig;
+    let dir = crate::testing::TempDir::new("machines", "forget");
+    let config = config_in(&dir, &format!("{RENTAL}{}", rented_host(HOST)));
+    let clock = testing::store().1;
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    let id = store
+        .create_rented_machine(&row(HOST, UP, "a ticket needs it"))
+        .unwrap();
+    let ticket = testing::ticket(&store, "t", &[]).id;
+    store.start_run(ticket, HOST).unwrap();
+    let shared = Shared::new(1);
+    let registration = shared.workers.registering(HOST);
+    let held = registration.lock().unwrap();
+    let forgotten = std::thread::scope(|scope| {
+        let forget = scope.spawn(|| {
+            let store = Store::open_configured(&config, clock.clone()).unwrap();
+            hosts::forget(&store, &config, &shared, HOST, "admin", i64::MAX)
+        });
+        // It has read the machine as up once it waits for the registration.
+        let before = std::time::Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(&registration) < 3 {
+            assert!(std::time::Instant::now() < before, "forget never waited");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut machine = store.rented_machine(id).unwrap().unwrap();
+        machine.wanted = ASLEEP.into();
+        store.update_rented_machine(&machine).unwrap();
+        drop(held);
+        forget.join().unwrap()
+    });
+    let error = forgotten.expect_err("its ticket was parked as lost");
+    assert!(error.contains("asleep"), "{error}");
 }

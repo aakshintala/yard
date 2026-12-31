@@ -188,6 +188,10 @@ pub fn create(
             // The cost counts from the send, so a lost answer counts too.
             let op = store.atomically(|| {
                 store.begin_machine_run(id, millis(now), row.hourly_price)?;
+                // The pass keeps the machine within it from its first look on.
+                let mut watch = store.machine_watch(id)?;
+                watch.deadline = Some(millis(deadline));
+                store.put_machine_watch(id, &watch)?;
                 store.begin_machine_op(id, "make", &key, millis(now))
             })?;
             Intent {
