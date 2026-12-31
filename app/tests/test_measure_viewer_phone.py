@@ -76,7 +76,7 @@ class PhoneReport(unittest.TestCase):
         self.assertNotIn("uninstall", command)
         self.assertEqual(json.loads(command[command.index("--environment-variables") + 1]),
                          {"YARD_PAGE_COUNT": "10", "YARD_PAGE_START": "1", "YARD_PAGE_MEASURE": "1"})
-        self.assertEqual(command[-2:], ["bundle", "--show-page-samples"])
+        self.assertEqual(command[-3:], ["bundle", "--", "--show-page-samples"])
 
 
 if __name__ == "__main__":

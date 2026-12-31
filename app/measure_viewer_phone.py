@@ -32,7 +32,7 @@ def launch(device, bundle, count, start):
            "YARD_PAGE_MEASURE": "1"}
     command = ["xcrun", "devicectl", "device", "process", "launch", "--device", device,
                "--terminate-existing", "--console", "--environment-variables", json.dumps(env),
-               bundle, "--show-page-samples"]
+               bundle, "--", "--show-page-samples"]
     try:
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 timeout=25, check=False)
