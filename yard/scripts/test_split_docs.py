@@ -49,6 +49,12 @@ The last word, [cited][far] and [Far].
 
 
 class Reflow(unittest.TestCase):
+    def test_install_guide_links_to_unix_users_section(self):
+        install = SCRIPTS.parent / "deploy/INSTALL.md"
+        link = "../docs/design/identities/unix-users.md#3-unix-users-and-what-protects-what"
+        self.assertIn(f"[identities.md section 3]({link})", install.read_text())
+        self.assertIn("## 3. Unix users and what protects what\n", (install.parent / link.split("#")[0]).read_text())
+
     def test_formerly_deferred_document_is_split_and_incoming_links_follow(self):
         path = "yard/docs/design/pipeline.md"
         text = "# Pipeline\n\n## Steps\n\nFirst sentence. Second sentence.\n"
