@@ -67,8 +67,7 @@ Doctor accepts role/host selectors and reports unknown readiness rather than ass
 Historical heartbeat information remains null when unavailable.
 Contracts, "Role machine reads", and console-api.md own the fields.
 In-memory store/API/command tests cover intended versus actual routes, pending delivery and independent host holds.
-The app's views are built, to read only (t-3060; [app.md](app.md), Role machines).
-Not built: the app's controls for a default, an override or a move.
+The app's views (t-3060) and its controls for a default, an override and a move (t-3256) are built; [app.md](app.md), Role machines.
 Remote placement stays disabled.
 
 ## 1. Placement
