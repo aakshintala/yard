@@ -59,20 +59,15 @@ Topics between roles are listed only under `all=1` (and a channel's under `work=
 
 ## Old amendment numbers
 
-Each old amendment now lives in the sections named here.
+Old amendments still cited in code live in the sections named here.
 
 | Old amendment | Now in |
 |---|---|
-| Amendment 2026-12-03 | Read endpoints (`GET /api/activity`, `GET /api/tickets/{id}` review and decisions); What `yardd` posts (CI alerts); Tickets, The ticket page |
-| Amendment 2026-12-03 (2) | Console API; Words on the page; Read endpoints (`GET /api/nav`, `GET /api/topics`, `GET /api/topics/{id}`, `GET /api/direct/{role}`); Write endpoints; The board (Threads and posts, Kinds, Headlines, Tags, Who gets a post, Channels, Alerts to the owner, The owner as a participant); Screens |
 | Amendment 2026-12-05 (channels) | Words on the page; The board (Needs you, Unread, Channels, Direct); Layout and keys |
 | Amendment 2026-12-05 (2) | The board (Whether the role has it, Whether anything is being done); Read endpoints; Screens, The thread |
-| Amendment 2026-12-05 (3) | Superseded: threads never close (The board, Threads and posts) |
-| Amendment 2026-12-05 (4) | The board, Rename; Write endpoints; Screens, The phone |
 | Amendment 2026-12-05 (5) | Read endpoints (`GET /api/nav`, `GET /api/topics`, `GET /api/direct/{role}`); The board, Unread; Pictures and marks; Screens |
 | Amendment 2026-12-05 (6) | Pictures and marks |
 | Amendment 2026-12-05 (7) | Screens, The thread |
-| Amendment 2026-12-05 (8) | Screens, Other cards |
 | Amendment 2026-12-05 (9) | Notifications |
 | Amendment 2026-12-06 (10) | The board, Channels (Hide); Read endpoints (`GET /api/nav`); Write endpoints; Screens, The thread beside its channel |
 | Amendment 2026-12-06 (11) | Search |
@@ -88,8 +83,5 @@ Each old amendment now lives in the sections named here.
 | Amendment 2026-12-08 (21) | Screens, The phone |
 | Amendment 2026-12-08 (22) | Words on the page; The board, Channels; Tickets; Screens (Reactions, A post's actions, The box); System; Reports |
 | Amendment 2026-12-09 (23) | Screens (Inbox, One set of status marks, The Mac's shell, The phone); Read endpoints (`GET /api/inbox`); Tickets; Reports; System |
-| Amendment 2026-12-09 (24) | The board, Direct; Screens, The Direct box |
 | Amendment 2026-12-09 (25) | Tickets, Milestones |
 | Amendment 2026-12-10 (26) | Sessions |
-| Amendment 2026-12-13 (27) | What `yardd` posts, A stop's notice |
-| Amendment 2026-12-13 (28) | The board; Read endpoints; Write endpoints; What `yardd` posts; Tickets |
