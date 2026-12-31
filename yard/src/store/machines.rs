@@ -108,7 +108,10 @@ impl Store {
 
     /// Change operational facts, without changing the yes.
     pub fn update_rented_machine(&self, m: &RentedMachine) -> Result<(), StoreError> {
-        self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = ?3, why = ?4, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
+        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = ?3, why = ?4, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
+        if n != 1 {
+            return Err(rusqlite::Error::QueryReturnedNoRows.into());
+        }
         Ok(())
     }
 
@@ -199,12 +202,16 @@ impl Store {
     }
 
     /// Return spans clipped to the UTC interval [from, until), without pricing them.
+    /// An empty or reversed interval returns no spans.
     pub fn machine_runs_between(
         &self,
         machine: i64,
         from: i64,
         until: i64,
     ) -> Result<Vec<MachineRun>, StoreError> {
+        if from >= until {
+            return Ok(Vec::new());
+        }
         let mut s = self.conn.prepare("SELECT id, machine, MAX(started_at, ?2), MIN(COALESCE(ended_at, ?3), ?3), hourly_price FROM machine_runs WHERE machine = ?1 AND started_at < ?3 AND (ended_at IS NULL OR ended_at > ?2) ORDER BY started_at, id")?;
         Ok(s.query_map(params![machine, from, until], |r| {
             Ok(MachineRun {

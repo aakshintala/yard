@@ -29,6 +29,10 @@ fn machine() -> RentedMachine {
 fn records_yes_operations_capacity_cost_and_history() {
     let (s, _) = testing::store();
     let mut m = machine();
+    assert!(matches!(
+        s.update_rented_machine(&m),
+        Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    ));
     m.id = s.create_rented_machine(&m).unwrap();
     assert_eq!(s.rented_machine(m.id).unwrap(), Some(m.clone()));
     m.service_id = Some("provider-1".into());
@@ -117,7 +121,21 @@ fn priced_spans_split_across_utc_month_and_price_change() {
         })
         .unwrap();
     let continuous = s.begin_machine_run(second, start, 0.3).unwrap();
+    for (from, until) in [(boundary, boundary), (boundary + 1, boundary - 1)] {
+        assert!(
+            s.machine_runs_between(second, from, until)
+                .unwrap()
+                .is_empty()
+        );
+    }
     s.end_machine_run(continuous, end).unwrap();
+    for (from, until) in [(boundary, boundary), (boundary + 1, boundary - 1)] {
+        assert!(
+            s.machine_runs_between(second, from, until)
+                .unwrap()
+                .is_empty()
+        );
+    }
     assert_eq!(
         s.machine_runs_between(second, start, boundary).unwrap()[0].ended_at,
         Some(boundary)
