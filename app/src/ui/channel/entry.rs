@@ -167,9 +167,12 @@ pub(super) fn entry(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    direct: Option<&str>,
     now: i64,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, thumbs, open, None, now)
+    entry_with(
+        r, whole, origin, nav, k, phone, thumbs, open, direct, None, now,
+    )
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -264,6 +267,7 @@ pub(super) fn entry_with(
     phone: bool,
     thumbs: bool,
     open: &HashSet<u64>,
+    direct: Option<&str>,
     root: Option<(El, bool)>,
     now: i64,
 ) -> El {
@@ -288,7 +292,20 @@ pub(super) fn entry_with(
                 ),
         );
     }
-    head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint));
+    let recipients = crate::ui::conversation::recipients(
+        &r.for_names,
+        &r.fyi,
+        direct,
+        r.kind == "question" && r.needs_you(),
+    );
+    head = head
+        .child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint))
+        .children(
+            recipients
+                .clone()
+                .map(|words| crate::ui::conversation::recipient_text(words, k)),
+        )
+        .flex_wrap();
     let id = r.id;
     // The foot of an entry with no reply: "Show more" when the root is cut, else its last part.
     let foot = move |part: El| {
@@ -439,7 +456,8 @@ pub(super) fn entry_with(
     } else {
         entry
     };
-    crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
+    let label = recipients.map_or_else(|| r.title.clone(), |words| format!("{}, {words}", r.title));
+    crate::ui::post_actions::wrap(at, label, entry, k)
 }
 
 pub(super) fn day_line(words: String, k: &Kit) -> El {

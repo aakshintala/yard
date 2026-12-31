@@ -9,6 +9,52 @@ use crate::ui_tests::{
     runtime, texts, until,
 };
 
+fn root_id(page: &Value) -> u64 {
+    page["topics"][0]["id"].as_u64().unwrap()
+}
+
+#[test]
+fn channel_entry_shows_names_from_its_root_on_both_devices() {
+    let fake = Arc::new(Fake::console());
+    let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(
+        crate::fixtures::topics::THREADS,
+        "work=identities&order=started",
+    ))
+    .unwrap();
+    let mut root = page["topics"].as_array().unwrap()[0].clone();
+    root["for"] = json!(["owner", "unknown-role"]);
+    root["fyi"] = json!(["flywheel"]);
+    page["topics"] = json!([root]);
+    page["next_before"] = Value::Null;
+    fake.serve(
+        "/api/topics?work=identities&state=any&order=started",
+        page.to_string(),
+    );
+    for (size, device) in [(PHONE, "phone"), (WIDE, "mac")] {
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut rt = opened(&fake, size, "channel-identities");
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            let words = texts(&rt);
+            let id = root_id(&page);
+            let label = crate::ui_tests::element(&rt, &format!("acts-entry-{id}"))
+                .and_then(|e| e.accessible_name)
+                .unwrap();
+            assert!(
+                label.contains("to you, unknown-role") && label.contains("fyi flywheel"),
+                "{label}"
+            );
+            assert!(
+                words
+                    .iter()
+                    .any(|w| w.contains("to you, unknown-role") && w.contains("fyi")),
+                "{words:?}"
+            );
+            compare(&mut rt, &format!("recipients-channel-{device}-{theme}"));
+        }
+    }
+}
+
 #[test]
 fn returning_to_a_visited_channel_shows_kept_rows_immediately() {
     let fake = Arc::new(Fake::console());
@@ -779,6 +825,32 @@ fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
         .iter()
         .any(|e| e.focused && e.key.as_deref() == Some("compose-send"));
     assert!(on_send, "the next Tab moves to Send");
+}
+
+#[test]
+fn picking_from_a_restored_panel_uses_the_current_display_name() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["surveyor"]["name"] = json!("Night Owl");
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = opened(&fake, size, "channel-identities");
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        typed(&mut rt, "hello @sur");
+        rt.update(|st, _| {
+            let c = find(st).unwrap();
+            c.draft = Draft::restored(c.draft.saved()).placed(c.place.start());
+            pick(st, Named::Tag("surveyor".into()));
+        });
+        assert_eq!(
+            channel(&mut rt, |c| c.draft.text().to_owned()),
+            "hello @Night Owl "
+        );
+        let sent = channel(&mut rt, |c| c.draft.sending(&c.names));
+        assert_eq!(sent.text, "hello @surveyor");
+        assert_eq!(sent.tags, ["surveyor"]);
+        assert_eq!(sent.work.as_deref(), Some("identities"));
+    }
 }
 
 #[test]

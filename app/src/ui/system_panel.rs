@@ -1,6 +1,6 @@
 //! The System panel (console-api.md, "The System panel"): the "System at a glance" glyph beside
 //! the Settings gear and what it opens over whatever is on screen, a popover from 900 points and
-//! a sheet under it. It holds its own read of `GET /api/system` in the state, so opening it
+//! a sheet under it. It draws the last System read shared with the page; opening it
 //! changes no place. Its Needs attention rows are the System page's (`system_page.rs`).
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
@@ -24,15 +24,15 @@ pub(super) const HOME: &str = "home-glance";
 /// What holds the panel's contents. Opening puts focus here, so Tab goes on into the panel.
 const PANEL: &str = "glance-panel";
 
-/// The panel: whether it is open, and its own read.
+/// The panel's visibility and request state; figures live only in `Last`.
 #[derive(Default)]
 pub(super) struct Open {
-    /// Shown, in whichever of the two shapes the window's width gives it.
     shown: bool,
     sheet: SheetState,
-    read: Read,
-    /// The last read asked for: an answer to an earlier one is dropped.
-    seq: u64,
+    reading: bool,
+    /// The origin and request order of the most recent failed panel read.
+    failed: Option<(String, u64)>,
+    prefetch_started: bool,
 }
 
 impl Open {
@@ -40,19 +40,10 @@ impl Open {
         self.shown
     }
 
-    /// Whether the read for this opening has answered or failed.
     #[cfg(test)]
     pub(super) fn landed(&self) -> bool {
-        self.shown && !matches!(self.read, Read::Loading)
+        self.shown && !self.reading
     }
-}
-
-#[derive(Default)]
-enum Read {
-    #[default]
-    Loading,
-    Ready(Box<client::System>),
-    Failed,
 }
 
 /// The glyph beside the Settings gear, keyed `key`: it opens the panel, or closes it.
@@ -75,7 +66,9 @@ fn toggle(st: &mut State, tx: &mut Tx) {
     }
     st.system_panel.shown = true;
     drop(st.system_panel.sheet.open_at(SheetDetent::Large));
-    refresh(st);
+    if stale(st) {
+        refresh(st);
+    }
     tx.focus_when_shown(PANEL, false);
 }
 
@@ -92,9 +85,7 @@ fn close(st: &mut State) {
     if panel.sheet.is_open() {
         drop(panel.sheet.close());
     }
-    // An answer still on its way is for a panel no longer open.
-    panel.seq += 1;
-    panel.read = Read::Loading;
+    // A read already out remains useful to the next opening and to the System page.
 }
 
 /// Escape closes the popover. The sheet answers its own.
@@ -106,31 +97,105 @@ pub(super) fn escape(st: &mut State) -> bool {
     true
 }
 
-/// Reads System for the panel, which draws no earlier figures meanwhile.
-fn refresh(st: &mut State) {
-    st.system_panel.read = Read::Loading;
-    st.system_panel.seq += 1;
-    let seq = st.system_panel.seq;
-    let Some(origin) = st.kept() else {
-        landed(st, seq, None);
-        return;
+const MAX_AGE: i64 = 60_000;
+
+fn stale(st: &State) -> bool {
+    st.kept()
+        .and_then(|origin| st.last.system_view(&origin))
+        .is_none_or(|(at, _)| (st.device.now)().saturating_sub(at) >= MAX_AGE)
+}
+
+/// A failure matters only until a later successful read of the same origin lands.
+fn failed(st: &State) -> bool {
+    let Some((origin, serial)) = &st.system_panel.failed else {
+        return false;
     };
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
-    if !super::run(st, work, move |st, answer, _| landed(st, seq, answer)) {
-        landed(st, seq, None);
+    st.kept().unwrap_or_default() == *origin
+        && st
+            .last
+            .system_serial(origin)
+            .is_none_or(|kept| kept < *serial)
+}
+
+/// One background read after Home's first lists have landed, never retried here.
+pub(super) fn prefetch(st: &mut State) {
+    if st.system_panel.prefetch_started
+        || st.system_panel.reading
+        || st.signin.restoring()
+        || st.signin.ended()
+        || st.kept().is_none()
+    {
+        return;
+    }
+    if !stale(st) || refresh(st) {
+        st.system_panel.prefetch_started = true;
     }
 }
 
-/// Read `seq` came back, or `None` for none.
-fn landed(st: &mut State, seq: u64, answer: Option<client::System>) {
-    let panel = &mut st.system_panel;
-    if panel.seq != seq {
+/// Wake at the exact expiry while open, and do nothing on a schedule when closed.
+pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let cleared = st.system_panel.failed.is_some() && !failed(st);
+    if cleared {
+        st.system_panel.failed = None;
+    }
+    if !st.system_panel.shown || st.system_panel.reading || failed(st) {
+        return cleared;
+    }
+    if stale(st) {
+        refresh(st);
+        return true;
+    }
+    if let Some((at, _)) = st.kept().and_then(|origin| st.last.system_view(&origin)) {
+        let remaining = (MAX_AGE - (st.device.now)().saturating_sub(at)).max(0);
+        tx.wake_at(now + remaining as f64 / 1000.0);
+    }
+    cleared
+}
+
+/// Start at most one panel or prefetch read. Closing does not cancel it.
+fn refresh(st: &mut State) -> bool {
+    if st.system_panel.reading {
+        return false;
+    }
+    let Some(origin) = st.kept() else {
+        let serial = st.last.start_system();
+        st.system_panel.failed = Some((String::new(), serial));
+        return false;
+    };
+    st.system_panel.failed = None;
+    st.system_panel.reading = true;
+    let at = (st.device.now)();
+    let serial = st.last.start_system();
+    let requested = origin.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &requested).ok();
+    let done_origin = origin.clone();
+    let started = super::run(st, work, move |st, answer, _| {
+        landed(st, &done_origin, at, serial, answer)
+    });
+    if !started {
+        landed(st, &origin, at, serial, None);
+    }
+    started
+}
+
+fn landed(st: &mut State, origin: &str, at: i64, serial: u64, answer: Option<client::System>) {
+    st.system_panel.reading = false;
+    if st.kept().as_deref() != Some(origin) {
         return;
     }
-    panel.read = match answer {
-        Some(sys) => Read::Ready(Box::new(sys)),
-        None => Read::Failed,
-    };
+    match answer {
+        Some(sys) => st.last.keep_system(origin, at, serial, &sys),
+        None => {
+            if st
+                .system_panel
+                .failed
+                .as_ref()
+                .is_none_or(|(old_origin, old_serial)| old_origin != origin || *old_serial < serial)
+            {
+                st.system_panel.failed = Some((origin.to_owned(), serial));
+            }
+        }
+    }
 }
 
 /// Closes the panel and opens the System page.
@@ -462,46 +527,56 @@ fn needs(sys: &client::System, now: i64, k: &Kit) -> Option<El> {
     Some(out)
 }
 
-fn body(read: &Read, now: i64, k: &Kit) -> El {
+fn body(kept: Option<(i64, &client::System)>, failed: bool, now: i64, k: &Kit) -> El {
     let mut head = row().w_full().flex_wrap().center_y().gap(8.0).child(
         text("System")
             .font(super::theme::page_heading(k))
             .color(k.c.text_base)
             .role("heading"),
     );
-    if let Read::Ready(sys) = read {
+    if let Some((at, sys)) = &kept {
         let (word, ink) = match system_page::word(sys, false) {
             "paused" => ("Paused", k.c.warning.fg),
             "stalled" => ("Stalled", k.c.danger.fg),
             _ => ("Running", k.c.success.fg),
         };
         head = head.child(text(word).font(k.ty.ui).color(ink).key("panel-word"));
+        if failed || now.saturating_sub(*at) >= MAX_AGE {
+            head = head.child(
+                text(format!("as of {}", super::when(*at)))
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .key("panel-as-of"),
+            );
+        }
     }
-    let out = col().key("panel-body").w_full().gap(16.0).child(head);
-    let out = match read {
-        Read::Loading => out.child(quiet("Loading", k).key("panel-loading")),
-        Read::Failed => out
-            .child(quiet("Could not read System", k).key("panel-failed"))
-            .child(
-                row().child(
-                    Button::new("Retry")
-                        .variant(ButtonVariant::Outline)
-                        .on_press(|st: &mut State, tx: &mut Tx| {
-                            refresh(st);
-                            // Retry goes with the words it stood under.
-                            tx.focus(PANEL, false);
-                        })
-                        .build(k)
-                        .key("panel-retry"),
-                ),
-            ),
-        Read::Ready(sys) => out
+    let mut out = col().key("panel-body").w_full().gap(16.0).child(head);
+    if let Some((_, sys)) = &kept {
+        out = out
             .children(needs(sys, now, k))
             .child(fuel(&sys.quota, now, k))
-            .child(machines(&sys.hosts, k)),
-    };
+            .child(machines(&sys.hosts, k));
+    } else if failed {
+        out = out.child(quiet("Could not read System", k).key("panel-failed"));
+    } else {
+        out = out.child(quiet("Loading", k).key("panel-loading"));
+    }
+    if failed {
+        out = out.child(
+            row().child(
+                Button::new("Retry")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|st: &mut State, tx: &mut Tx| {
+                        refresh(st);
+                        tx.focus(PANEL, false);
+                    })
+                    .build(k)
+                    .key("panel-retry"),
+            ),
+        );
+    }
     out.child(
-        row().child(
+        row().key("panel-footer").child(
             super::wrapping("Open full page".into(), k, |b| {
                 b.variant(ButtonVariant::Outline).on_press(full_page)
             })
@@ -514,6 +589,7 @@ fn body(read: &Read, now: i64, k: &Kit) -> El {
 pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let panel = &st.system_panel;
     let now = (st.device.now)();
+    let kept = st.kept().and_then(|origin| st.last.system_view(&origin));
     if st.width.get() >= WIDE {
         if !panel.shown {
             return;
@@ -535,7 +611,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
                     .focusable(true)
                     .max_h(tallest)
                     .scroll(ScrollSpec::default())
-                    .child(body(&panel.read, now, k)),
+                    .child(body(kept, failed(st), now, k)),
             )
             .build_overlay(k, layer);
         return;
@@ -554,7 +630,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
                 .focusable(true)
                 .px(16.0)
                 .pb(16.0)
-                .child(body(&panel.read, now, k)),
+                .child(body(kept, failed(st), now, k)),
         )
         .build(k, cx, layer);
 }

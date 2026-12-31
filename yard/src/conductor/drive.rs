@@ -108,6 +108,7 @@ pub(crate) use ci_verdict::{Decider, Posted};
 pub use main_green::{MainSince, check_main_green_add, main_since};
 pub use released::{PortReleases, Releases, check_release_add, first_containing};
 pub use run_ended::{check_run_ended_add, run_end_line, run_unreadable_line};
+mod ci_excerpt;
 mod close;
 mod conditions;
 mod context_full;
@@ -879,15 +880,15 @@ impl Conductor<'_> {
             // record the park is written to: a PR with no check is a wait until
             // the window since the push has run out. A ticket in an overlap
             // wait shows that wait and runs no window, and merges main when
-            // the wait ends (t-991). At the merge step there is no window.
+            // the wait ends (t-991).
             let position = match derived.position {
                 Position::Wait {
                     step: step @ (Step::WaitCi | Step::Merge),
                     on: Wait::Pr(PrWait::NoChecks { mergeable }),
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
-                    None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                    None => {
+                        match self.park_ci_missing(ticket, &facts, step, mergeable, &mut located) {
                             Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
@@ -948,7 +949,6 @@ impl Conductor<'_> {
                             Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
-                    None => derived.position,
                 },
                 position => position,
             };
@@ -1021,24 +1021,28 @@ impl Conductor<'_> {
                 } if self.others.is_some() => {
                     // The check runs git on the worktree: a ticket just moved
                     // here has it made first, not the old host's path (t-1039).
+                    let mut host_checks_started = self.store.monotonic();
                     match self
                         .relocate(&mut located, Step::WaitCi, ticket, &facts)
                         .and_then(|moved| match moved {
                             true => Ok(true),
-                            false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
-                                .map(|()| false),
+                            false => {
+                                host_checks_started = self.store.monotonic();
+                                self.host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
+                                    .map(|()| false)
+                            }
                         }) {
                         Ok(true) => continue,
                         Ok(false) => {
-                            // A host check can take minutes. Queue tracking
-                            // must not act on the snapshot from before it.
-                            // A failed refresh says nothing about the checks.
-                            *last_read = if self.settings().access_only() {
-                                None
-                            } else {
-                                self.read_pr(ticket, &facts).ok().flatten()
-                            };
+                            // A long host check makes the snapshot too stale for
+                            // queue tracking; a failed refresh says nothing.
+                            if self.settings().access_only() {
+                                *last_read = None;
+                            } else if self.store.monotonic().saturating_sub(host_checks_started)
+                                >= Duration::from_secs(10)
+                            {
+                                *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            }
                             Outcome::Wait {
                                 step: Step::WaitCi,
                                 on: Wait::ChecksPending,

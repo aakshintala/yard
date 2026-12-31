@@ -12,7 +12,8 @@ ran it (a libtest line `test <name> ... `) or chose every test
 
 Measure 6, the whole local check's time per host, and its parts: every check
 job's wall time (`ended_at - started_at`), and the `local-check: <part> ok|failed
-<N>s` and `local-check: total ...` lines scripts/local-check.sh writes to its log.
+<N>s` and `local-check: total ...` lines the tracked lane check writes to its log.
+Historical logs in the same format remain readable.
 
 A job's log is the path the store holds; --log-root reads each from that
 directory by its file name instead, for a store copied off its host. Prints

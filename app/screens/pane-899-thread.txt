@@ -5,25 +5,25 @@ thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-more "" 839 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 899 482 bg=#e0e0e0 ink=#202020
-thread-top "" 16 288 867 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 406 316 88 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 344 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 352 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 344 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 84 348 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 366 829 22 bg=#e0e0e0 ink=#202020
-tick-75 "" 321 374 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
-- "Reply" 39 414 29 12 bg=#e0e0e0 ink=#202020
-- "Coordinator" 54 406 74 20 bg=#e0e0e0 ink=#202020
-- "12:00" 134 410 28 12 bg=#e0e0e0 ink=#808080
-- "Merged." 54 428 829 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 477 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 16 469 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 477 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 469 24 20 bg=#e0e0e0 ink=#202020
-- "12:01" 84 473 26 12 bg=#e0e0e0 ink=#808080
-- "Good.\u{a0}\u{e000}" 54 491 829 22 bg=#e0e0e0 ink=#202020
-- "Selected machine for Surveyor, Switchyard, Flywheel: lane-host" 16 534 867 12 bg=#e0e0e0 ink=#606060
+thread-top "" 16 321 867 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 406 349 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 377 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 385 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 377 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 84 381 26 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 115 381 59 12 bg=#e0e0e0 ink=#606060
+- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 399 829 22 bg=#e0e0e0 ink=#202020
+tick-75 "" 321 407 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 39 447 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 439 74 20 bg=#e0e0e0 ink=#202020
+- "12:00" 134 443 28 12 bg=#e0e0e0 ink=#808080
+- "Merged." 54 461 829 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 510 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 502 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 510 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 502 24 20 bg=#e0e0e0 ink=#202020
+- "12:01" 84 506 26 12 bg=#e0e0e0 ink=#808080
+- "Good.\u{a0}\u{e000}" 54 524 829 22 bg=#e0e0e0 ink=#202020
 reply "" 18 617 863 51 bg=#e0e0e0 ink=#808080
 send "" 825 668 44 44 bg=#a0a0a0 ink=#e0e0e0 label="Send"
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000

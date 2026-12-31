@@ -22,7 +22,6 @@ use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::client::Http;
 use crate::client::{Fetch, ReadError};
 use crate::flags::Flags;
@@ -154,10 +153,12 @@ mod owner_cards;
 #[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
-#[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
+mod page_frame;
+#[cfg(feature = "page-viewer")]
 pub mod page_viewer;
 mod pause;
 mod phone_box;
+mod placement;
 mod places;
 mod post_actions;
 mod pull;
@@ -197,8 +198,6 @@ mod foot_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
-mod sample_tests;
-#[cfg(test)]
 mod system_layout_tests;
 #[cfg(test)]
 mod system_tabs_tests;
@@ -209,13 +208,6 @@ pub(crate) mod system_tests;
 pub const APP_ID: &str = "dev.yard.app";
 /// The settings key of the kept origin.
 const ORIGIN: &str = "origin";
-
-/// Keeps `origin` in `prefs`, as an address that passed is kept: the next State opens on Home.
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn keep_origin(prefs: &mut Prefs, origin: &str) {
-    // Prefs held in memory, where a set cannot fail.
-    let _ = crate::prefs::set(prefs, ORIGIN, &origin.to_owned());
-}
 
 /// From this width the window is the left column, the main column and the rail (Amendment
 /// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
@@ -237,10 +229,7 @@ use state::stack;
 
 /// The state `AppSpec` names; `app_with`'s `init` takes its place.
 fn launch() -> State {
-    #[cfg(not(target_arch = "wasm32"))]
     let (fetch, prefs) = (Arc::new(Http::new()), Prefs::open(APP_ID));
-    #[cfg(target_arch = "wasm32")]
-    let (fetch, prefs) = (Arc::new(crate::sample::Sample), crate::sample::prefs());
     State::new(fetch, prefs, Device::this(), None)
 }
 
@@ -249,10 +238,6 @@ fn launch() -> State {
 const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn keep_clock_fresh(handle: AppHandle<State>) {
-    // A browser has no threads; the web build's times do not refresh by themselves yet.
-    if cfg!(target_arch = "wasm32") {
-        return;
-    }
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(CLOCK_TICK);
@@ -274,7 +259,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            system_panel::escape(st)
+            placement::escape(st)
+                || system_panel::escape(st)
                 || thread::subscribers::escape(st)
                 || thread::rail::escape(st)
                 || sheet::escape(st)
@@ -288,7 +274,7 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 pub(crate) fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     app_with(fetch, prefs, device, Flags::default())
 }

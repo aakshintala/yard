@@ -93,7 +93,7 @@ impl Machines {
     /// Whether "is working" or "is waiting to start" alone would mislead: it waits on a machine,
     /// a stop or a hold, its state is not known, it runs elsewhere than selected, or a message to
     /// a session that has started has not arrived.
-    fn needs_words(&self) -> bool {
+    pub(crate) fn needs_words(&self) -> bool {
         let state = self.state.as_deref().unwrap_or_default();
         let elsewhere = state != "ended"
             && self.actual_host.is_some()

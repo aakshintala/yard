@@ -53,6 +53,90 @@ fn whole_and_split_repo_load_and_reload_without_changing_settings() {
 }
 
 #[test]
+fn policy_settings_load_only_when_they_can_be_enforced() {
+    let dir = crate::testing::TempDir::new("repos-d", "policy");
+    let full = testing::full("yard.db") + super::PIPELINE_LINT;
+    let parse = |policy: &str| {
+        let base = full.replace("added_checks = []\n", "");
+        let source = if policy.contains("required_checks =") {
+            base.replace("required_checks = [\"ci\"]\n", "")
+        } else {
+            base
+        };
+        let text = source.replace(
+            "[repos.\"example/widgets\"]\n",
+            &format!("[repos.\"example/widgets\"]\n{policy}\n"),
+        );
+        Config::parse(&text, dir.path())
+    };
+    let config = parse("added_checks = [{ name = \"extra\", decision = \"D-1-1\" }]\nmerge_approval = \"none\"\non = true").unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].all_required_checks(),
+        ["ci", "extra"]
+    );
+    for (policy, expected) in [
+        ("review = \"different\"", "cannot carry it out yet"),
+        ("review = \"prefer_different\"", "cannot carry it out yet"),
+        ("review = \"off\"", "cannot carry it out yet"),
+        ("merge_approval = \"owner\"", "cannot carry it out yet"),
+        ("on = false", "cannot carry it out yet"),
+        ("review = \"bad\"", "review must be"),
+        ("merge_approval = \"bad\"", "merge_approval must be"),
+        (
+            "added_checks = [{ name = \" \", decision = \"D-1-1\" }]",
+            "added_checks",
+        ),
+        (
+            "added_checks = [{ name = \"x\", decision = \"D-1-1\" }, { name = \"x\", decision = \"D-1-2\" }]",
+            "added_checks",
+        ),
+        (
+            "required_checks = [\"x\"]\nadded_checks = [{ name = \"x\", decision = \"D-1-1\" }]",
+            "added_checks",
+        ),
+        ("added_checks = [{ name = \"x\" }]", "decision"),
+        (
+            "ci_verdict = \"strict\"\nadded_checks = [{ name = \"x\", decision = \"D-1-1\" }]",
+            "added_checks",
+        ),
+    ] {
+        let error = parse(policy).unwrap_err().to_string();
+        assert!(error.contains(expected), "{policy}: {error}");
+    }
+}
+
+#[test]
+fn no_ci_refuses_incompatible_settings_and_yards_own_repo() {
+    let dir = crate::testing::TempDir::new("repos-d", "no-ci");
+    let base = (testing::full("yard.db") + super::PIPELINE_LINT)
+        .replace("required_checks = [\"ci\"]\n", "")
+        .replace("added_checks = []\n", "");
+    let config = |policy: &str| {
+        base.replace(
+            "[repos.\"example/widgets\"]\n",
+            &format!("[repos.\"example/widgets\"]\nno_ci = true\n{policy}\n"),
+        )
+    };
+    let good = config("");
+    assert!(Config::parse(&good, dir.path()).unwrap().repos["example/widgets"].no_ci);
+    for policy in [
+        "required_checks = [\"ci\"]",
+        "added_checks = [{ name = \"ci\", decision = \"D-1-1\" }]",
+        "ci_verdict = \"strict\"",
+    ] {
+        let error = Config::parse(&config(policy), dir.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no_ci"), "{policy}: {error}");
+    }
+    let tools = format!("{good}\n[tools]\nrepo = \"example/widgets\"\n");
+    assert!(Config::parse(&tools, dir.path()).unwrap().repos["example/widgets"].no_ci);
+    let own = good.replace("[service]\n", "[service]\nown_repo = \"example/widgets\"\n");
+    let error = Config::parse(&own, dir.path()).unwrap_err().to_string();
+    assert!(error.contains("`no_ci` on example/widgets: yard deploys itself from it, and picks a commit by its finished CI run"), "{error}");
+}
+
+#[test]
 fn conflicts_bad_names_and_file_order_are_reported() {
     let dir = crate::testing::TempDir::new("repos-d", "errors");
     let path = dir.path().join("yard.toml");

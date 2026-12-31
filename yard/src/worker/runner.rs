@@ -44,6 +44,7 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 
 mod cargo;
+mod clones;
 mod edit;
 mod git;
 mod lifecycle;
@@ -468,6 +469,12 @@ impl Runner {
                 sha,
                 github_token,
             } => (id, self.tools_tree(&repo, &sha, github_token)),
+            Message::CloneRepo {
+                id,
+                repo,
+                github_token,
+            } => (id, self.clone_repo(&repo, github_token)),
+            Message::RemoveClone { id, repo } => (id, self.remove_clone(&repo)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
             Message::Retool { id, key, to } => {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
@@ -530,6 +537,12 @@ impl Runner {
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)
+            }
+            super::protocol::CacheCall::Sweep { caps, held } => {
+                let held =
+                    |repo: &str, slot: u32| held.iter().any(|(r, s)| r == repo && *s == slot);
+                let removed = slots::sweep_over_cap(&self.config.worktrees, &caps, &held);
+                serde_json::to_value(removed)
             }
             super::protocol::CacheCall::Expire {
                 repo,

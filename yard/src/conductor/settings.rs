@@ -98,11 +98,16 @@ impl<'a> Settings<'a> {
             .unwrap_or_default()
     }
 
+    /// Whether an empty list of checks on the pushed head is sufficient.
+    pub(crate) fn no_ci(&self) -> bool {
+        self.repo().is_some_and(|repo| repo.no_ci)
+    }
+
     /// The checks every head gets: one GitHub lists no check for is
     /// pending. None: no check is required.
     pub(crate) fn required_checks(&self) -> Vec<String> {
         self.repo()
-            .map(|repo| repo.required_checks.clone())
+            .map(|repo| repo.all_required_checks())
             .unwrap_or_default()
     }
 

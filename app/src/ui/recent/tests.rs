@@ -1,0 +1,1318 @@
+//! Tests for Recent.
+
+use super::*;
+use crate::fixtures::Fake;
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, click, compare, drawing, has, home_settled, kept, rect, runtime, texts, until,
+};
+use std::sync::Arc;
+
+fn open_page(fake: &Arc<Fake>, size: (f32, f32), theme: rune::ColorScheme) -> rune::Runtime<State> {
+    for id in [11, 12, 14] {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
+                .unwrap();
+        thread["id"] = id.into();
+        thread["standing"] = false.into();
+        fake.serve(&format!("/api/topics/{id}"), thread.to_string());
+    }
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(move |st, _| {
+        st.theme = theme;
+        home::refresh(st);
+    });
+    until(&mut rt, home_settled);
+    rt.update(|st, _| open(st));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    rt
+}
+
+#[test]
+fn seen_write_updates_recent_row_before_refresh() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    assert!(has(&rt, "recent-unread-11"));
+    fake.hold_reads("/api/recent");
+    click(&mut rt, "unread-11");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 11),
+    );
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/topics/11/seen"))
+    });
+    for _ in 0..100 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(
+        !has(&rt, "recent-unread-11"),
+        "seen write succeeded but Recent is still unread"
+    );
+    fake.release_reads();
+}
+
+#[test]
+fn seen_after_leaving_thread_updates_reopened_recent_kept_copy() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    fake.hold_writes();
+    click(&mut rt, "unread-11");
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/topics/11/seen"))
+    });
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "recent-unread-11"));
+    fake.release_writes();
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+    assert!(!has(&rt, "recent-unread-11"));
+    rt.update(|st, _| {
+        super::super::back(st);
+        open(st);
+    });
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "unread-11"));
+    assert!(
+        !has(&rt, "recent-unread-11"),
+        "reopened Recent must draw the kept read row"
+    );
+    fake.release_reads();
+}
+
+#[test]
+fn pending_page_keeps_seen_row_read_after_scrolling_to_top() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    let seed = page["topics"][0].clone();
+    for id in 100..120 {
+        let mut row = seed.clone();
+        row["id"] = id.into();
+        page["topics"].as_array_mut().unwrap().push(row);
+    }
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let [x, y, w, h] = rect(&rt, "recent-list");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -80.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.scroll_offset_f64("recent-list").unwrap().1 > 1.0);
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy && r.pending.is_some()),
+    );
+    fake.hold_reads("/api/recent");
+    click(&mut rt, "unread-11");
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(!has(&rt, "recent-unread-11"));
+    let [x, y, w, h] = rect(&rt, "recent-list");
+    rt.wheel(x + w / 2.0, y + h / 2.0, 10000.0);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.scroll_offset_f64("recent-list").unwrap().1 <= 1.0);
+    assert!(has(&rt, "unread-11"));
+    assert!(
+        !has(&rt, "recent-unread-11"),
+        "pending page must retain the read state"
+    );
+    fake.release_reads();
+}
+
+#[test]
+fn seen_write_updates_the_recent_row_beside_the_thread_on_mac() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    assert!(has(&rt, "recent-unread-11"));
+    click(&mut rt, "unread-11");
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+    assert!(has(&rt, "unread-11"));
+    assert!(!has(&rt, "recent-unread-11"));
+    fake.release_reads();
+}
+
+#[test]
+fn older_recent_answer_cannot_undo_seen_but_newer_post_is_unread() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_next_read("/api/recent", page.to_string());
+    let asked = fake
+        .asked()
+        .iter()
+        .filter(|url| url.ends_with("/api/recent"))
+        .count();
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(&mut rt, |_| {
+        fake.asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/recent"))
+            .count()
+            > asked
+    });
+    click(&mut rt, "unread-11");
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+    // The held answer is old; a read started after the write must see the write.
+    page["topics"][3]["unread"] = false.into();
+    fake.serve("/api/recent", page.to_string());
+    // Keep a return refresh from masking the held answer before we inspect it.
+    fake.hold_reads("/api/recent");
+    fake.release_next_read();
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, screen)| matches!(screen, Screen::Recent(r) if !r.busy))
+    });
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "unread-11"));
+    assert!(!has(&rt, "recent-unread-11"));
+    page["topics"][3]["last_id"] = 1000.into();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    fake.release_reads();
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    assert!(has(&rt, "recent-unread-11"));
+}
+
+#[test]
+fn failed_seen_write_does_not_make_the_row_read() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(500, r#"{"error":"no"}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    let ran = rt.state.ran;
+    click(&mut rt, "unread-11");
+    until(&mut rt, |st| st.ran > ran);
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "recent-unread-11"));
+    fake.release_reads();
+}
+
+#[test]
+fn direct_conversation_seen_updates_its_recent_row() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][0]["id"] = 90.into();
+    page["topics"][0]["last_id"] = 91.into();
+    page["topics"][0]["direct_role"] = "coordinator".into();
+    page["topics"][0]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    click(&mut rt, "unread-90");
+    until(&mut rt, |st| st.last.recent_written(KEPT, 90) > 0);
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(!has(&rt, "recent-unread-90"));
+    fake.release_reads();
+}
+
+#[test]
+fn marking_an_open_thread_unread_restores_its_recent_row() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    click(&mut rt, "unread-11");
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+    let version = rt.state.last.recent_written(KEPT, 11);
+    rt.update(|st, _| super::super::thread::menu::mark_unread(st, 11));
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > version);
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "recent-unread-11"));
+    fake.release_reads();
+}
+
+#[test]
+fn earlier_seen_answer_does_not_clear_a_newer_unread_mark() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    fake.hold_writes();
+    click(&mut rt, "unread-11");
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/api/topics/11/seen"))
+    });
+    rt.update(|st, _| written(st, KEPT, 11, None));
+    let version = rt.state.last.recent_written(KEPT, 11);
+    let ran = rt.state.ran;
+    fake.release_writes();
+    until(&mut rt, |st| st.ran > ran);
+    assert_eq!(rt.state.last.recent_written(KEPT, 11), version);
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "recent-unread-11"));
+    fake.release_reads();
+}
+
+#[test]
+fn scrolled_refresh_updates_unread_without_reordering_or_losing_kept_state() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut page: serde_json::Value =
+            serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        let seed = page["topics"][0].clone();
+        for id in 100..120 {
+            let mut row = seed.clone();
+            row["id"] = id.into();
+            page["topics"].as_array_mut().unwrap().push(row);
+        }
+        page["topics"][3]["unread"] = true.into();
+        fake.serve("/api/recent", page.to_string());
+        let mut rt = open_page(&fake, size, rune::ColorScheme::Light);
+        let [x, y, w, h] = rect(&rt, "recent-list");
+        rt.wheel(x + w / 2.0, y + h / 2.0, -80.0);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.scroll_offset_f64("recent-list").unwrap().1 > 1.0);
+        page["topics"][1]["unread"] = false.into();
+        page["topics"][3]["last_id"] = 1000.into();
+        page["topics"].as_array_mut().unwrap().reverse();
+        fake.serve("/api/recent", page.to_string());
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+        );
+        let Screen::Recent(r) = rt.state.top() else {
+            unreachable!()
+        };
+        assert_eq!(
+            &rows(r).iter().map(|x| x.0).collect::<Vec<_>>()[..4],
+            &[14, 13, 12, 11]
+        );
+        assert!(!r.page.as_ref().unwrap().topics[1].unread);
+        assert!(!rt.state.last.recent(KEPT).unwrap().topics[1].unread);
+        assert!(r.pending.is_some());
+        rt.update(|st, _| written(st, KEPT, 11, Some((91, false))));
+        let Screen::Recent(r) = rt.state.top() else {
+            unreachable!()
+        };
+        assert!(
+            r.page.as_ref().unwrap().topics[3].unread,
+            "a newer pending post stays unread"
+        );
+        assert!(rt.state.last.recent(KEPT).unwrap().topics[3].unread);
+    }
+}
+
+#[test]
+fn scrolled_unread_filter_drops_rows_that_a_recent_refresh_says_are_read() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut page: serde_json::Value =
+            serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+        let seed = page["topics"][0].clone();
+        let mut unread = Vec::new();
+        let mut topics = Vec::new();
+        for id in 100..120 {
+            let mut row = seed.clone();
+            row["id"] = id.into();
+            row["last_id"] = id.into();
+            row["unread"] = true.into();
+            topics.push(row);
+            unread.push(serde_json::json!({"id":id,"title":format!("Thread {id}"),"last_at":id,"last_id":id,"last":{"by":"design","line":"Message"}}));
+        }
+        page["topics"] = topics.into();
+        fake.serve("/api/recent", page.to_string());
+        fake.serve(
+            "/api/inbox",
+            serde_json::json!({"unread":unread,"needs":[]}).to_string(),
+        );
+        let mut rt = open_page(&fake, size, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        assert!(texts(&rt).contains(&"20".to_owned()));
+        let [x, y, w, h] = rect(&rt, "recent-unread-list");
+        rt.wheel(x + w / 2.0, y + h / 2.0, -80.0);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.scroll_offset_f64("recent-unread-list").unwrap().1 > 1.0);
+        page["topics"][1]["unread"] = false.into();
+        fake.serve("/api/recent", page.to_string());
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+        );
+        assert!(texts(&rt).contains(&"19".to_owned()));
+        let Screen::Recent(r) = rt.state.top() else {
+            unreachable!()
+        };
+        assert!(!rows(r).iter().any(|row| row.0 == 101));
+        rt.update(|st, _| sync_inbox(st));
+        let Screen::Recent(r) = rt.state.top() else {
+            unreachable!()
+        };
+        assert!(
+            !rows(r).iter().any(|row| row.0 == 101),
+            "the same Home snapshot must not restore it"
+        );
+    }
+}
+
+#[test]
+fn unread_filter_combines_needs_without_counting_parks_twice() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/inbox", r##"{"mark":0,"unread":[{"id":14,"title":"Other","last_at":10,"last_id":14,"last":{"by":"design","line":"Other"}}],"needs":[{"id":11,"title":"Need","kind":"question","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"},{"kind":"park","title":"Park","unread":true},{"id":14,"title":"Other","unread":true,"last_at":10,"last_id":14,"last":"Other","last_from":"design"}]}"##);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][0]["unread"] = true.into();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-unread");
+    assert!(has(&rt, "unread-11") && has(&rt, "unread-14"));
+    assert!(texts(&rt).contains(&"2".to_owned()));
+    fake.fail_reads("/api/inbox", Some(500));
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    assert!(
+        has(&rt, "unread-11") && has(&rt, "unread-14"),
+        "a later failure keeps the rows"
+    );
+    assert_eq!(
+        match rt.state.top() {
+            Screen::Recent(r) => rows(r),
+            _ => unreachable!(),
+        }
+        .iter()
+        .map(|r| r.0)
+        .collect::<Vec<_>>(),
+        [11, 14]
+    );
+    click(&mut rt, "unread-11");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 11),
+    );
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(matches!(rt.state.top(), Screen::Recent(r) if r.filter == Filter::Unread));
+    assert!(!has(&rt, "unread-11"));
+    assert!(has(&rt, "unread-14"));
+    assert!(texts(&rt).contains(&"1".to_owned()));
+}
+
+#[test]
+fn back_from_a_thread_keeps_the_filter_scrolled_where_it_was() {
+    let fake = Arc::new(Fake::console());
+    let unread: Vec<_> = (100..130)
+        .map(|id| {
+            serde_json::json!({"id": id, "title": "Row", "last_at": 10, "last_id": id,
+                "last": {"by": "design", "line": "Words"}})
+        })
+        .collect();
+    fake.serve(
+        "/api/inbox",
+        serde_json::json!({"needs": [], "unread": unread}).to_string(),
+    );
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-unread");
+    let [x, y, w, h] = rect(&rt, "recent-unread-list");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -200.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let before = rt.scroll_offset_f64("recent-unread-list").unwrap().1;
+    assert!(before > 1.0, "the list really scrolled");
+    click(&mut rt, "unread-123");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 123),
+    );
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(matches!(rt.state.top(), Screen::Recent(r) if r.filter == Filter::Unread));
+    let after = rt.scroll_offset_f64("recent-unread-list").unwrap().1;
+    assert!(
+        (after - before).abs() < 1.0,
+        "Back kept {before}, got {after}"
+    );
+}
+
+#[test]
+fn unread_empty_and_failed_reads_are_distinct() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/inbox", r#"{"needs":[],"unread":[]}"#);
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-unread");
+    assert!(texts(&rt).contains(&"All read.".to_owned()));
+    assert!(!has(&rt, "recent-mark-all-read"));
+    assert!(texts(&rt).contains(&"Unread".to_owned()));
+
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/inbox", Some(500));
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-unread");
+    assert!(texts(&rt).contains(&"Unread could not be read.".to_owned()));
+    fake.fail_reads("/api/inbox", None);
+    click(&mut rt, "recent-unread-retry");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if r.unread.is_some()),
+    );
+    assert!(!texts(&rt).contains(&"Unread could not be read.".to_owned()));
+}
+
+#[test]
+fn a_first_home_read_that_fails_under_recent_leaves_loading() {
+    // The nav fails last, then first.
+    for held in [&["/api/nav"][..], &["/api/needs-you", "/api/inbox"]] {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/", Some(500));
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        // All but the last of the failures after which Home says yard is down.
+        for _ in 0..2 {
+            rt.update(|st, _| home::refresh(st));
+            until(&mut rt, home_settled);
+        }
+        fake.hold_reads(held[0]);
+        for path in &held[1..] {
+            fake.hold_reads_also(path);
+        }
+        rt.update(|st, _| {
+            home::refresh(st);
+            open(st);
+        });
+        click(&mut rt, "recent-filter-unread");
+        // What is not held has failed.
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(texts(&rt).contains(&"Loading".to_owned()), "{held:?}");
+        fake.release_reads();
+        until(&mut rt, home_settled);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            texts(&rt).contains(&"Unread could not be read.".to_owned()),
+            "{held:?}: {:?}",
+            texts(&rt)
+        );
+        click(&mut rt, "recent-filter-needs");
+        assert!(has(&rt, "needs-try-again"), "{held:?}: {:?}", texts(&rt));
+    }
+}
+
+#[test]
+fn unread_mark_all_uses_inbox_write_and_leaves_needs_you() {
+    let fake = Arc::new(Fake::console());
+    let needs = r#"{"needs":[{"id":11,"title":"Need","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"}],"unread":[]}"#;
+    fake.serve("/api/inbox", r#"{"needs":[{"id":11,"title":"Need","unread":true,"last_at":20,"last_id":11,"last":"Need","last_from":"design"}],"unread":[{"id":14,"title":"Other","last_at":10,"last_id":14,"last":{"by":"design","line":"Other"}}]}"#);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][0]["unread"] = true.into();
+    page["topics"][3]["unread"] = true.into();
+    fake.serve("/api/recent", page.to_string());
+    fake.answer_writes(200, r#"{"ok":true,"marked":1}"#);
+    fake.after_write("POST /api/seen?in=inbox", "/api/inbox", needs);
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-unread");
+    click(&mut rt, "recent-mark-all-read");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if unread_rows(r).len() == 1),
+    );
+    assert!(has(&rt, "unread-11"));
+    assert!(!has(&rt, "unread-14"));
+    assert_eq!(
+        fake.written()
+            .iter()
+            .filter(|(_, url, _)| url.contains("/api/seen?in=inbox"))
+            .count(),
+        1
+    );
+    assert!(texts(&rt).contains(&"1".to_owned()));
+}
+
+#[test]
+fn the_list_preserves_order_and_distinguishes_read_rows_and_direct_targets() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let ids = match rt.state.top() {
+        Screen::Recent(r) => rows(r),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        ids.iter().map(|r| r.0).collect::<Vec<_>>(),
+        [14, 13, 12, 11]
+    );
+    assert!(has(&rt, "unread-14") && has(&rt, "unread-13"));
+    assert!(!has(&rt, "recent-unread-14") && has(&rt, "recent-unread-13"));
+    let page = match rt.state.top() {
+        Screen::Recent(r) => r.page.as_ref().unwrap(),
+        _ => unreachable!(),
+    };
+    assert!(page.topics[2].thread.direct_thread.is_none());
+    assert!(page.topics[3].thread.direct_role.is_none());
+    click(&mut rt, "unread-14");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 14),
+    );
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "unread-14"), "read threads stay in Recent");
+}
+
+#[test]
+fn recent_draws_on_phone_and_mac_in_both_themes() {
+    for (size, width, theme, mode) in [
+        (PHONE, "phone", rune::ColorScheme::Light, "light"),
+        (PHONE, "phone", rune::ColorScheme::Dark, "dark"),
+        (MAC, "mac", rune::ColorScheme::Light, "light"),
+        (MAC, "mac", rune::ColorScheme::Dark, "dark"),
+        ((320.0, 568.0), "narrow", rune::ColorScheme::Light, "light"),
+    ] {
+        let fake = Arc::new(Fake::console());
+        // Each thread of Needs you is in the Inbox's read too, as yardd gives it.
+        let needs: serde_json::Value =
+            serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        let mut inbox: serde_json::Value =
+            serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+        let mut topics = needs["topics"].clone();
+        for t in topics.as_array_mut().unwrap() {
+            t["last_from"] = t["from"].clone();
+        }
+        inbox["needs"] = topics;
+        fake.serve("/api/inbox", inbox.to_string());
+        let mut rt = open_page(&fake, size, theme);
+        if size.0 < super::super::WIDE {
+            assert!(rect(&rt, "bar-home")[0] < rect(&rt, "bar-recent")[0]);
+            assert!(rect(&rt, "bar-recent")[0] < rect(&rt, "bar-tickets")[0]);
+        }
+        compare(&mut rt, &format!("recent-{width}-{mode}"));
+        click(&mut rt, "recent-filter-unread");
+        compare(&mut rt, &format!("recent-unread-{width}-{mode}"));
+        click(&mut rt, "recent-filter-needs");
+        for id in [2, 1, 215] {
+            assert!(has(&rt, &format!("recent-needs-you-{id}")), "a Recent row");
+        }
+        compare(&mut rt, &format!("recent-needs-{width}-{mode}"));
+    }
+}
+
+#[test]
+fn a_needs_you_row_without_the_inbox_read_names_no_writer_and_is_not_muted() {
+    let fake = Arc::new(Fake::console());
+    let mut body: serde_json::Value =
+        serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+    for topic in body["topics"].as_array_mut().unwrap() {
+        topic.as_object_mut().unwrap().remove("last_from");
+        topic.as_object_mut().unwrap().remove("unread");
+    }
+    fake.serve("/api/needs-you", body.to_string());
+    fake.fail_reads("/api/inbox", Some(500));
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-needs");
+    let elements = rt.elements();
+    // Thread 2 of the fixture was asked by switchyard, who may not have written last.
+    assert!(!has(&rt, "recent-unread-2"));
+    assert!(!elements.iter().any(|e| e.path.contains("unread-2/")
+        && e.text.as_deref().is_some_and(|t| t.contains("Switchyard"))));
+    let colour = |found: &dyn Fn(&str, Option<&str>) -> bool| {
+        elements
+            .iter()
+            .find(|e| found(&e.path, e.text.as_deref()))
+            .and_then(|e| e.text_color)
+            .unwrap()
+            .hex()
+    };
+    let preview = colour(&|path, _| path.ends_with("unread-latest-2"));
+    assert_eq!(preview, colour(&|_, text| text == Some("Recent")));
+}
+
+#[test]
+fn a_needs_you_fallback_shows_the_latest_writer_and_unread_dot() {
+    let fake = Arc::new(Fake::console());
+    let mut body: serde_json::Value =
+        serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+    body["topics"][0]["unread"] = true.into();
+    fake.serve("/api/needs-you", body.to_string());
+    fake.fail_reads("/api/inbox", Some(500));
+    fake.serve("/api/recent", r#"{"topics":[],"next_before":null}"#);
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-needs");
+    assert!(has(&rt, "recent-unread-2"), "the unread dot");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.path.contains("unread-2/") && e.text.as_deref() == Some("Switchyard")),
+        "the row names its latest writer"
+    );
+}
+
+#[test]
+fn a_needs_you_row_without_the_inbox_read_is_unread_as_recents_read_says() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/inbox", Some(500));
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    let mut row = page["topics"][0].clone();
+    row["id"] = 2.into();
+    row["last_id"] = 999_999.into();
+    row["last"] = serde_json::json!({"by": "design", "line": "Newer"});
+    row["unread"] = true.into();
+    page["topics"] = serde_json::json!([row]);
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    click(&mut rt, "recent-filter-needs");
+    assert!(has(&rt, "recent-unread-2"), "the unread dot");
+    assert!(
+        texts(&rt).contains(&"Design".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
+
+    // A refresh held back while the list is scrolled is read the same.
+    rt.update(|st, _| {
+        let Some((_, Screen::Recent(r))) = st.screens.last_mut() else {
+            panic!("Recent")
+        };
+        r.pending = r.page.take();
+        // Scrolled, so the held page is not drawn yet.
+        r.offset.set(50.0);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "recent-unread-2"), "the unread dot");
+    assert!(
+        texts(&rt).contains(&"Design".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+#[test]
+fn mark_all_read_reads_the_old_preview_and_leaves_the_later_post_unread() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    rt.update(|st, _| {
+        let Some((_, Screen::Recent(r))) = st.screens.last_mut() else {
+            panic!("Recent")
+        };
+        r.page.as_mut().unwrap().topics[1].thread.last_id = Some(50);
+        let mut later = r.page.clone().unwrap();
+        later.topics[1].thread.last_id = Some(90);
+        r.pending = Some(later);
+        // Scrolled, so the held page is not drawn yet.
+        r.offset.set(50.0);
+        all_read(st, KEPT, 50);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "recent-unread-13"), "the covered row drawn");
+    let Screen::Recent(r) = rt.state.top() else {
+        unreachable!()
+    };
+    assert!(r.pending.as_ref().unwrap().topics[1].unread);
+}
+
+#[test]
+fn a_long_name_and_place_with_the_tag_keep_the_time_whole() {
+    const AT: i64 = 1_700_000_000_000;
+    let fake = Arc::new(Fake::console());
+    let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["roles"]["surveyor"]["name"] = "Moderatelylongwriter".into();
+    fake.serve("/api/nav", nav.to_string());
+    let thread = serde_json::json!({"id": 11, "title": "Need", "unread": true,
+        "place": "#an-extremely-long-channel-name-without-spaces",
+        "last_at": AT, "last_id": 11, "last": "Need", "last_from": "surveyor"});
+    fake.serve(
+        "/api/inbox",
+        serde_json::json!({"needs": [thread], "unread": []}).to_string(),
+    );
+    // Recent's own read must not say the thread has been read.
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"] = serde_json::json!([]);
+    fake.serve("/api/recent", page.to_string());
+    for size in [(320.0, 568.0), PHONE] {
+        let mut rt = open_page(&fake, size, rune::ColorScheme::Light);
+        click(&mut rt, "recent-filter-unread");
+        for scale in [1.0, 3.0] {
+            rt.set_system_text_scale(scale);
+            for _ in 0..5 {
+                rt.frame(1.0 / 60.0);
+            }
+            let elements = rt.elements();
+            let when = super::super::when(AT);
+            let time = elements
+                .iter()
+                .find(|e| e.path.contains("unread-11/") && e.text.as_deref() == Some(&when))
+                .unwrap();
+            let [width, height] = time.text_size.unwrap();
+            assert!(
+                !time.text_cut && width <= time.rect[2] + 0.5 && height <= time.rect[3] + 0.5,
+                "{size:?} at {scale}: the time is cut: {:?} {:?}",
+                time.rect,
+                time.text_size
+            );
+            drop(elements);
+            assert!(has(&rt, "recent-needs-you-11"), "the tag is drawn");
+            let row = rect(&rt, "unread-11");
+            let tag = rect(&rt, "recent-needs-you-11");
+            assert!(
+                tag[0] + tag[2] <= row[0] + row[2] + 0.5,
+                "{size:?} at {scale}: the tag leaves the row: {tag:?} {row:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recent_needs_you_tag_fits_its_words_on_phone() {
+    let fake = Arc::new(Fake::console());
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][0]["owes"] = serde_json::json!(["owner"]);
+    fake.serve("/api/recent", page.to_string());
+    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let width = rect(&rt, "recent-needs-you-14")[2];
+    assert!(
+        width < 100.0,
+        "needs you tag is {width} points wide, expected a compact label"
+    );
+}
+
+#[test]
+fn recent_mac_first_row_is_inset_18_points_from_the_list() {
+    let fake = Arc::new(Fake::console());
+    let rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+    let list_top = rect(&rt, "recent-list")[1];
+    let first_picture_top = rect(&rt, "mark-owner")[1];
+    assert!(
+        (first_picture_top - list_top - 18.0).abs() < 0.5,
+        "first picture {} pt below the list, expected 18",
+        first_picture_top - list_top
+    );
+}
+
+/// The gap in points between a row's header and its preview, which has no tag between them.
+fn gap_below_header(rt: &rune::Runtime<State>, id: u64) -> f32 {
+    assert!(
+        !has(rt, &format!("recent-needs-you-{id}")),
+        "the row has a tag between its header and its preview"
+    );
+    let head = rect(rt, &format!("unread-head-{id}"));
+    let latest = rect(rt, &format!("unread-latest-{id}"));
+    latest[1] - (head[1] + head[3])
+}
+
+#[test]
+fn recent_rows_keep_12_and_2_below_900_points() {
+    let fake = Arc::new(Fake::console());
+    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let list_top = rect(&rt, "recent-list")[1];
+    let first_picture_top = rect(&rt, "mark-owner")[1];
+    assert!(
+        (first_picture_top - list_top - 12.0).abs() < 0.5,
+        "first picture {} pt below the list, expected 12",
+        first_picture_top - list_top
+    );
+    assert!(
+        (gap_below_header(&rt, 14) - 2.0).abs() < 0.5,
+        "gap {} pt, expected 2",
+        gap_below_header(&rt, 14)
+    );
+}
+
+#[test]
+fn recent_rows_have_6_points_between_lines_from_900_points() {
+    let fake = Arc::new(Fake::console());
+    let rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+    assert!(
+        (gap_below_header(&rt, 14) - 6.0).abs() < 0.5,
+        "gap {} pt, expected 6",
+        gap_below_header(&rt, 14)
+    );
+}
+
+#[test]
+fn recent_list_is_at_most_1000_points_wide_and_centred_in_a_wide_card() {
+    let fake = Arc::new(Fake::console());
+    let rt = open_page(&fake, (1600.0, 900.0), rune::ColorScheme::Light);
+    let card = rect(&rt, "recent-list");
+    let rows = rect(&rt, "recent-rows");
+    assert!(
+        (rows[2] - 1000.0).abs() < 0.5,
+        "list {} pt wide, expected 1000",
+        rows[2]
+    );
+    let centre = |r: [f32; 4]| r[0] + r[2] / 2.0;
+    assert!(
+        (centre(rows) - centre(card)).abs() <= 0.5,
+        "list centre {} is not the card's {}",
+        centre(rows),
+        centre(card)
+    );
+}
+
+/// The ink a keyed element is drawn in, from the drawing.
+fn ink(rt: &mut rune::Runtime<State>, key: &str) -> String {
+    let d = drawing(rt);
+    let line = d
+        .lines()
+        .find(|l| l.starts_with(&format!("{key} ")))
+        .unwrap_or_else(|| panic!("no {key} in the drawing"));
+    line.rsplit("ink=").next().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn recent_read_preview_is_muted_and_unread_is_not() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    assert_eq!(ink(&mut rt, "unread-latest-14"), "#606060", "read row");
+    assert_eq!(ink(&mut rt, "unread-latest-13"), "#202020", "unread row");
+}
+
+#[test]
+fn a_needs_you_row_has_its_tag_and_a_row_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][0]["owes"] = serde_json::json!(["owner"]);
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+    assert!(has(&rt, "recent-needs-you-14"));
+    let [x, y, w, h] = rect(&rt, "unread-14");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
+        assert!(has(&rt, key), "{key}");
+    }
+}
+
+#[test]
+fn both_direct_rows_open_their_home_and_back_returns_to_recent() {
+    let fake = Arc::new(Fake::console());
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][2]["unread"] = true.into();
+    page["topics"][2]["direct_role"] = "coordinator".into();
+    page["topics"][2]["direct_thread"] = serde_json::json!({"id": 12, "title": "Direct reply"});
+    page["topics"][3]["unread"] = true.into();
+    let seed = page["topics"][0].clone();
+    for id in 100..120 {
+        let mut row = seed.clone();
+        row["id"] = id.into();
+        page["topics"].as_array_mut().unwrap().push(row);
+    }
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    fake.hold_reads("/api/recent");
+    click(&mut rt, "unread-12");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 12),
+    );
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/topics/12/seen"))
+    });
+    until(&mut rt, |st| st.last.recent_written(KEPT, 12) > 0);
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(!has(&rt, "recent-unread-12"));
+    fake.release_reads();
+    let [x, y, w, h] = rect(&rt, "recent-list");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -80.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let before = rt.scroll_offset_f64("recent-list").unwrap().1;
+    assert!(before > 1.0, "the phone list really scrolled");
+    fake.hold_reads("/api/recent");
+    click(&mut rt, "unread-11");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 11),
+    );
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, u, _)| u.ends_with("/api/topics/11/seen"))
+    });
+    until(&mut rt, |st| st.last.recent_written(KEPT, 11) > 0);
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Recent(_)));
+    assert!(has(&rt, "unread-11"));
+    assert!(!has(&rt, "recent-unread-11"));
+    fake.release_reads();
+    let after = rt.scroll_offset_f64("recent-list").unwrap().1;
+    assert!(
+        (after - before).abs() < 1.0,
+        "Back kept {before}, got {after}"
+    );
+}
+
+#[test]
+fn rows_draw_even_when_navigation_fails() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/nav", Some(500));
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| open(st));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    assert!(matches!(rt.state.top(), Screen::Recent(r) if r.nav.is_none()));
+    for id in [14, 13, 12, 11] {
+        assert!(has(&rt, &format!("unread-{id}")));
+    }
+}
+
+#[test]
+fn pull_replaces_busy_read_and_discards_its_late_answer() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let inbox_reads = fake
+        .asked()
+        .iter()
+        .filter(|url| url.ends_with("/api/inbox"))
+        .count();
+    fake.hold_reads("/api/recent");
+    rt.update(|st, _| {
+        tick(st);
+    });
+    let old = match rt.state.top() {
+        Screen::Recent(r) => r.load_number,
+        _ => unreachable!(),
+    };
+    rt.update(|st, _| {
+        let Screen::Recent(r) = st.top_mut() else {
+            unreachable!()
+        };
+        r.offset.set(-64.0);
+        assert!(pulled(st));
+    });
+    until(&mut rt, |_| fake.blocked() >= 2);
+    until(&mut rt, |_| {
+        fake.asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/inbox"))
+            .count()
+            > inbox_reads
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "recent-pull-spinner"));
+    assert!(matches!(rt.state.top(), Screen::Recent(r) if r.load_number == old + 1 && r.pulling));
+    rt.update(move |st, _| {
+        let Screen::Recent(r) = st.top_mut() else {
+            unreachable!()
+        };
+        let uid = r.uid;
+        land(
+            st,
+            uid,
+            old,
+            None,
+            Ok(recent::Recent {
+                topics: vec![],
+                next_before: None,
+            }),
+            None,
+        );
+        assert!(
+            matches!(st.top(), Screen::Recent(r) if r.busy && r.pulling && !rows(r).is_empty())
+        );
+        assert!(!pulled(st));
+        let Screen::Recent(r) = st.top_mut() else {
+            unreachable!()
+        };
+        r.offset.set(0.0);
+        pulled(st);
+        assert!(matches!(st.top(), Screen::Recent(r) if r.armed));
+    });
+    fake.release_reads();
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    assert!(!has(&rt, "recent-pull-spinner"));
+}
+
+#[test]
+fn standing_direct_conversations_have_no_row_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][0]["direct_role"] = "flywheel".into();
+    page["topics"][0]["direct_thread"] = serde_json::Value::Null;
+    fake.serve("/api/recent", page.to_string());
+    let mut rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+    let [x, y, w, h] = rect(&rt, "unread-14");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
+        assert!(!has(&rt, key), "{key}");
+    }
+}
+
+#[test]
+fn phone_long_press_opens_the_inbox_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let [x, y, w, h] = rect(&rt, "unread-14");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    rt.frame(0.8);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    rt.frame(1.0 / 60.0);
+    for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
+        assert!(has(&rt, key), "{key}");
+    }
+}
+
+#[test]
+fn direct_rows_have_the_full_inbox_menu() {
+    for id in [12, 11] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open_page(&fake, MAC, rune::ColorScheme::Light);
+        let [x, y, w, h] = rect(&rt, &format!("unread-{id}"));
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        for key in ["thread-rename", "thread-move", "thread-unsubscribe"] {
+            assert!(has(&rt, key), "{id}: {key}");
+        }
+    }
+}
+
+#[test]
+fn recent_polls_while_shown_and_keeps_the_last_list_on_reopening() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let before = fake
+        .asked()
+        .iter()
+        .filter(|u| u.ends_with("/api/recent"))
+        .count();
+    rt.frame(11.0);
+    until(&mut rt, |_| {
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/recent"))
+            .count()
+            > before
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+    fake.hold_reads("/api/recent");
+    rt.update(|st, _| open(st));
+    assert!(matches!(rt.state.top(), Screen::Recent(r) if r.page.is_some()));
+    fake.release_reads();
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+}
+
+#[test]
+fn empty_failure_retry_and_old_server_are_distinct() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/recent", r#"{"topics":[],"next_before":null}"#);
+    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    assert!(texts(&rt).contains(&"No threads yet.".to_owned()));
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/recent", Some(500));
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    assert!(has(&rt, "recent-retry"));
+    fake.fail_reads("/api/recent", None);
+    click(&mut rt, "recent-retry");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    assert!(has(&rt, "unread-14"));
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/recent", Some(404));
+    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    assert!(texts(&rt).contains(&"Update yard to see Recent.".to_owned()));
+    assert!(!has(&rt, "recent-retry"));
+}
+
+#[test]
+fn refresh_keeps_scrolled_rows_in_place_and_later_failure_keeps_the_list() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"].as_array_mut().unwrap().reverse();
+    let page: recent::Recent = serde_json::from_value(page).unwrap();
+    rt.update(move |st, _| {
+        let Screen::Recent(r) = st.top_mut() else {
+            unreachable!()
+        };
+        r.offset.set(100.0);
+        let uid = r.uid;
+        let number = r.load_number;
+        land(st, uid, number, None, Ok(page), None);
+    });
+    let ids = match rt.state.top() {
+        Screen::Recent(r) => rows(r),
+        _ => unreachable!(),
+    };
+    assert_eq!(ids[0].0, 14);
+    rt.update(|st, _| {
+        let Screen::Recent(r) = st.top_mut() else {
+            unreachable!()
+        };
+        r.offset.set(0.0);
+        pulled(st);
+    });
+    let ids = match rt.state.top() {
+        Screen::Recent(r) => rows(r),
+        _ => unreachable!(),
+    };
+    assert_eq!(ids[0].0, 11);
+    fake.fail_reads("/api/recent", Some(500));
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    let ids = match rt.state.top() {
+        Screen::Recent(r) => rows(r),
+        _ => unreachable!(),
+    };
+    assert_eq!(ids[0].0, 11);
+}
+
+#[test]
+fn show_older_appends_a_page_and_keeps_read_rows() {
+    let fake = Arc::new(Fake::console());
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    let seed = page["topics"][0].clone();
+    page["topics"] = serde_json::Value::Array(
+        (100..130)
+            .rev()
+            .map(|id| {
+                let mut row = seed.clone();
+                row["id"] = id.into();
+                row
+            })
+            .collect(),
+    );
+    page["next_before"] = 11.into();
+    fake.serve("/api/recent", page.to_string());
+    page["topics"].as_array_mut().unwrap().truncate(1);
+    page["topics"][0]["id"] = 7.into();
+    page["next_before"] = serde_json::Value::Null;
+    fake.serve("/api/recent?before=11", page.to_string());
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let rect = rect(&rt, "recent-list");
+    rt.wheel(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0, -2000.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    click(&mut rt, "recent-older");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    let ids = match rt.state.top() {
+        Screen::Recent(r) => rows(r),
+        _ => unreachable!(),
+    };
+    assert_eq!(ids.len(), 31);
+    assert_eq!(ids.first().unwrap().0, 129);
+    assert_eq!(ids.last().unwrap().0, 7);
+    rt.update(|st, _| {
+        let Screen::Recent(r) = st.top_mut() else {
+            unreachable!()
+        };
+        r.offset.set(0.0);
+        tick(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Recent(r) if !r.busy),
+    );
+    assert!(
+        matches!(rt.state.top(), Screen::Recent(r) if rows(r).len() == 31 && rows(r).last().unwrap().0 == 7)
+    );
+    assert!(!has(&rt, "recent-older"));
+}

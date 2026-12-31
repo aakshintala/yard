@@ -77,6 +77,15 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "count-check") {
         return count_check(&args[1..]);
     }
+    // One session through a driver, for `eval/canary.py --program-dir`: how a
+    // release candidate's own program runs the canary's task.
+    if args.first().is_some_and(|arg| arg == "canary-run") {
+        let args: Vec<_> = args[1..]
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        return ExitCode::from(harness::canary::cli(&args));
+    }
     // The worker that serves yardd's job calls on a lane host.
     if args.first().is_some_and(|arg| arg == "worker") {
         return match yard::worker::cli(std::env::args_os().skip(1)) {

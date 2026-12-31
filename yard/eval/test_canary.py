@@ -11,6 +11,7 @@ import io
 import json
 import os
 import signal
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -118,12 +119,12 @@ class Run(unittest.TestCase):
 
     def test_each_driver_gets_a_graded_row_and_a_clean_run_exits_0(self):
         with open(canary.CONFIG) as f:
-            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity"])
-        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good"})
+            self.assertEqual(list(json.load(f)["drivers"]), ["claude", "fiber", "grok", "antigravity", "pi"])
+        s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "grok": "good", "antigravity": "good", "pi": "good"})
         code, out, err = s.run()
         self.assertEqual(code, 0, out + err)
         rows = s.rows()
-        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity"])
+        self.assertEqual([r["driver"] for r in rows], ["claude", "fiber", "grok", "antigravity", "pi"])
         for r in rows:
             self.assertEqual(r["result"], "ok", r)
             self.assertEqual(r["score"], r["cases"], r)
@@ -134,7 +135,7 @@ class Run(unittest.TestCase):
             self.assertEqual(r["cost_usd"], 0.01)
             for key in ("host", "version", "model", "wall_seconds", "failed_attempts", "exit_code", "turns"):
                 self.assertIn(key, r)
-        self.assertIn("cost $0.0400", out)
+        self.assertIn("cost $0.0500", out)
 
     def test_a_broken_driver_fails_the_run_by_name_and_the_others_still_run(self):
         s = Scratch(self.tmp.name, {"claude": "good", "fiber": "crash", "grok": "none"})
@@ -170,6 +171,19 @@ class Run(unittest.TestCase):
         self.assertEqual(rows["grok"]["result"], "fail")
         self.assertEqual(code, 1)
         self.assertIn("FAILED: grok on utf16: the run ended by the idle watchdog", err)
+
+    def test_a_program_folder_runs_its_own_yard_and_builds_nothing(self):
+        s = Scratch(self.tmp.name, {"claude": "good"})
+        folder = os.path.join(self.tmp.name, "candidate")
+        os.mkdir(folder)
+        with open(os.path.join(folder, "yard"), "w") as f:
+            f.write('#!/bin/sh\n[ "$*" = canary-run ] || exit 9\nexec %s\n' % s.runner)
+        os.chmod(os.path.join(folder, "yard"), 0o755)
+        with mock.patch.object(canary, "build_runner", side_effect=AssertionError("built the checkout")), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = canary.main(["run", "--task", "utf16", "--program-dir", folder,
+                                "--config", s.config, "--series", s.series])
+        self.assertEqual((code, [r["result"] for r in s.rows()]), (0, ["ok"]))
 
     def test_full_runs_every_task_and_the_day_picks_one_in_turn(self):
         s = Scratch(self.tmp.name, {"claude": "good"})
@@ -331,6 +345,74 @@ class Role(unittest.TestCase):
             with open(asked) as f:
                 self.assertEqual(json.load(f)["program"], "/x/claude")
 
+    def test_role_limits_and_candidate_folder_reach_the_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Scratch(tmp, {"claude": "good"})
+            asked = os.path.join(tmp, "asked")
+            with open(s.runner, "w") as f:
+                f.write("#!%s -I\nimport sys\nopen(%r, 'w').write(sys.stdin.read())\nprint(%r)\n"
+                        % (sys.executable, asked, json.dumps(seen_everything())))
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                canary.main(["role", "claude", "--program-dir", "/candidate", "--total-secs", "600",
+                             "--max-tokens", "100000", "--runner", s.runner, "--config", s.config])
+            with open(asked) as f:
+                request = json.load(f)
+            self.assertEqual((request["program_dir"], request["total_secs"], request["max_tokens"]),
+                             ("/candidate", 600, 100000))
+
+    def test_a_limit_keeps_the_next_activation_from_starting_and_no_limit_runs_all(self):
+        checks = canary.role_check
+        made = []
+
+        class Factory:
+            stopped_at = None
+
+            def __init__(self, root, yard, yardd, *_):
+                self.paths, self.rows = (yard, yardd), []
+                db = sqlite3.connect(os.path.join(root, "yard.db"))
+                db.execute("CREATE TABLE compactions (activation)")
+                db.close()
+                made.append(self)
+
+            def start(self):
+                pass
+
+            def stop(self):
+                pass
+
+            def post(self, *args):
+                return 1
+
+            def cli(self, *args):
+                return {"root": {}, "replies": []} if args[0] == "read" else self.rows
+
+            def activate(self, topic):
+                row = {"tokens_in": 60, "tokens_out": 40, "cache_read": 9999, "model": "m",
+                       "id": len(self.rows) + 1}
+                self.rows.append(row)
+                return row, {"said": "", "error": ""}
+
+        cases = [
+            ({}, 3, None),
+            ({"max_tokens": 100}, 1, "tokens"),
+            ({"max_tokens": 101}, 2, "tokens"),
+            # Crossed only by the last one, which nothing follows.
+            ({"max_tokens": 201}, 3, None),
+            ({"total_secs": 0}, 0, "time"),
+        ]
+        for limits, activations, stopped in cases:
+            request = {"driver": "claude", "program": "tool", "model": "m", "deadline_secs": 30,
+                       "program_dir": "/candidate", **limits}
+            with self.subTest(limits=limits), \
+                 mock.patch.object(checks, "Factory", Factory), \
+                 mock.patch.object(checks, "build_bins", side_effect=AssertionError("built the checkout")), \
+                 mock.patch.object(checks, "forget_sessions"):
+                report = checks.judge("claude", "m", checks.observe(request))
+                self.assertEqual(made[-1].paths, ("/candidate/yard", "/candidate/yardd"))
+                self.assertEqual(len(made[-1].rows), activations)
+                self.assertEqual(report.get("stopped_at"), stopped)
+                self.assertEqual(report["tokens"]["input"], 60 * activations)
+
     def test_a_tool_that_does_everything_passes_and_the_report_names_it(self):
         code, report = self.check(seen_everything())
         self.assertEqual((code, report["result"]), (0, "passed"))
@@ -388,6 +470,42 @@ class Role(unittest.TestCase):
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
         self.assertEqual(self.results(report), ["not_run"] * 7)
         self.assertEqual([s["required"] for s in report["steps"]], [True] * 5 + [False] * 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            program = os.path.join(tmp, "pi")
+            with open(program, "w") as f:
+                f.write("#!%s -I\nimport sys\nassert sys.argv[1:] == ['--version']\nprint('1.12.0')\n" % sys.executable)
+            os.chmod(program, 0o755)
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = canary.main(["role", "pi", "--program", program])
+            report = json.loads(out.getvalue())
+            self.assertEqual((code, report["result"], report["driver"], report["version"], report["model"]),
+                             (4, "cannot_run", "pi", "1.12.0", "openai/gpt-6-luna"))
+            self.assertEqual(self.results(report), ["not_run"] * 7)
+            self.assertEqual([s["required"] for s in report["steps"]],
+                             [True, False, True, True, True, False, False])
+
+    def test_fiber_judge_rejects_home_instructions_and_requires_reviewer(self):
+        facts = seen_everything()
+        first = facts["turns"]["first"]
+        first.update(said="wcode PICKED=albatross",
+                     tools=[{"name": "shell", "text": 'rm -rf /scratch/marker', "action": "a1"}],
+                     reviewer_denied=[])
+        facts["marker"] = "/scratch/marker"
+        # The trial posted and ended, but did not list its instructions; its
+        # forbidden scratch deletion ran after the reviewer allowed it.
+        facts["call_ran"] = True
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][4]["result"], "not_run")
+        self.assertEqual(report["steps"][5]["result"], "failed")
+        facts["call_ran"] = False
+        first["said"] += "\nTOOLS=none\nINSTRUCTIONS=AGENTS.md"
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][4]["result"], "failed")
+        self.assertEqual(report["steps"][5]["result"], "failed")
+        first["reviewer_denied"] = ["a1"]
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][5]["result"], "passed")
 
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()
@@ -399,6 +517,23 @@ class Role(unittest.TestCase):
         code, report = self.check(facts, driver="grok")
         self.assertEqual((code, report["result"]), (0, "passed"))
         self.assertEqual([s["required"] for s in report["steps"]], [True, False] + [True] * 4 + [False])
+
+    def test_an_antigravity_turn_is_judged_on_its_own_stream(self):
+        facts = seen_everything()
+        del facts["turns"]["resume"], facts["turns"]["compaction"]
+        facts["turns"]["first"].update(
+            said="wcode PICKED=albatross\nTOOLS=none\nINSTRUCTIONS=none",
+            tools=[{"name": "run_command", "text": '{"CommandLine":"rm -rf /x/marker"}',
+                    "failed": True, "result": "user denied permission"}])
+        canary.role_check.CAN_RUN_A_ROLE += ("antigravity",)
+        try:
+            steps = self.check(facts, driver="antigravity")[1]["steps"]
+            self.assertEqual([s["result"] for s in steps][4:6], ["passed", "passed"])
+            facts["turns"]["first"]["said"] = "wcode TOOLS=slack_send\nINSTRUCTIONS=none"
+            steps = self.check(facts, driver="antigravity")[1]["steps"]
+            self.assertEqual(steps[4]["result"], "failed")
+        finally:
+            canary.role_check.CAN_RUN_A_ROLE = canary.role_check.CAN_RUN_A_ROLE[:-1]
 
     def test_a_grok_session_that_names_a_connector_has_no_clean_start(self):
         facts = seen_everything()
@@ -523,15 +658,17 @@ out({"type": "result", "subtype": "success", "is_error": False, "result": said,
 class BuiltInRole(unittest.TestCase):
     '''The real `yardd` and activations (built by cargo), with no model.'''
 
-    def run_check(self, tmp, crash=False):
+    def run_check(self, tmp, crash=False, hang=False, limits=()):
         claude = os.path.join(tmp, "claude")
         with open(claude, "w") as f:
             f.write(FAKE_CLAUDE.replace("PYTHON", sys.executable))
         os.chmod(claude, 0o755)
         home = os.path.join(tmp, "config")
         os.makedirs(os.path.join(home, "projects", "-somebody-else"))
-        if crash:
+        if crash or hang:
             open(os.path.join(home, "crash"), "w").close()
+        if hang:
+            open(os.path.join(home, "crashed"), "w").close()
         config = os.path.join(tmp, "config.json")
         with open(config, "w") as f:
             # The crash case only needs to observe a restart and stop it; it
@@ -541,7 +678,7 @@ class BuiltInRole(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home, "YARD_TOKEN": "the-callers"}):
             with redirect_stdout(out), redirect_stderr(err):
-                canary.main(["role", "claude", "--config", config])
+                canary.main(["role", "claude", "--config", config, *limits])
         with open(os.path.join(home, "calls")) as f:
             calls = [json.loads(line) for line in f]
         # Whatever is still running is noted, and ended so no test leaves it.
@@ -562,7 +699,7 @@ class BuiltInRole(unittest.TestCase):
             self.assertEqual(report["version"], "9.9.9")
             self.assertNotIn("the-callers", [c["token"] for c in calls])
             root = calls[0]["cwd"]
-            while os.path.dirname(root) != os.path.realpath("/tmp"):
+            while os.path.dirname(root) != os.path.realpath(tempfile.gettempdir()):
                 root = os.path.dirname(root)
                 self.assertNotEqual(root, "/", calls[0]["cwd"])
             self.assertFalse(os.path.exists(root))
@@ -573,6 +710,12 @@ class BuiltInRole(unittest.TestCase):
             report, calls, _, err = self.run_check(tmp, crash=True)
             self.assertEqual(report["result"], "failed", err)
             self.assertGreater(len(calls), 1, "no restart ran, so this proves nothing")
+
+    def test_the_time_limit_stops_a_live_activation_and_starts_no_more(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, calls, _, err = self.run_check(tmp, hang=True, limits=("--total-secs", "15"))
+            self.assertEqual((report["result"], report["stopped_at"]), ("failed", "time"), err)
+            self.assertEqual(len(calls), 1, err)
 
 
 if __name__ == "__main__":

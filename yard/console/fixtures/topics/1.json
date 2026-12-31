@@ -10,7 +10,11 @@
   "direct_role": "surveyor",
   "direct_split": true,
   "effort_pick": null,
+  "for": [
+    "owner"
+  ],
   "from": "surveyor",
+  "fyi": [],
   "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
   "id": 1,
   "keep_list": false,
@@ -41,6 +45,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "owner"
+      ],
+      "fyi": [],
       "headline": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "id": 1,
       "kind": "question",
@@ -117,6 +125,10 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [
+        "surveyor"
+      ],
+      "fyi": [],
       "headline": "With A, does the tooltip still show the command while it runs, or only once it exits?",
       "id": 212,
       "kind": "post",
@@ -150,6 +162,8 @@
       "edited": false,
       "files": [],
       "folded": false,
+      "for": [],
+      "fyi": [],
       "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 214,
       "kind": "post",

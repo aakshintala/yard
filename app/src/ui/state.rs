@@ -13,6 +13,8 @@ pub struct State {
     pub(crate) device: Device,
     /// The About sheet is open.
     pub(crate) about: bool,
+    /// The machines a role can run on, and the dialog that chooses one (`placement.rs`).
+    pub(super) placement: placement::Placement,
     /// A channel's More menu is open (`hide.rs`).
     pub(super) channel_more: bool,
     /// Home's New thread menu of places is open (`new_thread.rs`).
@@ -210,8 +212,7 @@ impl State {
             None => Screen::Field(field::Field::new("")),
         };
         mark::forget();
-        // A browser has no Keychain: the web build keeps a session for the run alone.
-        let keychain = if cfg!(any(test, target_arch = "wasm32")) {
+        let keychain = if cfg!(test) {
             Credentials::memory()
         } else {
             Credentials::system()
@@ -271,6 +272,7 @@ impl State {
             handle,
             device,
             about: false,
+            placement: Default::default(),
             channel_more: false,
             new_thread: false,
             shelf: shelf::Open::default(),
@@ -318,12 +320,6 @@ impl State {
     #[cfg(test)]
     pub(crate) fn due(&self) -> Option<f64> {
         self.due
-    }
-
-    /// Whether the first screen is Home, not the address field.
-    #[cfg(test)]
-    pub(crate) fn opens_on_home(&self) -> bool {
-        matches!(self.screens.first(), Some((_, Screen::Home(_))))
     }
 
     /// The origin kept from the last address that passed.

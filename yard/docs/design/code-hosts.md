@@ -1,18 +1,28 @@
 # Design: what yard needs from a code host
 
-Status: design. Section 1's "An answer that never comes" is built on today's `GitHub` trait (t-1847), as is the shared-field and fake rename in section 7 step 1 (t-1834). Written against `cae4c95de964`; every count below was taken there.
+Status: design.
+Section 1's "An answer that never comes" is built on today's `GitHub` trait (t-1847), as is the shared-field and fake rename in section 7 step 1 (t-1834).
+Written against `cae4c95de964`; every count below was taken there.
 
-A repo with no CI (section 4) is planned again since 2026-12-30, for anyone to use on Ubuntu first. The code host rename beyond what is built comes later and is not being built yet; what is built stays true. Section 1's “An answer that never comes” (t-1847) is built.
+A repo with no CI (section 4) can merge on yard's own check and reviews.
+The code host rename beyond what is built comes later and is not being built yet; what is built stays true.
+Section 1's “An answer that never comes” (t-1847) is built.
 
-A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today. This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
+A **code host** is the service that keeps a repo, its pull requests and its CI: GitHub today.
+This document says what yard asks of one, in words that do not assume GitHub, and in what order the code moves to that interface.
 
 What is settled:
 
-- 1.0 cleans up the interface and publishes it. GitHub stays the only code host yard ships.
-- A code host is compiled into yard's own code. Nothing is loaded at run time.
-- Every change goes through a pull request, or what the host calls one. Yard never merges without one.
+- 1.0 cleans up the interface and publishes it.
+  GitHub stays the only code host yard ships.
+- A code host is compiled into yard's own code.
+  Nothing is loaded at run time.
+- Every change goes through a pull request, or what the host calls one.
+  Yard never merges without one.
 - A repo without CI is allowed, and its settings say so (section 4, "A repo with no CI").
-- The interface has one identity: yard's account on the host. Whether that is one GitHub App or two is a matter inside the GitHub adapter: two today, one or two once identities.md section 5, "One App in place of two", is built. With one App the adapter posts a verdict (`post_verdict`) with a token of its own that no `host_token` call can give.
+- The interface has one identity: yard's account on the host.
+  Whether that is one GitHub App or two is a matter inside the GitHub adapter: two today, one or two once identities.md section 5, "One App in place of two", is built.
+  With one App the adapter posts a verdict (`post_verdict`) with a token of its own that no `host_token` call can give.
 
 Words used here:
 
@@ -25,24 +35,47 @@ Words used here:
 | Base | The branch PRs merge into, `main` for most repos |
 | Adapter | The code that implements the interface for one host |
 
-One rule decides most of what follows: **the host reports facts, and yard judges them.** Whether main is red, whether a head is green, whether a failed test is flaky and whether an empty check list is enough are yard's rules, written once. No adapter answers any of them.
+One rule decides most of what follows: **the host reports facts, and yard judges them.**
+Whether main is red, whether a head is green, whether a failed test is flaky and whether an empty check list is enough are yard's rules, written once.
+No adapter answers any of them.
 
 ## 1. The two weak points
 
+### GitHub Actions check reads
+
+For a pending Actions check on a PR, the GitHub adapter takes the run ID from its canonical details URL when it names that repo and job; a missing or malformed URL falls back to reading the job.
+It still reads the run to judge a pending job of a finished run.
+If the run turns it failed, the adapter then reads the job for its attempt and platform; an unfinished or passing run needs no job read.
+Failed checks and pending checks requested with run details still read the job for its attempt and platform (t-3296, D-3296-1).
+
 ### The merge
 
-Yard's guarantee has three parts, and none needs GitHub's words: **only the head yard judged can merge, yard sends no merge once it has lost its claim, and yard adds no work to a branch while a merge it sent may still land.** It does not promise that a merge sent while the claim held also finishes while it holds ("An answer that never comes", below). It takes two things the host must do and four things yard does.
+Yard's guarantee has three parts, and none needs GitHub's words: **only the head yard judged can merge, yard sends no merge once it has lost its claim, and yard adds no work to a branch while a merge it sent may still land.**
+It does not promise that a merge sent while the claim held also finishes while it holds ("An answer that never comes", below).
+It takes two things the host must do and four things yard does.
 
 The host must:
 
-1. **Merge only the named head.** The merge request carries the commit yard judged. The host compares it with the PR's head as part of the merge itself, and refuses when they differ. A read followed by a merge is not enough: a push can land between them.
-2. **Never put a merge off.** The host answers once it has merged or refused. A host that accepts a merge and does it later, from a queue or once checks pass, leaves it standing long after the claim is lost and the rules it was judged under have changed. An adapter never sends such a request, and a repo set up so that every merge is queued is refused, as auto-merge is today (section 4, "Merges that are not yard's").
+1. **Merge only the named head.**
+   The merge request carries the commit yard judged.
+   The host compares it with the PR's head as part of the merge itself, and refuses when they differ.
+   A read followed by a merge is not enough: a push can land between them.
+2. **Never put a merge off.**
+   The host answers once it has merged or refused.
+   A host that accepts a merge and does it later, from a queue or once checks pass, leaves it standing long after the claim is lost and the rules it was judged under have changed.
+   An adapter never sends such a request, and a repo set up so that every merge is queued is refused, as auto-merge is today (section 4, "Merges that are not yard's").
 
 Yard:
 
-1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge. The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not. That limit is a fixed number of seconds the adapter enforces, so yard has stopped waiting before the lease ends. It bounds yard's wait and not the host's work.
-2. Reads the PR, its checks and main again just before the call, and applies the review, red-main and hold rules. None of these involves the host.
-3. Reads the PR back when the answer is lost: merged gives the commit, closed is a person's act, and open means it has not merged when read. The read takes a time bound. An outcome still unknown after 10 minutes parks the ticket, as today.
+1. Holds the ticket's claim, and passes its watch (`LockWatch`) with the merge.
+   The adapter asks the watch before each send, a retry included, whether the lease outlasts the request's time limit, and sends nothing when it does not.
+   That limit is a fixed number of seconds the adapter enforces, so yard has stopped waiting before the lease ends.
+   It bounds yard's wait and not the host's work.
+2. Reads the PR, its checks and main again just before the call, and applies the review, red-main and hold rules.
+   None of these involves the host.
+3. Reads the PR back when the answer is lost: merged gives the commit, closed is a person's act, and open means it has not merged when read.
+   The read takes a time bound.
+   An outcome still unknown after 10 minutes parks the ticket, as today.
 4. Moves the PR's head before it starts work on a branch whose merge was sent and never answered (below).
 
 A refused merge answers one of these, in place of today's status codes and matched text:
@@ -59,11 +92,19 @@ GitLab and Forgejo both take the expected head with the merge and refuse a diffe
 
 #### An answer that never comes
 
-A host that has received a merge request may still carry it out after yard stopped waiting, and after the claim ran out. No time limit on yard's side can stop that, and the merge operations of the three hosts (section 6) take no deadline and nothing that cancels a sent request. Reading the PR as open does not prove the request is dead.
+A host that has received a merge request may still carry it out after yard stopped waiting, and after the claim ran out.
+No time limit on yard's side can stop that, and the merge operations of the three hosts (section 6) take no deadline and nothing that cancels a sent request.
+Reading the PR as open does not prove the request is dead.
 
-So a sent merge with no answer stays **unresolved** until the PR reads merged or closed, or its head is no longer the one the request named. An open PR at that head does not resolve it, and neither does the answer to a later request. Yard records each merge before it sends it (`merge.sent { pr, head }`), so whoever holds the ticket next knows one is out, after a restart too. An adapter never sends a merge again after a send that got no answer: it answers `Unknown`.
+So a sent merge with no answer stays **unresolved** until the PR reads merged or closed, or its head is no longer the one the request named.
+An open PR at that head does not resolve it, and neither does the answer to a later request.
+Yard records each merge before it sends it (`merge.sent { pr, head }`), so whoever holds the ticket next knows one is out, after a restart too.
+An adapter never sends a merge again after a send that got no answer: it answers `Unknown`.
 
-The harm is in work begun meanwhile. A new holder reads the PR open and starts a fix, and the old request merges the unchanged head before the fix is pushed. Reading does not stop that, and the head check cannot see work that is not pushed. So while a merge is unresolved, yard starts nothing that can add commits to the branch (a build, a fix, a repair, a merge of main) until it has **moved the head**: it pushes an empty commit to the branch, then reads the PR.
+The harm is in work begun meanwhile.
+A new holder reads the PR open and starts a fix, and the old request merges the unchanged head before the fix is pushed.
+Reading does not stop that, and the head check cannot see work that is not pushed.
+So while a merge is unresolved, yard starts nothing that can add commits to the branch (a build, a fix, a repair, a merge of main) until it has **moved the head**: it pushes an empty commit to the branch, then reads the PR.
 
 | The read shows | Yard then |
 |---|---|
@@ -73,43 +114,76 @@ The harm is in work begun meanwhile. A new holder reads the PR open and starts a
 
 Sending the same merge again needs no move, since it adds nothing to the branch.
 
-**Built** (t-1847) on today's trait, with `PortError::Unknown` for the answer. `merge.sent` is recorded before each merge call. The call's own answer settles that request and no other: `merge.done`, or `merge.answered` when it was refused or never sent. The read-back under the merge lock (`merge_readback.rs`) still comes first; a PR it reads open is a wait, and the request stays unresolved. When work that can add commits is due, `conductor/drive/move_head.rs` records `merge.head_moving`, pushes the empty commit with `Git::push_empty`, reads the PR, and records `merge.head_moved` once it is open at the new head. A pass that stops anywhere between is taken up by the next one, whichever lane runs it; pushing again finds the commit already there. A remote branch at some other commit, or gone, parks the ticket unless the PR reads merged or closed. The merge check, at the merge step, merges no main while a merge is unresolved: unless the head already holds main's head as read before the check, it moves the head first. A failed merge check that would start a repair moves the head first too, and runs again on the new head. A ticket whose merge was sent before this was built has no `merge.sent` and goes on without a move.
+**Built** (t-1847) on today's trait, with `PortError::Unknown` for the answer.
+`merge.sent` is recorded before each merge call.
+The call's own answer settles that request and no other: `merge.done`, or `merge.answered` when it was refused or never sent.
+The read-back under the merge lock (`merge_readback.rs`) still comes first; a PR it reads open is a wait, and the request stays unresolved.
+When work that can add commits is due, `conductor/drive/move_head.rs` records `merge.head_moving`, pushes the empty commit with `Git::push_empty`, reads the PR, and records `merge.head_moved` once it is open at the new head.
+A pass that stops anywhere between is taken up by the next one, whichever lane runs it; pushing again finds the commit already there.
+A remote branch at some other commit, or gone, parks the ticket unless the PR reads merged or closed.
+The merge check, at the merge step, merges no main while a merge is unresolved: unless the head already holds main's head as read before the check, it moves the head first.
+A failed merge check that would start a repair moves the head first too, and runs again on the new head.
+A ticket whose merge was sent before this was built has no `merge.sent` and goes on without a move.
 
 With that rule, this is all a late merge can do:
 
-- Merge the head yard judged, under rules that passed while the claim was held. No commit pushed since goes with it, and no work has begun that it could leave behind.
-- Land unseen. Every pass reads the PR before any step, so it is found and recorded. A second merge request for a merged PR is refused.
-- Land despite a hold, a blocker or a red main that appeared after the request was sent. This is so for any request already on its way.
+- Merge the head yard judged, under rules that passed while the claim was held.
+  No commit pushed since goes with it, and no work has begun that it could leave behind.
+- Land unseen.
+  Every pass reads the PR before any step, so it is found and recorded.
+  A second merge request for a merged PR is refused.
+- Land despite a hold, a blocker or a red main that appeared after the request was sent.
+  This is so for any request already on its way.
 
-The base is not compared by any of the three hosts. Yard reads it before the call, and main's own CI catches what slips through, as today.
+The base is not compared by any of the three hosts.
+Yard reads it before the call, and main's own CI catches what slips through, as today.
 
 ### The checks
 
-One flat "check run" does not cover what yard reads. Two levels do:
+One flat "check run" does not cover what yard reads.
+Two levels do:
 
-- **Checks**, per commit: a name, a state, and the run it came from when there is one. The CI wait, the merge step and `required_checks` read only these. An outside service that posts a status has a check and no run.
-- **Runs with their jobs**: an id, an attempt, what triggered it, its outcome and times; and each job's name, outcome and seconds. The rerun step, the flake handling, `ci_verdict`, the release hold and the cancelling of runs for a red main's fix read these.
+- **Checks**, per commit: a name, a state, and the run it came from when there is one.
+  The CI wait, the merge step and `required_checks` read only these.
+  An outside service that posts a status has a check and no run.
+- **Runs with their jobs**: an id, an attempt, what triggered it, its outcome and times; and each job's name, outcome and seconds.
+  The rerun step, the flake handling, `ci_verdict`, the release hold and the cancelling of runs for a red main's fix read these.
 
-The flake handling needs one thing a flat check cannot give: the same job **before and after** a rerun. So a run carries an attempt, a number for the state its jobs are in, with this contract:
+The flake handling needs one thing a flat check cannot give: the same job **before and after** a rerun.
+So a run carries an attempt, a number for the state its jobs are in, with this contract:
 
 - A run of which nothing has run again is at attempt 1.
-- The attempt goes up whenever any job of the run runs again, by one or by more. A run's id and attempt therefore name one state of its jobs.
-- Yard reads two states only: the newest, and each job's first try. No host owes the states in between.
-- An adapter never answers jobs under an attempt they did not come from. When the run has moved on and the host cannot read the attempt asked for, the read fails, and yard reads the runs again.
-- A first try's log reads the same after a rerun. Its result may be unknown (section 4).
+- The attempt goes up whenever any job of the run runs again, by one or by more.
+  A run's id and attempt therefore name one state of its jobs.
+- Yard reads two states only: the newest, and each job's first try.
+  No host owes the states in between.
+- An adapter never answers jobs under an attempt they did not come from.
+  When the run has moved on and the host cannot read the attempt asked for, the read fails, and yard reads the runs again.
+- A first try's log reads the same after a rerun.
+  Its result may be unknown (section 4).
 
-GitHub gives the attempt directly. Forgejo numbers tries per job, so its adapter answers one plus every job's tries after its first: with jobs A and B, rerunning A gives attempt 2 and then rerunning B gives 3. The highest of the jobs' numbers would stay at 2. GitLab numbers nothing, and its adapter answers one plus the jobs a retry replaced (section 6).
+GitHub gives the attempt directly.
+Forgejo numbers tries per job, so its adapter answers one plus every job's tries after its first: with jobs A and B, rerunning A gives attempt 2 and then rerunning B gives 3.
+The highest of the jobs' numbers would stay at 2.
+GitLab numbers nothing, and its adapter answers one plus the jobs a retry replaced (section 6).
 
 ## 2. The operations
 
-The `GitHub` trait has 58 methods. 28 stay, 8 of them optional; 29 merge into those or into yard's own rules; 1 moves inside the adapter.
+The `GitHub` trait has 58 methods.
+28 stay, 8 of them optional; 29 merge into those or into yard's own rules; 1 moves inside the adapter.
 
-The new trait is `CodeHost`, in `yard/src/ports/code_host/mod.rs`. Four rules shape it:
+The new trait is `CodeHost`, in `yard/src/ports/code_host/mod.rs`.
+Four rules shape it:
 
-- **A method whose arguments or answer change gets a new name.** Old and new stand side by side in the trait while the batches run (section 7), so one name cannot mean both.
-- **No method has a default body**, once the move is over. Yard wraps the trait twice, to hold merges (`service/hold.rs`) and to redact tokens. A default would let a wrapper forget a method and quietly answer "not supported" for a host that supports it.
-- **An optional method the host lacks answers `PortError::Unsupported`.** Yard asks `offers()` first (section 4), so that answer is a bug in yard and not an ordinary path.
-- **The GitHub adapter makes no more requests than today** for the same work. Where one old method made one request, its replacement does too.
+- **A method whose arguments or answer change gets a new name.**
+  Old and new stand side by side in the trait while the batches run (section 7), so one name cannot mean both.
+- **No method has a default body**, once the move is over.
+  Yard wraps the trait twice, to hold merges (`service/hold.rs`) and to redact tokens.
+  A default would let a wrapper forget a method and quietly answer "not supported" for a host that supports it.
+- **An optional method the host lacks answers `PortError::Unsupported`.**
+  Yard asks `offers()` first (section 4), so that answer is a bug in yard and not an ordinary path.
+- **The GitHub adapter makes no more requests than today** for the same work.
+  Where one old method made one request, its replacement does too.
 
 ### What stays
 
@@ -175,9 +249,14 @@ Three more come from code that stands beside the trait today:
 | `offers()` | What the host has and lacks (section 4). Local, no request | None |
 | `addresses()` | How the host writes its links and clone addresses (section 5). Local, no request | Fixed `github.com` strings |
 
+`yard repo look` (repo-add.md section 4) asks about a repo yard may not serve.
+Its questions are built as a trait of their own, `RepoInspect` in `yard/src/ports/github/inspect.rs`, not counted in the methods below: `app_install`, `repo_facts`, `repo_files`, `check_names` and `file_text`.
+The wrappers that hold merges and redact tokens have no part in them.
+
 ### Every method and its fate
 
-"Yard's rule" means a plain function in `yard/src/ports/code_host/judge.rs`, over the facts the methods above return. An adapter cannot implement or override it.
+"Yard's rule" means a plain function in `yard/src/ports/code_host/judge.rs`, over the facts the methods above return.
+An adapter cannot implement or override it.
 
 | Method today | Fate | Becomes |
 |---|---|---|
@@ -241,7 +320,10 @@ Three more come from code that stands beside the trait today:
 | `set_ticket` | Keep | `set_ticket` |
 | `held_tokens` | Inside | The adapter hands its live tokens to the redactor as a `HeldSecrets` source when it is built |
 
-Reading main keeps its rule: main is red only once every push run on that commit has finished, and a head with no push run is neither green nor red (order.md section 4). `runs` must therefore show a run from the moment it is queued. A repo whose main is checked only by an outside service has checks and no runs, so main never reads red there. That is so today too, and this design does not change it.
+Reading main keeps its rule: main is red only once every push run on that commit has finished, and a head with no push run is neither green nor red (order.md section 4).
+`runs` must therefore show a run from the moment it is queued.
+A repo whose main is checked only by an outside service has checks and no runs, so main never reads red there.
+That is so today too, and this design does not change it.
 
 ## 3. The types
 
@@ -277,7 +359,8 @@ pub enum Outcome {
 }
 ```
 
-`outcome` replaces a status and a conclusion read as strings. How yard reads each value is its own rule and stays as it is:
+`outcome` replaces a status and a conclusion read as strings.
+How yard reads each value is its own rule and stays as it is:
 
 | Reader | Red | Passed over |
 |---|---|---|
@@ -286,21 +369,30 @@ pub enum Outcome {
 
 Both readers take newest tries only, so neither meets `Unknown`.
 
-`trigger_word` is there because `release_hold.events` holds the host's own words in a repo's settings. Those settings keep working unchanged.
+`trigger_word` is there because `release_hold.events` holds the host's own words in a repo's settings.
+Those settings keep working unchanged.
 
-Other types keep their names: `OpenPr`, `PrSnapshot`, `PrState`, `CheckState`, `PrWait`, `PrRead`, `MergeMethod`, `Squash`, `Issue`, `IssueComment`, `NewIssue`. `BaseCi`, `CommitCi`, `Rerun`, `Reruns` and `FailedRuns` become answers of yard's rules and move to `judge.rs`.
+Other types keep their names: `OpenPr`, `PrSnapshot`, `PrState`, `CheckState`, `PrWait`, `PrRead`, `MergeMethod`, `Squash`, `Issue`, `IssueComment`, `NewIssue`.
+`BaseCi`, `CommitCi`, `Rerun`, `Reruns` and `FailedRuns` become answers of yard's rules and move to `judge.rs`.
 
 Three rules:
 
-- **Draft is a flag, never part of a title.** GitLab and Forgejo mark a draft with a prefix on the title. The adapter adds and removes it, and yard never sees it.
-- **A close reason and who closed an issue are optional facts.** Where a host does not give one, yard records nothing for it.
-- **The merge's answer is the commit on base that carries the change.** On a host that adds a merge commit on top of a squash, it is that merge commit.
+- **Draft is a flag, never part of a title.**
+  GitLab and Forgejo mark a draft with a prefix on the title.
+  The adapter adds and removes it, and yard never sees it.
+- **A close reason and who closed an issue are optional facts.**
+  Where a host does not give one, yard records nothing for it.
+- **The merge's answer is the commit on base that carries the change.**
+  On a host that adds a merge commit on top of a squash, it is that merge commit.
 
-Reading test names out of a log (`failed_tests`, `TestPatterns` and the rest) has nothing to do with a code host. It leaves the port for `yard/src/failed_tests.rs`. The one GitHub part, stripping the timestamp each line starts with, moves into the adapter's `job_log`.
+Reading test names out of a log (`failed_tests`, `TestPatterns` and the rest) has nothing to do with a code host.
+It leaves the port for `yard/src/failed_tests.rs`.
+The one GitHub part, stripping the timestamp each line starts with, moves into the adapter's `job_log`.
 
 ## 4. What a host may lack
 
-`offers()` answers this without a request. Yard reads it when the config loads, for `yard doctor`, and before an optional call.
+`offers()` answers this without a request.
+Yard reads it when the config loads, for `yard doctor`, and before an optional call.
 
 | Lacking | What yard does |
 |---|---|
@@ -317,7 +409,9 @@ Reading test names out of a log (`failed_tests`, `TestPatterns` and the rest) ha
 
 ### Merges that are not yard's
 
-Two things keep a merge yard did not make off base, and they are answered apart. The merge block above stops another account from merging at all, and lacking one only warns. `merges_itself` asks about merges put off until later:
+Two things keep a merge yard did not make off base, and they are answered apart.
+The merge block above stops another account from merging at all, and lacking one only warns.
+`merges_itself` asks about merges put off until later:
 
 | Answer | When | Yard then |
 |---|---|---|
@@ -327,24 +421,35 @@ Two things keep a merge yard did not make off base, and they are answered apart.
 
 ### A repo with no CI
 
-A repo says it has no CI with one key (D-1778-1). **Not built**: the tickets for the per-repo test policy build it.
+A repo says it has no CI with one key (D-1778-1).
+The CI wait, merge and config refusals are built; bug proof is separate and not built.
 
 | Key, under `[repos."<owner>/<name>"]` | Default | Meaning |
 |---|---|---|
 | `no_ci` | `false` | `true`: this repo has no CI, and an empty check list is enough |
 
-- **Unset, nothing changes.** An empty list past `ci_start_minutes` parks `ci_missing`, and green needs at least one check (repos.md section 4). Yard never works out from an empty list that a repo has no CI: an outage, a path filter and a conflicting PR all look the same (parks.md section 2).
-- **Set, an empty list at the pushed head passes** the CI wait and the merge step at once. Yard's own check, the reviews, and the head and claim guards of section 1 all still apply.
-- **Checks that do appear are judged as usual.** A failed one is a failure and a pending one is waited for.
+- **Unset, nothing changes.**
+  An empty list past `ci_start_minutes` parks `ci_missing`, and green needs at least one check (repos.md section 4).
+  Yard never works out from an empty list that a repo has no CI: an outage, a path filter and a conflicting PR all look the same (parks.md section 2).
+- **Set, an empty list at the pushed head passes** the CI wait and the merge step at once.
+  Yard's own check, the reviews, and the head and claim guards of section 1 all still apply.
+- **Checks that do appear are judged as usual.**
+  A failed one is a failure and a pending one is waited for.
 - **It is refused at config load** together with a `required_checks` or `added_checks` that is not empty, or with `ci_verdict`: each says the repo has CI.
-- **It is refused at config load on the repo `[service] own_repo` names** (D-1994-1): "`no_ci` on <repo>: yard deploys itself from it, and picks a commit by its finished CI run". `yard deploy pick` takes only a commit whose push run passed (worker.md section 9a), and there is no second meaning of green. With `own_repo` unset the load does not refuse, even when the one repo served stands in for it: `deploy pick` then finds no green commit and refuses, as today.
-- **It is allowed on the `[tools]` repo.** The tools follow each merge there and no pipeline is read (worker.md section 9).
+- **It is refused at config load on the repo `[service] own_repo` names** (D-1994-1): "`no_ci` on <repo>: yard deploys itself from it, and picks a commit by its finished CI run".
+  `yard deploy pick` takes only a commit whose push run passed (worker.md section 9a), and there is no second meaning of green.
+  With `own_repo` unset the load does not refuse, even when the one repo served stands in for it: `deploy pick` then finds no green commit and refuses, as today.
+- **It is allowed on the `[tools]` repo.**
+  The tools follow each merge there and no pipeline is read (worker.md section 9).
 - **On main**, an empty list is neither green nor red, as today, so it holds no merge.
-- **A conflicting PR** also has an empty list. The host still refuses to merge it, and yard takes it to the merge of main, as today.
+- **A conflicting PR** also has an empty list.
+  The host still refuses to merge it, and yard takes it to the merge of main, as today.
 
-The host's part is only to report the checks it sees. "None" is an ordinary answer and not an error, and no adapter decides whether none is enough.
+The host's part is only to report the checks it sees.
+"None" is an ordinary answer and not an error, and no adapter decides whether none is enough.
 
-`no_ci` is not the park reason `no_ci_job`, which is about a bug no CI job would catch. In a repo with `no_ci` no bug can be proved by a CI job, so its proof is a run by yard itself (review-rounds.md section 2c, "In a repo with `no_ci`").
+`no_ci` is not the park reason `no_ci_job`, which is about a bug no CI job would catch.
+The planned proof for a bug in a repo with `no_ci` is a run by yard itself; that proof is not built (review-rounds.md section 2c, "In a repo with `no_ci`").
 
 Turning it on or off needs the owner's yes, in either direction (repo-policy.md section 3).
 
@@ -352,7 +457,9 @@ Turning it on or off needs the owner's yes, in either direction (repo-policy.md 
 
 ### Addresses and links
 
-`HostAddresses` is a plain value: no network and no trait object, so the console, the git port and a worker can hold one. It is built from the config, and with today's config it is GitHub's. It gives:
+`HostAddresses` is a plain value: no network and no trait object, so the console, the git port and a worker can hold one.
+It is built from the config, and with today's config it is GitHub's.
+It gives:
 
 - the page of a repo, a PR, an issue and a run, and the reverse: which repo and number a pasted link names;
 - the clone address, the user name git sends with a token, and the address `yard credential` answers for;
@@ -372,7 +479,10 @@ The app's `Cargo.toml` and its Rune scripts name the address of a dependency, wh
 
 ### Credentials for git
 
-`yard credential` already has a neutral name and answers git for one address. That address comes from `HostAddresses`. The token comes from `host_token`: `Read` for a review lane, `Write` for a push, `WriteCi` for a push that changes CI definitions, which today only a grant gives. identities.md section 5 owns who may ask for which; none of them can write a commit status or a check result.
+`yard credential` already has a neutral name and answers git for one address.
+That address comes from `HostAddresses`.
+The token comes from `host_token`: `Read` for a review lane, `Write` for a push, `WriteCi` for a push that changes CI definitions, which today only a grant gives.
+identities.md section 5 owns who may ask for which; none of them can write a commit status or a check result.
 
 ### Config
 
@@ -398,7 +508,8 @@ No config file needs an edit, and none is rewritten.
 
 ### The store
 
-Nothing in the store is renamed, and there is no migration. A rename would change old rows or leave two names to read, and would buy only a nicer word.
+Nothing in the store is renamed, and there is no migration.
+A rename would change old rows or leave two names to read, and would buy only a nicer word.
 
 | Stored name | Fate |
 |---|---|
@@ -410,7 +521,9 @@ Nothing in the store is renamed, and there is no migration. A rename would chang
 
 ## 6. Paper check
 
-Each kept operation against the public API documentation of GitLab and Forgejo. This was read and not run: no call was made to either. Forgejo links open its API reference at that operation.
+Each kept operation against the public API documentation of GitLab and Forgejo.
+This was read and not run: no call was made to either.
+Forgejo links open its API reference at that operation.
 
 | Operation | GitLab | Forgejo |
 |---|---|---|
@@ -466,7 +579,10 @@ The merge block that section 4 calls optional: GitLab has [protected branches](h
 
 ## 7. The order of the work
 
-Rename, move the neutral text code out, expand, migrate in batches, contract. The tree is green after each step and each batch. Step 1 is built; the rename beyond it comes later. Steps 2, 3 and 5 run alone, in this order; the batches of step 4 run at the same time.
+Rename, move the neutral text code out, expand, migrate in batches, contract.
+The tree is green after each step and each batch.
+Step 1 is built; the rename beyond it comes later.
+Steps 2, 3 and 5 run alone, in this order; the batches of step 4 run at the same time.
 
 | Step | What | Files |
 |---|---|---|
@@ -476,20 +592,35 @@ Rename, move the neutral text code out, expand, migrate in batches, contract. Th
 | 4. Migrate | **Not built.** Ten batches. Each moves every use in its files | 202 |
 | 5. Contract | **Not built.** The old methods, names and re-exports are deleted | 16 |
 
-Step 1 landed as t-1834. The remaining steps are deferred.
+Step 1 landed as t-1834.
+The remaining steps are deferred.
 
 ### What holds between the steps
 
-- **One trait, not two.** During step 4 `CodeHost` holds the new methods and the old ones, and `ports/github/mod.rs` re-exports it as `GitHub`. A batch can then pass its `&dyn GitHub` to a file another batch has already moved.
-- **One type under two names.** The old names of shared types are aliases or re-exports of the new ones, such as `pub use RunRef as RunAttempt`. Types whose shape changes, `Run` and `Job`, are new, and only new methods return them.
-- **A batch may not change a signature that another batch's file uses.** Where one must change, step 3 has already supplied the conversion or a second function. For example, the store takes `impl Into<HeldSecrets>`, and step 3 supplies that conversion from today's token cache. Test helpers such as `tests/end_to_end/world.rs` count as shared.
-- **The old methods keep their own bodies until step 5.** A file no batch has reached yet behaves exactly as before.
-- **No test's expectation changes** in steps 1 to 3. In a batch, a test changes only in what it calls.
-- `service/hold.rs` is in no batch. It implements the trait, so it changes in steps 1, 3 and 5 only. It is the one of the 95 files that use the port today without a batch.
+- **One trait, not two.**
+  During step 4 `CodeHost` holds the new methods and the old ones, and `ports/github/mod.rs` re-exports it as `GitHub`.
+  A batch can then pass its `&dyn GitHub` to a file another batch has already moved.
+- **One type under two names.**
+  The old names of shared types are aliases or re-exports of the new ones, such as `pub use RunRef as RunAttempt`.
+  Types whose shape changes, `Run` and `Job`, are new, and only new methods return them.
+- **A batch may not change a signature that another batch's file uses.**
+  Where one must change, step 3 has already supplied the conversion or a second function.
+  For example, the store takes `impl Into<HeldSecrets>`, and step 3 supplies that conversion from today's token cache.
+  Test helpers such as `tests/end_to_end/world.rs` count as shared.
+- **The old methods keep their own bodies until step 5.**
+  A file no batch has reached yet behaves exactly as before.
+- **No test's expectation changes** in steps 1 to 3.
+  In a batch, a test changes only in what it calls.
+- `service/hold.rs` is in no batch.
+  It implements the trait, so it changes in steps 1, 3 and 5 only.
+  It is the one of the 95 files that use the port today without a batch.
 
-A batch is done when none of its files names `ports::github`, `dyn GitHub` or a fixed `github.com`, but for the tests that check GitHub's own addresses and the one place that builds the GitHub adapter. Step 5 starts when all ten have merged. It begins by running `git grep -lE 'ports::github|dyn GitHub' origin/main -- yard/src` again, and moves any file added since this was written.
+A batch is done when none of its files names `ports::github`, `dyn GitHub` or a fixed `github.com`, but for the tests that check GitHub's own addresses and the one place that builds the GitHub adapter.
+Step 5 starts when all ten have merged.
+It begins by running `git grep -lE 'ports::github|dyn GitHub' origin/main -- yard/src` again, and moves any file added since this was written.
 
-Docs move with the code: the `console` batch changes console-api.md for `/api/nav`, the `cli` batch changes `deploy/INSTALL.md`, identities.md and the briefs that name `yard gh-token`, and step 5 changes contracts.md. No other batch edits those files.
+Docs move with the code: the `console` batch changes console-api.md for `/api/nav`, the `cli` batch changes `deploy/INSTALL.md`, identities.md and the briefs that name `yard gh-token`, and step 5 changes contracts.md.
+No other batch edits those files.
 
 ### The batches
 
@@ -506,11 +637,14 @@ Docs move with the code: the `console` batch changes console-api.md for `/api/na
 | `adapter-tests` | The GitHub adapter's own tests, moved to the new methods | 10 |
 | `app` | The app's links | 5 |
 
-No file is in two batches. Every other caller that step 1 touches uses only the renamed field or fake, and needs no batch.
+No file is in two batches.
+Every other caller that step 1 touches uses only the renamed field or fake, and needs no batch.
 
 ## 8. The files
 
-Paths are under `yard/`, except the `app` batch's, which are from the repo's root. The lists were taken at `cae4c95de964`. Code merged since may add a file: put it in the batch that holds its neighbours, and never in two.
+Paths are under `yard/`, except the `app` batch's, which are from the repo's root.
+The lists were taken at `cae4c95de964`.
+Code merged since may add a file: put it in the batch that holds its neighbours, and never in two.
 
 ### Step 1, rename: 113 files
 
@@ -550,7 +684,8 @@ Paths are under `yard/`, except the `app` batch's, which are from the repo's roo
 
 ### Step 3, expand: 18 files
 
-The five under `ports/code_host/` are new. The fake and the redacting wrapper move there, and their old paths re-export them.
+The five under `ports/code_host/` are new.
+The fake and the redacting wrapper move there, and their old paths re-export them.
 
 - `src/ports/code_host/`: `addresses.rs`, `fake.rs`, `judge.rs`, `mod.rs`, `redact.rs`
 - `src/ports/github/`: `fake.rs`, `live.rs`, `mod.rs`, `redact.rs`
@@ -641,7 +776,8 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 
 ### Step 5, contract: 16 files
 
-`ports/github/fake.rs` and `ports/github/redact.rs`, by then only re-exports, are deleted. `cli/live.rs` passes `HostAddresses` to the git port and the job runner.
+`ports/github/fake.rs` and `ports/github/redact.rs`, by then only re-exports, are deleted.
+`cli/live.rs` passes `HostAddresses` to the git port and the job runner.
 
 - `src/cli/`: `live.rs`
 - `src/ports/code_host/`: `fake.rs`, `judge.rs`, `mod.rs`, `redact.rs`
@@ -654,16 +790,19 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 
 The decided `no_ci` rules are in [section 4](#a-repo-with-no-ci) and [review-rounds.md section 2c](review-rounds.md#2c-a-bug-that-reproduces-only-where-the-local-check-does-not-run).
 
-- UNVERIFIED: that a GitLab status posted by yard (`post_verdict`) shows as a pipeline of its own. If it does, that adapter must leave such pipelines out of `runs`, or yard would wait on itself.
-- UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request. A late merge is harmless, and moving the head stops one, only if so (section 1).
+- UNVERIFIED: that a GitLab status posted by yard (`post_verdict`) shows as a pipeline of its own.
+  If it does, that adapter must leave such pipelines out of `runs`, or yard would wait on itself.
+- UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request.
+  A late merge is harmless, and moving the head stops one, only if so (section 1).
 - UNVERIFIED: that GitLab's count of replaced jobs gives a steady attempt number when two retries overlap.
-- UNVERIFIED: that Forgejo raises a job's try number as soon as it takes a rerun, not only when a runner picks the job up, and that a rerun adds and removes no jobs. Its adapter's attempt number needs both.
+- UNVERIFIED: that Forgejo raises a job's try number as soon as it takes a rerun, not only when a runner picks the job up, and that a rerun adds and removes no jobs.
+  Its adapter's attempt number needs both.
 
 ## Where this shows elsewhere
 
 | Where | Change |
 |---|---|
-| repos.md sections 2 and 4 | `no_ci`, marked not built |
+| repos.md sections 2 and 4 | `no_ci` |
 | contracts.md, the GitHub port | Becomes the code host port at step 5 |
 | console-api.md, `/api/nav` | Each repo's link shapes, in the `console` batch |
 | identities.md section 5 | `yard host-token` beside `yard gh-token`, in the `cli` batch |

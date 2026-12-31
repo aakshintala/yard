@@ -795,6 +795,13 @@ impl Config {
                     "[repos.{name:?}] check {check:?} is in both linux_checks and mac_checks"
                 )));
             }
+            if repo.no_ci && config.service.own_repo.as_deref() == Some(name.as_str()) {
+                return Err(serde::de::Error::custom(format!(
+                    "`no_ci` on {name}: yard deploys itself from it, and picks a commit by its finished CI run"
+                )));
+            }
+            repo.check_policy()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.check_form()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.import.check().map_err(|error| {
@@ -973,6 +980,9 @@ impl Config {
             base,
         )
         .map_err(serde::de::Error::custom)?;
+        if let Some(skills) = &config.skills {
+            skills.validate().map_err(serde::de::Error::custom)?;
+        }
         super::rentals::validate_lane_hosts(&mut config, base).map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;

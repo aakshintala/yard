@@ -3,6 +3,7 @@
 //! tagged `tag:yard-rented`, find devices and remove an identified device.
 
 pub mod fake;
+pub mod tailscale;
 
 pub use crate::values::rental::{Failure, Result};
 
@@ -44,6 +45,7 @@ pub trait PrivateNetwork: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod tailscale_tests;
     fn shared(port: &dyn PrivateNetwork, setup: impl FnOnce() -> Device) {
         let key = port.join_key().unwrap();
         assert!(!format!("{key:?} {key}").contains(key.expose()));
