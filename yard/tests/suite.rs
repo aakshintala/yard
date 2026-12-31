@@ -25,6 +25,7 @@ mod test_clock;
 mod binary_version;
 mod build_script;
 mod build_version;
+mod canary_run;
 mod card_zone;
 mod check_lane_script;
 mod check_tests_script;

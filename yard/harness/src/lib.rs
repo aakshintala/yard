@@ -15,6 +15,7 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod antigravity;
+pub mod canary;
 pub mod claude;
 pub mod codex;
 pub mod env;

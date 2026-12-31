@@ -530,6 +530,9 @@ Why: a fresh verify reads the docs, the ticket, the claims and the diff again, t
 
 ## 5. The check and its receipt
 
+During a CI wait, queue tracking keeps the pass's first PR read after host checks taking less than ten seconds.
+After host checks taking at least ten seconds it refreshes the PR; a failed refresh leaves no snapshot, and an access-only repo reads none (t-3296).
+
 The local check stays a step yard runs, not something a job reports. It runs when an author job ends `done` and the next node is `check`.
 
 Rejected: the job calls a `yard check` command and its turn goes on. The job then holds its turn open through a run that can take half an hour, and the receipt below already gives what the command was for.
