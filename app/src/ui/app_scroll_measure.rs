@@ -578,6 +578,129 @@ mod tests {
     }
 
     #[test]
+    fn home_navigation_timeout_reports_both_scrolls() {
+        use crate::ui_tests::{MAC, runtime};
+        use std::sync::Arc;
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), MAC);
+        let mut run = Run::new();
+        run.since = Instant::now() - Duration::from_secs(21);
+        REASONS.with(|lines| lines.borrow_mut().clear());
+        rt.update(|st, tx| {
+            assert!(home::nav_now(st).is_none());
+            run.step(st, 0.0, tx);
+        });
+        REASONS.with(|lines| {
+            assert_eq!(
+                &*lines.borrow(),
+                &[
+                    "yard-app-scroll-unmeasured channel: Home navigation timed out",
+                    "yard-app-scroll-unmeasured thread: Home navigation timed out",
+                ]
+            )
+        });
+        assert!(run.stage == Stage::Done);
+    }
+
+    #[test]
+    fn opening_thread_reports_unavailable_thread_or_origin() {
+        use crate::ui_tests::MAC;
+        use std::sync::Arc;
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        for missing_origin in [false, true] {
+            let mut rt = channel::tests::opened(&fake, MAC, "channel-general");
+            let mut run = Run::new();
+            run.stage = Stage::OpenThread;
+            if missing_origin {
+                run.long_thread = Some((
+                    10,
+                    500,
+                    "Thread".into(),
+                    channel::Place::Role("surveyor".into()),
+                ));
+            }
+            REASONS.with(|lines| lines.borrow_mut().clear());
+            rt.update(|st, tx| {
+                assert!(channel::list_reach(st).is_some());
+                // Keep the stack intact while simulating a Home that disappeared.
+                let home = missing_origin.then(|| {
+                    let (_, screen) = st
+                        .screens
+                        .iter_mut()
+                        .find(|(_, s)| matches!(s, Screen::Home(_)))
+                        .unwrap();
+                    std::mem::replace(
+                        screen,
+                        Screen::Stub(crate::ui::stub::Stub::new("Unavailable")),
+                    )
+                });
+                run.step(st, 0.0, tx);
+                if let Some(home) = home {
+                    let (_, screen) = st
+                        .screens
+                        .iter_mut()
+                        .find(|(_, s)| matches!(s, Screen::Stub(_)))
+                        .unwrap();
+                    *screen = home;
+                }
+            });
+            let expected = if missing_origin {
+                "yard-app-scroll-unmeasured thread: console origin is unavailable"
+            } else {
+                "yard-app-scroll-unmeasured thread: selected thread is unavailable"
+            };
+            REASONS.with(|lines| assert_eq!(&*lines.borrow(), &[expected]));
+            assert!(run.stage == Stage::Done);
+        }
+    }
+
+    #[test]
+    fn capture_stages_emit_failure_reasons() {
+        use crate::ui_tests::{MAC, runtime};
+        use std::sync::Arc;
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let mut rt = runtime(&fake, rune::prefs::Prefs::memory(), MAC);
+        for (stage, label) in [
+            (Stage::CaptureChannel, "channel"),
+            (Stage::CaptureThread, "thread"),
+        ] {
+            for timed_out in [false, true] {
+                let mut run = Run::new();
+                run.stage = stage;
+                let mut capture = Capture::new(label, 0.0);
+                capture.done = !timed_out;
+                run.capture = Some(capture);
+                if timed_out {
+                    run.since = Instant::now() - Duration::from_secs(21);
+                }
+                REASONS.with(|lines| lines.borrow_mut().clear());
+                rt.update(|st, tx| {
+                    run.step(st, 0.0, tx);
+                });
+                let expected = match (label, timed_out) {
+                    ("channel", false) => {
+                        "yard-app-scroll-unmeasured channel: capture saw no movement"
+                    }
+                    ("channel", true) => {
+                        "yard-app-scroll-unmeasured channel: capture timed out without movement"
+                    }
+                    ("thread", false) => {
+                        "yard-app-scroll-unmeasured thread: capture saw no movement"
+                    }
+                    ("thread", true) => {
+                        "yard-app-scroll-unmeasured thread: capture timed out without movement"
+                    }
+                    _ => unreachable!(),
+                };
+                REASONS.with(|lines| assert_eq!(&*lines.borrow(), &[expected]));
+            }
+        }
+    }
+
+    #[test]
     fn scan_timeout_explains_both_missing_scrolls() {
         use crate::ui_tests::{MAC, kept, runtime};
         use std::sync::Arc;
