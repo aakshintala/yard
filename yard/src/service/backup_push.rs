@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::service::work_log::WorkLog;
 use crate::store::{BackupPushed, Store, hourly_copy_time};
 use crate::types::Timestamp;
 
@@ -111,6 +112,7 @@ pub(crate) fn sunday(at: Timestamp) -> bool {
 /// another: each destination ends within `limits.each`. A push that errs or
 /// runs past it counts as failed; so does one that cannot be recorded, since
 /// it will not count.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push(
     store: &Store,
     daily: &[String],
@@ -119,6 +121,7 @@ pub(crate) fn push(
     files: &Path,
     at: Timestamp,
     limits: Limits,
+    work: &WorkLog,
 ) -> Vec<BackupPushed> {
     let file = file_name(copy);
     let file = file.as_str();
@@ -133,6 +136,7 @@ pub(crate) fn push(
             };
             let ended = ended.clone();
             scope.spawn(move || {
+                let _cpu = work.cpu_span("backup push destination");
                 let sent = to.send_files(files);
                 let report = |is_hourly: bool, pushed: Result<(), String>| {
                     // The receiver outlives every sender.
@@ -141,6 +145,7 @@ pub(crate) fn push(
                 std::thread::scope(|both| {
                     if hourly.contains(destination) {
                         both.spawn(|| {
+                            let _cpu = work.cpu_span("backup push destination");
                             let pushed = sent.clone().and_then(|()| to.push_hourly(copy, file));
                             report(true, pushed);
                         });

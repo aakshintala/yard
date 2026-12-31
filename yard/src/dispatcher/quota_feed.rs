@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::config::Quota;
 use crate::ports::job_runner::QuotaView;
+use crate::service::work_log::WorkLog;
 use crate::store::pace::MAX_PERIOD_MINUTES;
 use crate::store::{QuotaReading, Store};
 use crate::types::Timestamp;
@@ -30,6 +31,8 @@ pub(crate) struct Reader {
     /// The providers the last read could not read, each with its reason,
     /// so a reason is logged once per change and not on every read.
     unreadable: BTreeMap<String, String>,
+    /// Where its reads' CPU is counted.
+    work: Arc<WorkLog>,
 }
 
 impl Reader {
@@ -39,7 +42,13 @@ impl Reader {
             pending: None,
             last_start: None,
             unreadable: BTreeMap::new(),
+            work: Arc::default(),
         }
+    }
+
+    /// Count the CPU of its reads in `work`.
+    pub(crate) fn noting(self, work: Arc<WorkLog>) -> Reader {
+        Reader { work, ..self }
     }
 
     /// A reader that fetches over HTTP.
@@ -95,7 +104,9 @@ impl Reader {
         self.last_start = Some(now);
         let (send, receive) = mpsc::channel();
         let fetch = self.fetch.clone();
+        let work = self.work.clone();
         crate::service::named_thread("quota-feed", move || {
+            let _cpu = work.cpu_span("quota feed read");
             let _ = send.send(fetch(&url));
         });
         self.pending = Some(receive);

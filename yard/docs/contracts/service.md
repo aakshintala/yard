@@ -340,6 +340,16 @@
   These totals reset at restart and exclude open requests, Unix socket commands and dispatcher threads; the daily speed figures below also count socket commands.
   `yard status --history` appends the start and totals in descending CPU order, and JSON adds `requests: {since, kinds: [{kind, count, cpu_ms, max_cpu_ms}]}` without changing `samples`; plain status is unchanged.
   Updates take one short lock after the connection's answer is written and outside store and state locks.
+- `yard status --history` also reports in-memory thread CPU for completed work outside console requests, from the same service start, with fixed kinds that never include a ticket, path, id or argument.
+  The kinds are the dispatcher tick and its steps, ticket passes, Unix socket commands, and one for each other long-lived thread of `yardd` (a run is one turn of its loop, one message or one accepted connection) and each background read or job it starts.
+  Each kind has a count, total CPU milliseconds and maximum CPU milliseconds for one run; a thread clock that cannot be read leaves the time null but still counts the run.
+  JSON adds only `work_cpu: {since, kinds: [{kind, count, cpu_ms, max_cpu_ms}], remainder_cpu_ms}`; plain status, request totals, samples, work rows, speed figures and alerts are unchanged.
+  The remainder is the process's own CPU less the completed counted work and console requests; it is null when the process's clock, or a thread's at any counted run, cannot be read.
+  Work opened inside other counted work or a request on the same thread shows under its own kind too, and leaves the remainder once.
+  The totals are read before the process's CPU, so work that ends in between stays in the remainder.
+  Threads with no kind also stay there: those that only copy a pipe, wait for a process to end or measure one, and a socket connection before its command is known.
+  Running work is not counted until it ends and remains in the remainder, as the text says; child processes are excluded.
+  All these totals reset at restart and require no store write.
 - `yardd`'s own memory and CPU.
   Every 5 minutes, from the first tick of a run, the dispatcher keeps one row of `yardd_samples` (`id`, `at`, `run_started`, `now_bytes`, `peak_bytes`, `cpu_percent`, `allocator`) for 28 days.
   Only `yardd`'s own process is counted, not its systemd unit's role sessions or file cache.
