@@ -104,6 +104,8 @@ pub(crate) enum Target {
     /// `POST /api/settings`: the owner's `yard set` (console-api.md,
     /// Amendment 13). `Console` answers it, not [`run`].
     Settings,
+    /// `POST /api/skills/set`: one owner-signed skill selection.
+    SkillSet,
     /// `POST /api/passkeys/{id}`: rename or remove a passkey. `Console`
     /// answers it, not [`run`].
     Passkey(String),
@@ -142,6 +144,7 @@ impl Target {
         }
         let parts: Vec<&str> = rest.split('/').collect();
         match parts[..] {
+            ["skills", "set"] => return Some(Target::SkillSet),
             ["files", id] => return Some(Target::File(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             ["needs-you", "dismiss"] => return Some(Target::Dismiss),
@@ -789,9 +792,11 @@ pub(crate) fn run(
             415,
             "send the picture's bytes as Content-Type: application/octet-stream",
         )),
-        Target::Files | Target::File(_) | Target::Settings | Target::Passkey(_) => {
-            Err(Refusal::new(405, "Method Not Allowed"))
-        }
+        Target::Files
+        | Target::File(_)
+        | Target::Settings
+        | Target::SkillSet
+        | Target::Passkey(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Open => open_write(store, roles, triage, body),
         Target::AppReport => app_report_write(store, body),
         Target::AppSpeed => app_speed_write(store, body),

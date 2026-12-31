@@ -18,6 +18,13 @@ Timing and peak memory figures use the existing comparison rule and floors, whil
 
 ## Write endpoints
 
+`POST /api/skills/set` is an owner-signed write with `{"target", "skill", "value"}`.
+`target` is the settings key `roles.<role>.skills` or `pipeline.<pipeline>.<node>.skills`, and `value` is `off`, `useful` or `always`.
+It changes only that skill in the effective selection, atomically preserving the others, through the same settings validation and event record as `yard set`, by `owner` with reason `Skills selection`.
+An absent collection, unknown target, unknown skill being turned on, or other refused setting returns 400 without changing the selection.
+A selected name missing from the collection can be turned off but cannot be changed to another on value; other missing selections remain unchanged.
+A success returns `ok`, `text` and the settings `event`; it affects the next job or activation.
+
 Every write is `POST` with `Content-Type: application/json`.
 `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants.
 The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status.
