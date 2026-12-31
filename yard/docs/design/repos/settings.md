@@ -134,9 +134,10 @@ Briefs gain the placeholder `{{base}}`, filled with the repo's `base_branch`.
 
 ### Quarantine entries need an open ticket
 
-A quarantine entry (a file in `yard/scripts/quarantine/`, its first line the ticket that fixes the test) whose ticket is closed has no owner: the test stays skipped and nothing brings it back (t-1193).
+A quarantine entry (a file in `yard/scripts/quarantine/`, its first line the ticket that fixes the test) whose ticket is closed or does not exist has no owner: the test stays skipped and nothing brings it back (t-1193, t-3397).
 An entry naming the ticket of the PR that adds it is the same trap, since that ticket closes on merge.
-So the merge step, in a repo that sets `merge_check`, refuses before the merge of main and before the command runs (t-1228, D-1228-1): when the pushed head adds or changes an entry (its text differs from the merge-base's, so a change made only on main never refuses), in the directory or its `yard/` or `app/` folder, whose first line names a closed ticket or the ticket being merged, the ticket parks `job_failed` at the merge step, its `seen` naming each such file and its ticket.
+So the merge step, in a repo that sets `merge_check`, refuses before the merge of main and before the command runs (t-1228, D-1228-1): when the pushed head adds or changes an entry (its text differs from the merge-base's, so a change made only on main never refuses), in the directory or its `yard/` or `app/` folder, whose first line names a closed or nonexistent ticket or the ticket being merged, the ticket parks `job_failed` at the merge step, its `seen` naming each such file and its ticket.
+A first line with no ticket number is not refused by this gate; another store error fails the pass.
 Repointing the file at an open ticket that fixes the test, or deleting it, and unparking lets it merge.
 An entry main already holds, unchanged, never refuses an unrelated merge: each time the gate reads main it records main's entries that name a ticket for the repo (`stale_quarantine`, replacing the repo's earlier list), and `yard status` lists those whose ticket is closed at the moment it is read, under their repo as `quarantine names closed <ticket>: <path>`, so each is repointed.
 The list is also refreshed by the dispatcher, apart from any merge: each tick reads main's quarantine in yardd's own clone for each repo that sets `merge_check`, at most once every five minutes, so an entry main repoints or deletes leaves the list without another merge.
