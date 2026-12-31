@@ -1,6 +1,6 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). The new per-repo policy and approval rules are not built; `check` and `required_checks` already exist. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: partly built, 2026-12-30 (t-3117). Added checks load and are enforced; review and approval changes and `no_ci` are not built. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first. What is built stays true.
 
@@ -16,7 +16,7 @@ The chief asks three things about each repo. Each can be changed later.
 | Is there a review, and by a different model? | `review` | `"different"`: by another model family than the author's. `"prefer_different"`: another family when there is one, else a fresh session of the same. `"off"`: none. Unset: `[models] review_family`, which has the same first two values (models.md) |
 | Who merges? | `merge_approval` | `"owner"`: yard waits for the owner's yes on each merge. `"none"`: yard merges by itself. Unset: `"none"` |
 
-Any other value fails config load, naming the values allowed.
+Any other value fails config load, naming the values allowed. Until built, load refuses any `review`, `merge_approval = "owner"`, and `on = false`, naming the repo and key and saying this version of yard cannot carry it out yet. `merge_approval = "none"` and `on = true` load.
 
 The unset values are what every repo does today, so yard's own repo stays automatic with no change to its config. A new repo never relies on them: the add writes `review` and `merge_approval` out, with a review and the owner's approval on unless the person chose otherwise (repo-add.md section 3).
 
@@ -40,7 +40,7 @@ The rules are kept settings: they are in the config on `yardd`'s host. They are 
 |---|---|
 | Place | `repos.d/<owner>--<name>.toml`, beside the config file. The folder has the owner and mode of `roles.d`: `yard`, group `yard-clients`, 2750. Files are 0640 |
 | Contents | `repo = "<owner>/<name>"`, then the keys of that repo's `[repos."<owner>/<name>"]` table, with no header. The name of the repo is read from `repo`; a file whose name does not match it fails load |
-| Order | Config load reads the config file, then each `repos.d/*.toml` in name order. Subdirectories are not read |
+| Order | Config load, check and reload read the config file, then each `repos.d/*.toml` in name order. A missing directory is fine; subdirectories and dotfiles are not read |
 | The same repo in both | The two are joined key by key. A key set in both fails load, naming the key and both files. So an existing repo can take `merge_approval` from `repos.d` while its other keys stay in `yard.toml` |
 | Who writes it | `yardd`, after the owner's yes (section 3) or for a repo not yet turned on (repo-add.md). A person with root may edit it by hand and run `yard config reload` |
 | Who reads it | Members of `yard-clients`, the chief among them. No lane can write it |
@@ -60,7 +60,7 @@ A reload by hand that changes a key of section 1 is allowed, since root on the m
 | Adding to `added_checks` | The repo's role | Nobody else, with a ratified decision, by t-1746's rules |
 | Removing from `added_checks` | The repo's role | Nobody else, with a ratified decision; or the owner, asked as for any other key |
 
-The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`. They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was. An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`.
+The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`. They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was. An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`. The decision is required but is not looked up in the store. Load refuses a blank name, a repeated name, a name also in `required_checks`, or a nonempty list with `ci_verdict`; an empty list is allowed.
 
 A role that wants one merge stopped does not change the rules. It uses `yard ticket hold <ticket> --merge-only` (move.md).
 
@@ -245,7 +245,7 @@ The code host rename (t-1846) is deferred. These rows build on today's GitHub na
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Not built.** Read `repos.d`, and the keys `review`, `merge_approval`, `added_checks`, `on` | `src/config/repos_d.rs`+, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
+| 1 | **Part built:** existing repo keys load from `repos.d`; `review`, `merge_approval`, `added_checks`, and `on` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
 | 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
 | 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |

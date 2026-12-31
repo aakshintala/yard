@@ -1,6 +1,6 @@
 # Pages: charts, tables and screens a role describes
 
-Status: approved 2026-12-26; step 1 in build. Nothing here can be reached in the app. It replaces the version of 25 December, in which pages were scripts.
+Status: step 1 in build. Nothing here can be reached in the app.
 
 A **page** is one JSON file of parts and figures. It holds no code and no formulas. The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, folding and layout. A page can sit in a message, or have its own place in the app and show live figures. The first live page is the spend dashboard.
 
@@ -32,13 +32,13 @@ A decision stays a question with a card, answered as today. A question can carry
 | Empty state | Centered, quiet title and optional text, with no button or icon |
 | Bar chart, line chart | Rune for single bars and lines; stacked bars use the app's themed drawing |
 | Donut chart | App-drawn ring and legend |
-| Table, with search, filters, sort, groups and totals | Rune's table. A group's name spans its row; the test cut it to "Hai..." |
+| Table, with search, filters, sort, groups and totals | Rune's table. A group's name spans its row |
 | Diff | Rune, as is |
 | Big numbers, optionally with a small trend line | New, small |
 | Timeline of events | New, small. Rune's `Timeline` is a media editor |
 | Diagram of boxes and labelled links | Rune's Mermaid part, fed by the app |
 
-A new kind of part needs an app build. In the tests a part took about 10 to 60 lines to draw, except the table (145).
+A new kind of part needs an app build.
 
 Question cards gain four properties: `required`, `show_when`, `min_len` and `max_len`, with the error shown while typing. `yardd` checks every answer again and never trusts the app. A field hidden by `show_when` is left out of the answer. `console-cards.md` changes in the same pull request.
 
@@ -66,7 +66,7 @@ A page names its queries, and a part says which query and columns fill it. A que
 | New figures while reading | Search, filters and scroll position stay as they are |
 | Money | Labelled as list price, with the number of runs that recorded no cost |
 
-The tests used figures written into the file. Filling parts from queries has not been tried yet, so step 1 tries it first.
+Query filling has not been tried yet, so step 1 tries it first.
 
 ## Filling a checked page
 
@@ -125,65 +125,7 @@ The runner reads the structured `yard-page-measure` lines and reports hits or mi
 
 ### Apple runtime figures for the inspection slice
 
-The Mac figures below come from a clean run with the current bundled samples. The iPhone figures further down used the old `written.json` and `spending.json` samples, not the current bundled pages.
-
-A Mac run on 2026-12-30 at `97ba5d6e9`, release build, not disturbed by other scrolling, with no lane build running and the current bundled samples (`app/measure-viewer-mac.sh`):
-
-| Mac figure | Result | Target |
-|---|---:|---|
-| First draw, `report.json` | 80.9 ms | 100 ms: hit |
-| First draw, `spending.json` | 65.3 ms | 100 ms: hit |
-| Ten pages added to RSS | 23,184 KiB | 30 MB: hit |
-| Slowest counted scroll interval, ten pages | 17.607 ms, ending at offset 80 | 16.667 ms: miss |
-| Counted intervals over 16.667 ms | 1 of 231 | Miss rule below |
-| Median counted interval | 8.319 ms | Not a target |
-| First interval, not counted | 36.832 ms | Not a target |
-
-The old run's memory figure (13,904 KiB) used other samples and scroll steps, so the two do not compare.
-
-These are submission-side times, not on-screen times. The meter and renderer were not tuned for this result.
-
-The current `2feec625e` release also built, installed and launched on the iPhone 17 Pro simulator, iOS 26.5. Separate runs opened each sample, no pages, and ten pages, with `SIMCTL_CHILD_YARD_PAGE_MEASURE=1` and no manual scrolling. After 15 seconds per run, console capture contained the launch PID but no `frame_drawn` measurement lines:
-
-| iPhone simulator figure | Result | Target |
-|---|---:|---|
-| First draw, `written.json` | Unmeasured | No callback log; not assessed |
-| First draw, `spending.json` | Unmeasured | No callback log; not assessed |
-| Slowest callback interval scrolling ten pages | Unmeasured | No callback log; automatic scrolling completion not observed |
-| RSS with no pages | 226,864 KiB | Baseline at 15 seconds |
-| RSS with ten pages | 239,760 KiB | 12,896 KiB added, but presented-page memory target unmeasured |
-
-Simulator RSS is process memory, not GPU allocation, and without draw/scroll callback logs it does not establish the 30 MB target for drawn pages. First-draw and scrolling figures remain explicitly unmeasured under the earlier rulings, not replaced with launch time. No on-screen timing is claimed. The Mac app was not opened by the ticket job.
-
-Release size evidence for the inspection slice (before is `b80653b9f`, immediately before the renderer):
-
-| Platform and method | Before | After |
-|---|---:|---:|
-| Mac built bundle, allocated KiB (`du -sk`) | 75,348 | 79,184 |
-| Mac built bundle, file bytes | 77,146,973 | 81,076,653 |
-| Mac download proxy, ZIP bytes | 32,016,541 | 33,506,841 |
-| Mac actual installed bundle | Unmeasured | Unmeasured |
-| iPhone simulator installed bundle, KiB (`du -sk`) | 71,912 | 75,444 |
-| iPhone simulator bundle, file bytes | 73,621,989 | 77,242,008 |
-| iPhone simulator download proxy, ZIP bytes | 33,101,830 | 34,498,268 |
-| Actual App Store download, either platform | Unmeasured | Unmeasured |
-
-The Mac figures were measured with the instrumented release viewer on Mac15,6, macOS 26.6.2. All four ZIPs in this table use Python `zipfile`, DEFLATE level 9, sorted bundle files under `Yard.app`; these are matched download proxies, not App Store downloads. The Mac after bundle reuses the earlier viewer's metadata and icon with the newly built executable and an ad-hoc signature. It was not installed or opened, so actual Mac installed size remains unmeasured. The iPhone 17 Pro simulator figures were remeasured by installing the saved before bundle, then building and installing `2feec625e` with `PROFILE=release PAGE_VIEWER=1 NO_GUI=1`. Its baseline reused the earlier metadata with the baseline executable and icon. The current installed bundle's file bytes match its built bundle. These fresh simulator ZIP figures supersede the earlier, differently packaged proxies. Growth is 3,836 KiB allocated and 1,490,300 ZIP bytes on the Mac; 3,532 KiB installed and 1,396,438 ZIP bytes on the simulator. No production app installation or store download was performed.
-
-The earlier results below were taken on a Linux server with no graphics chip, with other builds running, so they are not frame rates and do not measure Apple device presentation.
-
-| | Result |
-|---|---|
-| Pages written from the guide alone, first try | 12 of 12 passed the check with the right content |
-| Looks | Dashboard, card and ticket story good. The diagram was bad in Rune's node graph, and readable once drawn with Mermaid |
-| First draw | 11 to 29 ms, slowest 65 |
-| A key typed in search, 2,000 rows | 1.6 ms, slowest 3.9 |
-| Memory, whole test program | 33 to 40 MB |
-| Growth over 15,000 changes of figures | Under 2 MB |
-| Added to the program | 7.6 MB. The app has some of these parts already |
-| Bad input | Refused with a reason, no crash |
-
-The 12 pages came from Grok 4.7 at high effort. Our roles use other models, so step 1 repeats a few with those.
+The iPhone simulator's first-draw and scrolling figures, the actual Mac installed bundle size, and actual App Store download sizes remain unmeasured. Simulator RSS without draw/scroll callback logs does not establish the memory target.
 
 Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured. If the iPhone misses these, pages ship on the Mac first and the owner is told.
 

@@ -235,6 +235,7 @@ mod merge_saves;
 mod patch;
 mod renumber;
 mod reset_keep;
+mod saved_named;
 mod saves;
 mod scratch;
 mod start;

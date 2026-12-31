@@ -16,6 +16,7 @@ fn request() -> Make {
         name: "check".into(),
         label: "unique".into(),
         size: "default".into(),
+        disk_gb: None,
         key: "once".into(),
         deadline: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -33,16 +34,20 @@ fn shared(port: &dyn Rental, finish_stop: impl Fn(&str)) {
     assert_eq!(limits.hours_remaining, Some(100.0));
     assert_eq!(limits.period_end.as_deref(), Some("2027-01-01"));
     assert_eq!(port.price("small").unwrap(), Some(0.018));
+    assert_eq!(port.price_details("small").unwrap().hourly, Some(0.018));
+    assert_eq!(port.facts().disk_retention_days, Some(14));
     assert_eq!(port.price("large").unwrap(), Some(0.072));
     assert_eq!(
         port.cost(&m.id, "2026-12-01", "2027-01-01").unwrap(),
         Some(0.0)
     );
-    let completed = port.run(&m.id, "true", "user", "", 600).unwrap();
+    let completed = port
+        .run(&m.id, "true", "user", Input::new(""), 600)
+        .unwrap();
     assert_eq!(completed.state, CommandState::Exited);
     assert_eq!(completed.exit_code, Some(0));
     assert!(matches!(
-        port.run(&m.id, "true", "user", "", 601),
+        port.run(&m.id, "true", "user", Input::new(""), 601),
         Err(Failure::Refused(_))
     ));
     let process = port.start_command(&m.id, "echo test", "user").unwrap();
@@ -88,6 +93,113 @@ fn fake_contract() {
     fake.lose_next_make_answer();
     assert_eq!(fake.make(&request()), Err(Failure::NoAnswer));
     shared(&fake, |id| fake.set_state(id, State::Stopped));
+}
+
+#[test]
+fn lost_machine_answers_and_secrets() {
+    let fake = Fake::default();
+    fake.up_at_once();
+    fake.lose_next_make_answer();
+    assert_eq!(fake.make(&request()), Err(Failure::NoAnswer));
+    let machine = fake.make(&request()).unwrap();
+    assert_eq!(fake.find("unique").unwrap().len(), 1);
+    fake.lose_next_stop_answer();
+    assert_eq!(fake.stop(&machine.id), Err(Failure::NoAnswer));
+    assert_eq!(fake.stop(&machine.id).unwrap().state, State::Stopping);
+    fake.set_state(&machine.id, State::Stopped);
+    fake.lose_next_machine_start_answer();
+    assert_eq!(
+        fake.start(&machine.id, request().deadline),
+        Err(Failure::NoAnswer)
+    );
+    assert_eq!(
+        fake.start(&machine.id, request().deadline).unwrap().state,
+        State::Up
+    );
+    let secret = "test-secret-never-log";
+    let input = Input::new(secret);
+    let result = fake.run(&machine.id, "install", "root", input, 60);
+    assert!(!format!("{input:?} {input} {result:?} {:?}", fake.commands()).contains(secret));
+    let binary = [0xff, 0x00, 0x80];
+    fake.run(
+        &machine.id,
+        "install",
+        "root",
+        Input::from_bytes(&binary),
+        60,
+    )
+    .unwrap();
+    assert_eq!(fake.commands().last().unwrap().stdin_bytes, binary);
+    fake.busy_next(12);
+    assert_eq!(fake.stop(&machine.id), Err(Failure::Busy(Some(12))));
+    fake.set_time(request().deadline);
+    assert_eq!(fake.read(&machine.id).unwrap().state, State::Stopped);
+    fake.lose_next_delete_answer();
+    assert_eq!(
+        fake.delete(&machine.id, &machine.id),
+        Err(Failure::NoAnswer)
+    );
+    assert_eq!(fake.delete(&machine.id, &machine.id), Err(Failure::Gone));
+}
+
+#[test]
+fn fake_clock_controls_deadlines_without_resurrecting_terminal_states() {
+    let fake = Fake::default();
+    fake.set_time(10);
+    let mut request = request();
+    request.deadline = 20;
+    let machine = fake.make(&request).unwrap();
+    fake.set_state(&machine.id, State::Stopped);
+    assert_eq!(fake.start(&machine.id, 20).unwrap().state, State::Starting);
+    assert_eq!(
+        fake.set_deadline(&machine.id, 30)
+            .unwrap()
+            .deadline
+            .as_deref(),
+        Some("30")
+    );
+    fake.set_time(30);
+    assert_eq!(fake.read(&machine.id).unwrap().state, State::Stopped);
+    assert!(matches!(
+        fake.start(&machine.id, 30),
+        Err(Failure::Refused(_))
+    ));
+    assert!(matches!(
+        fake.set_deadline(&machine.id, 30),
+        Err(Failure::Refused(_))
+    ));
+    fake.set_time(5_000_000_000);
+    assert!(matches!(
+        fake.start(&machine.id, 4_000_000_000),
+        Err(Failure::Refused(_))
+    ));
+    assert!(matches!(
+        fake.set_deadline(&machine.id, 4_000_000_000),
+        Err(Failure::Refused(_))
+    ));
+    for state in [State::Failed, State::Deleting] {
+        fake.set_state(&machine.id, state);
+        fake.set_time(5_000_000_001);
+        assert_eq!(fake.read(&machine.id).unwrap().state, state);
+    }
+    for state in [State::Starting, State::Up, State::Stopping] {
+        fake.set_state(&machine.id, state);
+        fake.set_time(5_000_000_002);
+        assert_eq!(fake.read(&machine.id).unwrap().state, State::Stopped);
+    }
+}
+
+#[test]
+fn fake_delete_requires_confirmation_and_removes_machine() {
+    let fake = Fake::default();
+    let machine = fake.make(&request()).unwrap();
+    assert!(matches!(
+        fake.delete(&machine.id, "wrong"),
+        Err(Failure::Refused(_))
+    ));
+    assert_eq!(fake.read(&machine.id).unwrap().id, machine.id);
+    assert_eq!(fake.delete(&machine.id, &machine.id), Ok(State::Deleting));
+    assert_eq!(fake.read(&machine.id), Err(Failure::Gone));
 }
 
 #[test]
@@ -201,6 +313,13 @@ fn boat_contract_and_failures() {
                     serde_json::from_slice(&bytes[header_end..]).unwrap();
                 if request["detached"] == true {
                     (200, serde_json::json!({"processId":42}))
+                } else if request["command"] == "echo-secret" {
+                    (
+                        200,
+                        serde_json::json!({"exitCode":0,"stdout":request["stdin"],"stderr":request["stdin"]}),
+                    )
+                } else if request["command"] == "refuse-secret" {
+                    (400, serde_json::json!({"message":request["stdin"]}))
                 } else {
                     assert_eq!(request["timeoutSeconds"], 600);
                     (
@@ -286,6 +405,11 @@ fn boat_contract_and_failures() {
     let boat = Boat::with_base(key_path.clone(), format!("http://{addr}"));
     assert_eq!(boat.make(&request()), Err(Failure::NoAnswer));
     shared(&boat, |_| stopped.store(true, Ordering::SeqCst));
+    let secret = "a-sensitive-stdin-value";
+    for command in ["echo-secret", "refuse-secret"] {
+        let answer = boat.run("bx_23456789", command, "root", Input::new(secret), 60);
+        assert!(!format!("{answer:?}").contains(secret));
+    }
     assert!(matches!(boat.read("limited"), Err(Failure::Busy(_))));
     assert_eq!(boat.read("stopping"), Err(Failure::Busy(None)));
     assert_eq!(boat.read("mystery").unwrap().state, State::Unknown);

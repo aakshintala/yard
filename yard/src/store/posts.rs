@@ -668,15 +668,18 @@ pub fn first_line(text: &str) -> &str {
 /// one over 140 bytes is cut at a character boundary to at most 137 bytes
 /// with "…" appended. A template is never refused.
 pub fn fit_headline(text: &str) -> String {
-    let line = text.trim().replace(['\r', '\n'], " ");
+    let line = text.trim();
     if line.len() <= HEADLINE_MAX {
-        return line;
+        return line.replace(['\r', '\n'], " ");
     }
+    // Replacing CR/LF preserves byte length. Only normalize the prefix
+    // that can be displayed, not a potentially very long post body.
     let mut end = HEADLINE_MAX - "…".len();
     while !line.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", line[..end].trim_end())
+    let prefix = line[..end].replace(['\r', '\n'], " ");
+    format!("{}…", prefix.trim_end())
 }
 
 /// The most characters a headline `yardd` writes from a template holds

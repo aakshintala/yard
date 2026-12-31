@@ -22,7 +22,7 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 ## 2. Constraints (owner)
 
 1. Runs on macOS (the Mac) and Linux (the box).
-2. Can run work, and roles, on Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks; yard assumes no Claude login. Codex and Pi have no configured driver yet; Antigravity's lane driver is configurable. Roles run only on Claude Code today. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
+2. Can run work, and roles, on Claude Code, Fiber, Grok Build, Codex, Pi and Antigravity. The person picks; yard assumes no Claude login. Codex has no configured driver yet; Pi and Antigravity have configurable lane drivers. Pi's driver is UNVERIFIED live, tested on recorded output. Roles run only on Claude Code today. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
 3. One role per repo manages all of that repo, and a chief of staff outside yard holds the machines and the tools across the repos (owner 2026-12-19, one role per repo; design/roles.md section 1, Areas). Until 2026-12-19 three roles split the areas: design, the lanes and the tooling.
 4. The owner interacts through something better than chat, ideally without opening Claude Code.
 5. GitHub stays for code, PRs and free CI.
@@ -138,7 +138,7 @@ Alerts and brakes:
 - Merging is gated by GitHub. The ruleset on `main` requires CI and a review status on the exact commit.
 - Two GitHub Apps, `switchyard-agents` and `switchyard-reviewer-agent`. Agents act through the agents App. The review status is posted by a reviewer App whose key only `yardd` holds, and the ruleset pins the required check to that App, so a lane cannot approve itself. `yardd` issues 1-hour tokens; no agent holds a long-lived credential or admin rights. The owner's account stays the only admin.
 - In yard: the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user, so file permissions protect role tokens and the store.
-- Owner's steps (credentials and settings): create the two Apps and store their keys; log the lane user in to each harness; add the review status to the rulesets; update the keep list.
+- Owner's steps (credentials and settings): create the two Apps and store their keys (one App is designed and not built: identities.md section 5); log the lane user in to each harness; add the review status to the rulesets; update the keep list.
 
 ### 4.7 Board
 

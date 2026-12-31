@@ -450,6 +450,16 @@ pub(crate) struct Host {
     /// Why it can run none of a repo's tickets, in words.
     #[serde(default)]
     pub(crate) serves_none: Option<String>,
+    #[serde(default)]
+    pub(crate) role_members: super::machines::Members,
+    #[serde(default)]
+    pub(crate) role_hold: super::machines::Hold,
+    /// Whether roles may run on it, in words; a connection alone is not readiness.
+    #[serde(default)]
+    pub(crate) role_readiness: Option<String>,
+    /// When its worker last answered, in milliseconds.
+    #[serde(default)]
+    pub(crate) last_seen: Option<i64>,
 }
 
 impl Host {

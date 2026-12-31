@@ -135,6 +135,10 @@ accept less saving, never weaken the invariant.
 
 ## 3. Target crates and extraction order
 
+[layers.md](layers.md) says which layer owns each job and proposes three more
+crates for the table below: `rules`, `words` and `commands`. The crate plan
+decides them.
+
 Names below are short for `yard-<name>`, except the existing `yard` and
 `harness`. Each lives below yard/ in the existing workspace. The following
 is the intended dependency DAG; transitive dependencies need not be written
@@ -442,9 +446,9 @@ permission implicit in this document. Keep scans/fmt/clippy/app policy.
 
 ## 6. Read-only weekly replay
 
-[crates-history.md](crates-history.md) gives **every one of 652 first-parent
-landings**, not a hand-picked sample: a hypothetical checks-packaging-stage
-estimated share and a final-stage estimated share for each. The checks column
+The replay covered **every one of 652 first-parent landings**, not a
+hand-picked sample: a hypothetical checks-packaging-stage estimated share and
+a final-stage estimated share for each. The checks column
 is retained as evidence for rejecting it as the first savings-gated move;
 it is not a recommended first production stage. No production pilot was
 nominated, so none needs its own same-window replay (the 12-27 figures in

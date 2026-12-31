@@ -30,10 +30,7 @@ pub(crate) struct BlockedStat {
 }
 
 /// The data step of `0000_baseline`: the record starts when the store does.
-pub(super) fn start_record(
-    tx: &rusqlite::Transaction<'_>,
-    now: Timestamp,
-) -> Result<(), StoreError> {
+pub(super) fn start_record(tx: &rusqlite::Connection, now: Timestamp) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO ticket_blocks_from (id, from_at) VALUES (1, ?1)
          ON CONFLICT (id) DO UPDATE SET from_at = MAX(from_at, excluded.from_at)",

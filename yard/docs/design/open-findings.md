@@ -3,8 +3,144 @@
 Unsettled findings are open, not claims that an incident occurred. The last
 commit containing both retired audits, `simplify-plan.md` and
 `restart-audit.md`, is `3168078a6ddbc23d44e57c05b0da38b1ec83c1c6`.
-The IDs below refer to those snapshots. Preserve the existing permission,
+The IDs below refer to those snapshots. The last commit containing the retired
+`access-audit.md` is `67cfbe191a36c2f8b3c34be57ce9e398371fd539`; access IDs
+below refer to that snapshot. The last commit containing `settings-audit.md`
+and `crates-history.md` is `ae3994d66f5ed9c5f0e12ba12aa65a6405936457`.
+Preserve the existing permission,
 review, spend, recovery and data-loss safeguards when addressing any item.
+
+## Settings and crate replay
+
+- **Settings: saved-work retention.** `limits.saved_work_days` is accepted and
+  shown but cleanup still uses 30 days (`yard/src/settings/limits.rs`,
+  `yard/src/dispatcher.rs`, `yard/src/dispatcher/upkeep.rs`). Apply the in-force
+  value without weakening the raise-only role restriction or losing saved work.
+- **Settings: Git and GitHub timeouts.** `limits.git_timeout_secs` and
+  `limits.github_timeout_secs` are accepted but the adapters use 600 and 30
+  seconds (`yard/src/ports/git/live/plumbing.rs`,
+  `yard/src/ports/github/live.rs`). Apply the configured values while preserving
+  the review gate's bounded-call guarantees (`yard/docs/design/identities.md`).
+- **Settings: repo docs by step.** The config accepts `check`, `activation` and
+  `helper` selectors, but the corresponding jobs are not named
+  repo docs (`yard/src/config/repo.rs`, `yard/src/conductor/drive/model_pin.rs`,
+  `yard/src/activations/`). Decide whether to reject the ineffective selectors
+  or deliver the docs where appropriate, without widening permissions.
+- **Settings: release check.** The documented `service.release_check` switch
+  is part of the not-yet-built release notification design
+  (`yard/docs/design/release.md`); implement it with that feature.
+- **Crate replay: production pilot.** No candidate passed the historical savings
+  preflight; test selection and the crate move remain proposals. Re-measure a
+  candidate before a pilot, and retain the approval and coverage gates in
+  `yard/docs/design/crates.md`.
+
+## Access: isolation, credentials and outside text
+
+These are unresolved observations or missing evidence, not established live
+incidents. Do not widen authority to resolve a discrepancy; use synthetic
+fixtures and redacted operator evidence, never live credential dumps.
+
+- **Access F1, F2:** Service-uid and file isolation and the effective enforcement
+  mode are not established for the deployment (`yard/src/service/actor.rs`,
+  `yard/src/service/server.rs`, `yard/docs/design/identities.md`). Verify the
+  existing account, socket, credential and store boundaries and finish the
+  enforcement transition only after its prerequisites are met.
+- **Access F4:** Effective GitHub App installation scope and main protection
+  are not established (`yard/src/ports/github/live/request.rs`, identities
+  section 5). Compare redacted operator-supplied permissions and rules with the
+  documented minimum; narrow anything excessive.
+- **Access F5, remaining deployment evidence:** The review worker is refused
+  bearer transport (`yard/src/service/actor.rs`), but deployed credential
+  binding, lifetime and socket isolation remain unverified. Check those with
+  redacted operator evidence before changing issuance; keep the socket-only rule.
+- **Access F9:** Worker-held ticket slot admission remains unbuilt
+  (`yard/src/service/authz.rs`, `yard/src/service/slot.rs`,
+  `yard/docs/design/identities.md`). Reconcile worker-mediated and job-token
+  ownership before implementing it; retain the held-claim and host fences.
+- **Access F16, retained older orders:** New activation orders do not persist
+  their token, and old recorded tokens are not reused; older order files can
+  still contain one (`yard/src/ports/job_runner/live/launch.rs`,
+  `yard/src/ports/job_runner/live/tests/tokens.rs`). Verify their retention,
+  access and token lifetime with redacted operator evidence; safely remove or
+  protect any still-sensitive old records without exposing their contents.
+- **Access F12:** Fiber's hub supplies a session environment that Yard neither
+  limits nor tests (`yard/docs/design/harness.md`, A job's environment). Check
+  the hub boundary with synthetic values and restrict unrelated credentials
+  without removing the sign-in needed by the session.
+- **Access F13:** Unknown or transformed credentials can survive the redactors
+  used by posts, handoffs and GitHub (`yard/src/session_log.rs`,
+  `yard/src/ports/github/redact.rs`, `yard/src/store/posts/`). Check the
+  effective inventory at each output boundary and avoid placing secrets in
+  free text; use synthetic values and preserve structured content.
+- **Access F14:** Outside text reaches model context without a deterministic
+  instruction boundary (`yard/src/import.rs`, `yard/src/sync.rs`,
+  `yard/src/conductor/drive/forms.rs`, `yard/src/activations/brief.rs`). Trace
+  provenance through fresh, resumed and repair briefs and summaries, marking
+  excerpts as data; retain independent authorization and structural escaping.
+- **Access F15:** Activation HTTP reads and caller-scoped logs have different
+  policies (`yard/src/service/console/`, `yard/src/store/session_read.rs`,
+  `yard/src/store/journal.rs`). Trace which fields are intended to be private
+  with two synthetic roles and apply the documented policy without broadening
+  access.
+- **Access lane unpark:** `yard/src/service/authz.rs` includes `merge_refused`
+  among lane-liftable reasons while `yard/docs/design/identities.md` lists five
+  others. Reconcile against the merge pipeline and park contract before any
+  permission change; prove the chosen boundary with an own-ticket fixture.
+- **Access Admin wording:** The broad Admin description and role-only actions
+  need reconciliation (`yard/docs/design/identities.md`,
+  `yard/src/service/authz.rs`, `yard/src/service/server/checks.rs`). Specify
+  the exceptions without weakening owner, role or review safeguards.
+
+## Access: unproved scope and transport traces
+
+The audit recorded admission or partial traces, not complete proofs. Trace the
+named callers and existing fixtures; add a focused regression or smallest fix
+only where needed, keeping current scope and authority checks.
+
+- **Claim and credential lifetime:** Check claim changes across admission and
+  dispatch, job-end token issuance/revocation, workflow-edit bundle ownership,
+  approval heads and live uid binding (`yard/src/service/authz.rs`,
+  `yard/src/service/server/commands.rs`, `yard/src/store/workflow_edits.rs`).
+  Obtain only redacted operator evidence for deployment-dependent properties.
+- **Settings, board and files:** Trace dynamic settings ownership/approval,
+  board read/resolve/react, channel/topic/shelf ownership and file upload
+  begin/chunk/end and cleanup races (`yard/src/settings/`,
+  `yard/src/store/posts/`, `yard/src/store/files.rs`).
+- **Entries, search and query:** Trace entry history/writes, search result
+  redaction and query aliases/resource containment (`yard/src/store/entries.rs`,
+  `yard/src/store/search.rs`). Preserve caller filtering and read-only access.
+- **Activations, decisions and charter:** Trace activation start/stop/subject
+  transitions, stand-up chair derivation, charter replacement and decision
+  keep-list lifetime (`yard/src/cli/activation.rs`, `yard/src/store/standup.rs`,
+  `yard/src/cli/roles/charter.rs`, `yard/src/store/`). Preserve identity and
+  owner/ratifier separation.
+- **Local entry points:** Review diagnostic redaction, path checks and the
+  worker, runner and internal subprocess protocols, including bench file and
+  subprocess flows (`yard/src/cli/doctor.rs`, `yard/src/cli/check_perms.rs`,
+  `yard/src/worker/`, `yard/src/main.rs`). OS access is not a token grant.
+- **Helper isolation and credential lifecycle:** Verify helper staging and
+  filesystem confinement, and GitHub token issuance and receipt lifecycle
+  (`yard/src/service/server/commands.rs`, `yard/src/ports/job_runner/live/outputs.rs`,
+  `yard/src/ports/github/live/request.rs`). Retain receipt and scope fences.
+- **Console write completion:** Admission alone did not settle each write's
+  object and state checks (`yard/src/service/console/writes.rs`, `actions.rs`,
+  `files.rs`, `settings.rs`, `push.rs`). Trace downstream store checks for
+  topics, posts, questions, decisions, shelves, uploads, settings, passkeys,
+  push and operational actions; retain the owner and signed-write tiers.
+- **External content:** Check imported/polled provenance, harness web-result and
+  finder tool boundaries, native link schemes, and console viewer sandbox and
+  resource policy (`yard/src/sync.rs`, `yard/src/cli/find.rs`,
+  `app/src/ui/links.rs`, `yard/src/service/console/files.rs`). Use inert
+  fixtures and redacted deployment settings, not live credential-bearing pages.
+- **Secret retention and diagnostics:** Trace synthetic values through CLI
+  credential output and Git credential-helper tracing, job-token crash residue,
+  imports/find/files/briefs, GitHub error responses, protocol
+  Debug diagnostics, native sign-in, push key handling, backups and exports
+  (`yard/src/service/tokens.rs`, `yard/src/store/finds.rs`,
+  `yard/src/ports/github/live/request.rs`, `yard/src/worker/protocol.rs`,
+  `app/src/client.rs`, `yard/src/push.rs`). Verify effective retention, access,
+  proxy and platform protections with redacted evidence; scrub unsafe
+  diagnostics without claiming arbitrary text is secret-free.
 
 ## Pipeline
 

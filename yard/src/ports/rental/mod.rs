@@ -44,6 +44,8 @@ pub struct Make {
     pub name: String,
     pub label: String,
     pub size: String,
+    /// Requested disk in decimal GB, or the service default.
+    pub disk_gb: Option<u64>,
     pub key: String,
     /// Absolute Unix deadline in seconds; retries must not extend it.
     pub deadline: u64,
@@ -64,6 +66,46 @@ pub enum CommandState {
     Unknown,
 }
 
+/// Sensitive standard input: formatting never reveals its contents.
+#[derive(Clone, Copy)]
+pub struct Input<'a>(&'a [u8]);
+impl<'a> Input<'a> {
+    pub fn new(value: &'a str) -> Self {
+        Self(value.as_bytes())
+    }
+    pub fn from_bytes(value: &'a [u8]) -> Self {
+        Self(value)
+    }
+    pub fn expose(self) -> &'a [u8] {
+        self.0
+    }
+}
+impl std::fmt::Debug for Input<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+impl std::fmt::Display for Input<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+/// Fixed service capabilities; absent values are not stated by the adapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facts {
+    pub disk_retention_days: Option<u64>,
+    pub max_deadline_seconds: Option<u64>,
+    pub sizes: Vec<(String, Option<f64>)>,
+}
+/// Current service prices; absent values mean the service did not state them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Price {
+    pub hourly: Option<f64>,
+    pub stopped_monthly: Option<f64>,
+    pub plan: Option<String>,
+}
+
 pub trait Rental: Send + Sync {
     /// Look up the label before every create. Multiple matches are refused,
     /// never guessed away; the caller must resolve them.
@@ -72,16 +114,20 @@ pub trait Rental: Send + Sync {
     fn read(&self, id: &str) -> Result<Machine>;
     fn start(&self, id: &str, deadline: u64) -> Result<Machine>;
     fn stop(&self, id: &str) -> Result<Machine>;
+    /// The confirmation must equal the id. Gone is success to the caller.
+    fn delete(&self, id: &str, confirmation: &str) -> Result<State>;
     fn set_deadline(&self, id: &str, deadline: u64) -> Result<Machine>;
     fn limits(&self) -> Result<Limits>;
     fn cost(&self, id: &str, since: &str, until: &str) -> Result<Option<f64>>;
     fn price(&self, size: &str) -> Result<Option<f64>>;
+    fn price_details(&self, size: &str) -> Result<Price>;
+    fn facts(&self) -> Facts;
     fn run(
         &self,
         id: &str,
         command: &str,
         user: &str,
-        stdin: &str,
+        stdin: Input<'_>,
         timeout_seconds: u64,
     ) -> Result<CommandStatus>;
     fn start_command(&self, id: &str, command: &str, user: &str) -> Result<u64>;

@@ -24,6 +24,7 @@ impl Conductor<'_> {
         pr: Option<&PrRead>,
         member: Option<&Member>,
     ) -> Result<(), Halt> {
+        let _position = run_job::PositionGuard::new(ticket.id, facts.placements);
         // An approved unpark records `push.done` itself, so the push step
         // that drops the kept head never runs: the next step drops it.
         if step != Step::Push
@@ -590,7 +591,7 @@ impl Conductor<'_> {
         let spec = self.step_spec(at, kind, worktree, brief, findings)?;
         match self.job_read(at.step, at.run, &spec, on, None, at.member)? {
             Some(done) => Ok(done),
-            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+            None => Err(Halt::Superseded),
         }
     }
 
