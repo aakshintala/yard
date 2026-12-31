@@ -714,7 +714,9 @@ pub trait Git {
     /// files included and ignored ones left out, as one commit on top of
     /// its head made through a temporary index, and push that commit to
     /// [`closed_ref`] on the remote. The branch, the index and the files do
-    /// not move. `None` when the ticket has no worktree: nothing to save.
+    /// not move. `None` when there is no worktree or the snapshot has the
+    /// same tree as its newest main ancestor. Unchanged workflows take main's
+    /// current versions in the saved commit.
     fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError>;
 
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
@@ -722,10 +724,11 @@ pub trait Git {
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
     /// The commit [`Git::save_closed`] would push now, made as it makes it
-    /// and pushed nowhere, with every workflow file at it, at the head of the
-    /// remote branch the worktree pushes to (fetched first) and at the newest
-    /// commit of main its head descends from: the push step's compare, for a
-    /// close (parks.md section 3b). `None` when the ticket has no worktree.
+    /// and pushed nowhere, with every workflow file at the original snapshot,
+    /// at the remote closed ref (fetched first), and at the newest commit of
+    /// main the snapshot descends from: the push step's compare, for a
+    /// close (parks.md section 3b). `None` when there is no worktree or no
+    /// work of the ticket's own.
     fn closed_workflows(
         &self,
         repo: &str,
@@ -845,7 +848,7 @@ pub trait Git {
     /// bundle holding the one ref [`live::bundle::bundle_ref`], as the
     /// worker's push step has it written (identities.md, ticket 16). Writes
     /// no other ref and pushes nothing. `None` only for
-    /// [`live::bundle::Outgoing::Closed`] with no worktree.
+    /// [`live::bundle::Outgoing::Closed`] with no worktree or no work of its own.
     fn park_bundle(
         &self,
         _repo: &str,

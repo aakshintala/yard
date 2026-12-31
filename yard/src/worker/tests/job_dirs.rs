@@ -3,6 +3,7 @@
 //! does a job whose log yardd has not stored (D-350-1, D21; t-620).
 
 use super::*;
+use crate::StoreConfig;
 
 /// A job dir as the supervisor leaves it once its job ended: `kind`, an
 /// `exit` and, for a model job, a log of two events.

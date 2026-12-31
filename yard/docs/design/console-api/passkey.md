@@ -94,7 +94,6 @@ It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and p
 With `signed_writes` off, every write then goes out with no prompt.
 With it on, a post and an answer to a question without `keep_list` do.
 `POST /auth/logout` ends the session.
-The web version signs in the same way and keeps the cookie, never a token (`identities.md` section 4, The web version's session; not built).
 
 ### Every read wants a reader
 

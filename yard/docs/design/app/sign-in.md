@@ -141,7 +141,7 @@ The rules are `identities.md` section 4, "Showing the QR code from a signed-in c
   shows with "New code", which asks for the passkey again.
 - When the new passkey is in the list, the sheet shows "Added: <label>" and "Done".
 - "Enter a code on this device" stays under the buttons and opens "Enrol with a code".
-- On Linux the row opens the web version in the browser, since the app cannot make the assertion.
+- On Linux the app cannot make the assertion itself.
 
 ### On Linux
 

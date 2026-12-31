@@ -1,4 +1,5 @@
 use super::*;
+use yard::StoreConfig;
 use yard::ports::github::{RunAttempt, WorkflowRun};
 use yard::store::PostKind;
 

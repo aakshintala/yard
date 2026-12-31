@@ -67,6 +67,7 @@ pub(crate) const ROLE_CAPABILITIES: crate::RoleCapabilities = crate::RoleCapabil
     system_text: true,
     rules: true,
     hooks: true,
+    refused: None,
 };
 
 /// The arguments an activation is started with ([`crate::Startup`]): no

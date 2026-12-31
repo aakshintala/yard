@@ -79,11 +79,6 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= home::pull_read(st);
     }
     changed |= home::title_moved(st);
-    // The browser test waits for this (`web-test.mjs`).
-    #[cfg(target_arch = "wasm32")]
-    if home::settled(st) {
-        crate::web::home_read();
-    }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
     changed |= recent::pulled(st);

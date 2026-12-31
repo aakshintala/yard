@@ -1,6 +1,7 @@
 //! Picking a job's model and lane, and the job's brief and docs.
 
 use super::*;
+use crate::StoreConfig;
 use crate::session_age::{LastTurn, NextTurn, Verdict};
 
 /// Whether the job of `spec`, picked on `family`, reads what that family
