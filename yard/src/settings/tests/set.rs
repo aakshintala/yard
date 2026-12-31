@@ -2,6 +2,276 @@
 
 use super::*;
 
+#[test]
+fn role_skill_selection_is_owned_validated_and_applies_on_next_read() {
+    let dir = crate::testing::TempDir::new("settings", "role-skills");
+    let mut file = file("\n[skills]\nrepo = \"example/skills\"\n");
+    file.jobs.state = dir.path().to_path_buf();
+    let (empty_store, _) = crate::store::testing::store();
+    assert!(
+        set(
+            &file,
+            &empty_store,
+            "roles.flywheel.skills",
+            Some("{}"),
+            "flywheel",
+            "w"
+        )
+        .is_err()
+    );
+    assert!(
+        set(
+            &super::file(""),
+            &empty_store,
+            "roles.flywheel.skills",
+            Some("{}"),
+            "flywheel",
+            "w"
+        )
+        .is_err()
+    );
+    let path = dir.path().join("skills/example/skills");
+    std::fs::create_dir_all(&path).unwrap();
+    let index = crate::skills::Index {
+        version: "v1".into(),
+        skills: vec![crate::skills::Skill {
+            name: "tdd".into(),
+            description: "Tests".into(),
+            size: 0,
+            files: vec![],
+        }],
+        problems: vec![],
+    };
+    let state = crate::skills::State {
+        index: Some(index),
+        ..Default::default()
+    };
+    std::fs::write(path.join("pack.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    let (store, _) = store();
+    let key = "roles.flywheel.skills";
+    let before = in_force(&file, &store).unwrap();
+    assert!(
+        set(
+            &file,
+            &store,
+            key,
+            Some("{ tdd = \"always\" }"),
+            "switchyard",
+            "w"
+        )
+        .is_err()
+    );
+    assert!(
+        set(
+            &file,
+            &store,
+            key,
+            Some("{ missing = \"always\" }"),
+            "flywheel",
+            "w"
+        )
+        .is_err()
+    );
+    assert!(
+        set(
+            &file,
+            &store,
+            key,
+            Some("{ tdd = \"sometimes\" }"),
+            "flywheel",
+            "w"
+        )
+        .is_err()
+    );
+    set(
+        &file,
+        &store,
+        key,
+        Some("{ tdd = \"always\" }"),
+        "flywheel",
+        "w",
+    )
+    .unwrap();
+    assert!(before.role("flywheel").skills.is_none());
+    let after = in_force(&file, &store).unwrap();
+    assert_eq!(
+        after.role("flywheel").skills.unwrap()["tdd"],
+        crate::values::pipeline::SkillUse::Always
+    );
+    let rows = view(&file, &store).unwrap();
+    let row = rows.iter().find(|row| row["key"] == key).unwrap();
+    assert_eq!(row["value"], "{ tdd = \"always\" }");
+    set(&file, &store, key, None, "flywheel", "w").unwrap();
+    assert!(
+        in_force(&file, &store)
+            .unwrap()
+            .role("flywheel")
+            .skills
+            .is_none()
+    );
+
+    let key = "pipeline.default.build.skills";
+    assert!(
+        set(
+            &file,
+            &store,
+            key,
+            Some("{ tdd = \"useful\" }"),
+            "switchyard",
+            "w"
+        )
+        .is_err()
+    );
+    let mut shared = file.clone();
+    let mut other = shared.repos["example/widgets"].clone();
+    other.role = Some("switchyard".into());
+    shared.repos.insert("example/gadgets".into(), other);
+    assert!(
+        set(
+            &shared,
+            &store,
+            key,
+            Some("{ tdd = \"useful\" }"),
+            "flywheel",
+            "w"
+        )
+        .is_err()
+    );
+    set(
+        &file,
+        &store,
+        key,
+        Some("{ tdd = \"useful\" }"),
+        "flywheel",
+        "w",
+    )
+    .unwrap();
+    set(&file, &store, key, None, "flywheel", "w").unwrap();
+    let mut chief_file = file.clone();
+    chief_file
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut("surveyor")
+        .unwrap()
+        .chief = true;
+    set(
+        &chief_file,
+        &store,
+        "roles.flywheel.skills",
+        Some("{ tdd = \"useful\" }"),
+        "surveyor",
+        "w",
+    )
+    .unwrap();
+    set(
+        &chief_file,
+        &store,
+        "roles.flywheel.skills",
+        None,
+        "surveyor",
+        "w",
+    )
+    .unwrap();
+    set(
+        &chief_file,
+        &store,
+        key,
+        Some("{ tdd = \"useful\" }"),
+        "surveyor",
+        "w",
+    )
+    .unwrap();
+    set(&chief_file, &store, key, None, "surveyor", "w").unwrap();
+    assert!(
+        set(
+            &file,
+            &store,
+            "pipeline.default.build.brief",
+            Some("\"build\""),
+            ADMIN,
+            "w"
+        )
+        .is_err()
+    );
+    assert!(
+        set(
+            &file,
+            &store,
+            "pipeline.default.check.skills",
+            Some("{}"),
+            ADMIN,
+            "w"
+        )
+        .is_err()
+    );
+    assert!(
+        set(
+            &file,
+            &store,
+            key,
+            Some("{ missing = \"useful\" }"),
+            ADMIN,
+            "w"
+        )
+        .is_err()
+    );
+    let before = in_force(&file, &store).unwrap();
+    set(&file, &store, key, Some("{ tdd = \"useful\" }"), ADMIN, "w").unwrap();
+    let selected = |config: &Config| {
+        config
+            .pipelines
+            .get("default")
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|node| node.name == "build")
+            .unwrap()
+            .skills
+            .clone()
+    };
+    assert!(selected(&before).is_none());
+    assert_eq!(
+        selected(&in_force(&file, &store).unwrap()).unwrap()["tdd"],
+        crate::values::pipeline::SkillUse::Useful
+    );
+    let rows = view(&file, &store).unwrap();
+    assert_eq!(
+        rows.iter().find(|row| row["key"] == key).unwrap()["value"],
+        "{ tdd = \"useful\" }"
+    );
+    set(&file, &store, key, None, ADMIN, "w").unwrap();
+    assert!(selected(&in_force(&file, &store).unwrap()).is_none());
+
+    let text = crate::config::testing::own_roles(
+        &(crate::config::testing::grouped("yard.db") + "\n[skills]\nrepo = \"example/skills\"\n"),
+    );
+    let mut grouped = Config::parse(&text, Path::new("/srv/yard")).unwrap();
+    grouped.jobs.state = dir.path().to_path_buf();
+    let (other_store, _) = crate::store::testing::store();
+    set(
+        &grouped,
+        &other_store,
+        "pipeline.grouped.code_review.skills",
+        Some("{ tdd = \"always\" }"),
+        "flywheel",
+        "w",
+    )
+    .unwrap();
+    let now = in_force(&grouped, &other_store).unwrap();
+    let pipeline = now.pipelines.get("grouped").unwrap();
+    assert_eq!(
+        pipeline
+            .node("code_review")
+            .unwrap()
+            .skills
+            .as_ref()
+            .unwrap()["tdd"],
+        crate::values::pipeline::SkillUse::Always
+    );
+    assert!(pipeline.node("build").unwrap().skills.is_none());
+}
+
 /// Values that are valid together stay so across a restart: a build on
 /// family-b is checked against the review lists stored with it, not the
 /// file's alone.

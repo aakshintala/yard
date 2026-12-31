@@ -31,7 +31,7 @@ A new number in code that fits none of these is a review finding.
 | Operating | The file gives the default; `yard set` gives the value in force | Any role, and admin | The next use: the next job, the next tick |
 | Kept | The file only | Admin, with `yard config reload` | At the reload |
 
-Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] pages`, whether pages are shown (pages.md, Filling an open page; on by default); `[console] time_zone`, an IANA name such as `Europe/Berlin`: the owner's time zone, in which card text and printed times are written and a typed `at:` without `Z` is read (contracts.md, Printed times) (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's other labels, logins and import rules; the pipelines (pipeline.md).
+Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] pages`, whether pages are shown (pages.md, Filling an open page; on by default); `[console] time_zone`, an IANA name such as `Europe/Berlin`: the owner's time zone, in which card text and printed times are written and a typed `at:` without `Z` is read (contracts.md, Printed times) (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's other labels, logins and import rules; the pipelines except their skill selections (pipeline.md; the exception is in Skill selections below).
 These are permissions, identities, places, or commands.
 The file is still the owner's.
 `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`.
@@ -66,6 +66,7 @@ Operating settings, the whole list:
 |---|---|---|
 | `models.<step>`, and each tier of it | The file's | A list of model names from the pool (below); under `review_family = "different"`, the review, behaviour and verify lists keep an entry of a family outside the author lists (models.md) |
 | `roles.<name>.model` | The file's | As above |
+| `roles.<name>.skills`, `pipeline.<name>.<node>.skills` | The file's | Skill names from the last-read pack, each `"always"` or `"useful"`; ownership applies below |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
 | `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane, or for a job slot under a full job cap, on its host before `yardd` moves it to a host with a free lane and job slot (parks.md section 3, Moved after a lane wait) |
@@ -133,6 +134,17 @@ Rejected: every key settable by command.
 A role could then grant itself a right, or change the command `yardd` runs as a check.
 Rejected: the file only, with a reload.
 No release and no restart, but each change waits for the owner, for a decision the owner has no reason to make.
+
+## Skill selections
+
+`pipeline.<name>.<node>.skills` and `roles.<name>.skills` are operating settings, shown with their file and in-force values by `yard settings`.
+They select existing instructions rather than changing the pipeline's graph, commands, checks or review rules, so they are the sole exception to the pipeline's kept keys.
+A role may change a pipeline node's selection only when it owns every repo using that pipeline, or is the chief; a role may change its own selection, and the chief may change any role's.
+Admin and the owner may also change these selections.
+Each value is a whole table of skill names to `"always"` or `"useful"`; every name must be in the last-read pack, and a missing pack or unknown name is refused.
+A clear returns to the file's value.
+The new selection takes effect at the next job or role run; a running or resumed job or conversation keeps its pin (skills.md).
+No other pipeline key becomes settable.
 
 ## Repo settings: approved rollout (t-1746)
 
