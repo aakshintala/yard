@@ -1,3 +1,4 @@
+use crate::StoreConfig;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;

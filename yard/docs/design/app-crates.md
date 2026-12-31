@@ -519,6 +519,8 @@ Split once: by step 3 or 4, within the crate, so the later move carries whole fi
 | `ui/recent.rs` | 13 | 2,159 | `recent/reads.rs` (184 to 540), `recent/rows.rs` (542 to 779), `recent/tests.rs` (from 833) | 4 |
 | `ui/mac_box.rs` | 13 | 1,920 | `mac_box/keys.rs` (22 to 180, 366 to 545), `mac_box/tests.rs` (from 626) | 4 |
 
+- **Recent and Mac box split (t-3314):** Recent reads, rows and tests, and Mac box draft and key handling and tests live in the modules above.
+  The move preserves behaviour, kept drawings and the workspace test count, and keeps the existing test paths and filters.
 - **Settings and search split (t-3313):** the shared page frame, search reads and rows, and each screen's tests live in the modules above.
   The move preserves behaviour, kept drawings and the workspace test count, and updates filters for moved tests.
 - **Channel and post actions split (t-3312):** channel reads and opening, and post swipe, sheet, destinations and words live in the modules above.
@@ -577,7 +579,7 @@ YARD_APP_DIR = { value = ".", relative = true, force = true }
 - **Included files, at compile time.**
   `fixture!`
   becomes `include_str!(concat!(env!("YARD_APP_DIR"), "/../yard/console/fixtures/", $path))`.
-  The same change goes to the other `include_str!`s that use `CARGO_MANIFEST_DIR`: `ui/mark.rs` (production code), `ui/report/tests/served.rs`, `showcase_tests.rs` and `app/tests/`.
+  The same change goes to the other `include_str!`s that use `CARGO_MANIFEST_DIR`: `ui/mark.rs` (production code), `ui/report/tests/served.rs` and `app/tests/`.
   An include that climbs by `../` (`ui/channel/direct_tests.rs`, `ui/sheet/tests.rs` and others) breaks when its file moves, so the step that moves the file rewrites it as `fixture!`, or with `YARD_APP_DIR` when it is not a console fixture.
 - **Files read while a test runs.**
   These use `Path::new(env!("YARD_APP_DIR"))` in place of `CARGO_MANIFEST_DIR`.
@@ -622,18 +624,15 @@ Step 1's layer test also fails when a file `src/bin/notify.rs` includes names `r
 **The Rune pin.**
 `app/bump-rune.py` rewrites the pinned commit only in `app/Cargo.toml`.
 Step 18, the first crate to need Rune, puts every Rune crate in `[workspace.dependencies]` there, and members write `workspace = true`, so the script still edits one file.
-Rune has other features on the web build, and a member cannot turn default features off when the workspace leaves them on; so the workspace entry sets `default-features = false` and each member's target table adds its features.
 `app/tests/bump_rune.rs` gets a case with a member crate.
 
 **Optimised dependencies.**
 `[profile.dev.package."*"]`
 covers only crates outside the workspace, so the new crates build as `yard-app` does now.
 
-**Mac, iPhone and web builds.**
+**Mac and iPhone builds.**
 `run-mac.sh`, `run-ios.sh` and `install.py` build the binary by name and read the version from `app/Cargo.toml`; both stay in the root package.
 Apple dependencies move to `device` in step 18, which must pass `cargo check --target aarch64-apple-ios` in the platform job.
-`build-web.sh` runs `cargo rustc --lib`, which takes one package: it adds `-p yard-app`, and still finds `yard_app.wasm`.
-`app.yml` runs the web release build on a pull request only when a listed file changed, such as `app/Cargo.toml` (`release=` in its scope step); the list gains `app/crates/*/Cargo.toml`.
 
 **`app/AGENTS.md`.**
 "Adding a screen or a read" is rewritten in steps 2, 9 and 10, in the same PR as the code it describes.

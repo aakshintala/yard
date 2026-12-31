@@ -421,16 +421,16 @@ run_rules() {
 
 check_merge_check() {
   python3 yard/scripts/released-steps.py check || return 1
-  grep '^yard/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' | sort >"$scratch/migrations"
+  grep '^yard/store/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' | sort >"$scratch/migrations"
   if [ ! -s "$scratch/migrations" ]; then
-    echo "yard/src/store/migrations:1: no migrations"
+    echo "yard/store/src/store/migrations:1: no migrations"
     return 1
   fi
   migration_count=$(awk '$0 != "0000_baseline.sql" { n++ } END { print n+0 }' "$scratch/migrations")
   if [ "$migration_count" -gt 50 ]; then
-    echo "yard/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
+    echo "yard/store/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
   fi
-  if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
+  if ! migration_clashes yard/store/src/store/migrations yard/store/src/store/migration_checks.rs "$scratch/migrations"; then
     echo "Rename the newer migration to a version after every migration on the base branch:"
     echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
     return 1

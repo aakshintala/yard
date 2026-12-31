@@ -4,6 +4,7 @@
 use super::passkey::{enrolled_in, json_body, request};
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
+use crate::StoreConfig;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;

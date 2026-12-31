@@ -78,7 +78,7 @@ class ReleaseTest(unittest.TestCase):
         # A repository of its own, holding the working copy of the producer.
         self.repo = self.dir / 'repo'
         shutil.copytree(ROOT / 'yard/deploy', self.repo / 'yard/deploy', ignore=shutil.ignore_patterns('__pycache__', 'releases'))
-        migrations = self.repo / 'yard/src/store/migrations'
+        migrations = self.repo / 'yard/store/src/store/migrations'
         migrations.mkdir(parents=True)
         (migrations / 'released.txt').write_text('# released steps\n')
         git(self.dir, 'init', '--quiet', str(self.repo))
@@ -182,17 +182,28 @@ class ReleaseTest(unittest.TestCase):
             self.refused('needs these parts', self.commit_release('0.1.0', text=text), CANDIDATE)
 
     def test_release_refuses_incomplete_step_list(self):
-        folder = self.repo / 'yard/src/store/migrations'
+        folder = self.repo / 'yard/store/src/store/migrations'
         (folder / '0000_baseline.sql').write_text('SELECT 1;\n')
         self.commit = self.commit_release('0.1.0')
         self.refused('release list lacks data steps', self.commit, CANDIDATE)
 
     def test_release_refuses_missing_previous_line(self):
-        folder = self.repo / 'yard/src/store/migrations'
+        folder = self.repo / 'yard/store/src/store/migrations'
         manifest = folder / 'released.txt'
         manifest.write_text('# released steps\n1.0.0 migrations/0000_baseline.sql ' + 'a' * 64 + '\n')
         self.commit_release('1.0.0')
         git(self.repo, 'tag', 'v1.0.0')
+        # A pre-extraction final tag has the same manifest at its old path.
+        old_folder = self.repo / 'yard/src/store/migrations'
+        old_folder.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(folder), old_folder)
+        self.commit_release('1.0.0')
+        git(self.repo, 'tag', '-f', 'v1.0.0')
+        shutil.move(str(old_folder), folder)
+        self.commit = self.commit_release('1.1.0')
+        self.fresh()
+        self.ok(self.commit, 'v1.1.0-rc.1')
+        self.fresh()
         manifest.write_text('# released steps\n')
         self.commit = self.commit_release('1.1.0')
         self.refused('release list lacks a line from v1.0.0', self.commit, 'v1.1.0-rc.1')

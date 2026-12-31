@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::Shared;
 use super::daemon::named_thread;
+use crate::StoreConfig;
 use crate::cli::{live_git, live_github};
 use crate::config::{Config, Live};
 use crate::ports::clock::Clock;

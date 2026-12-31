@@ -4,6 +4,7 @@
 //!
 //! Edit it for: What the history shows.
 
+use crate::StoreConfig;
 use std::cmp::Reverse;
 use std::sync::Arc;
 

@@ -11,6 +11,8 @@
 //! Edit it for: What adding or removing a role checks, refuses, writes or
 //! records.
 
+#[cfg(test)]
+use crate::StoreConfig;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;

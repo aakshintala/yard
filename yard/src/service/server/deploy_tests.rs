@@ -2,6 +2,7 @@
 //! (worker.md, section 9a).
 
 use super::*;
+use crate::StoreConfig;
 use crate::conductor::ConductorError;
 use crate::config::Config;
 use crate::ports::PortError;

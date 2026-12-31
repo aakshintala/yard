@@ -117,7 +117,6 @@ pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
             .key("file-name"),
     );
     let actions = row().center_y().max_w_full().flex_wrap();
-    #[cfg(not(target_arch = "wasm32"))]
     let actions = if !matches!(f.read, Read::Failed) {
         let original = match &f.read {
             Read::Ready { original, .. } => Some(original.clone()),
