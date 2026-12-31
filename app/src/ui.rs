@@ -126,7 +126,7 @@ mod about_tests;
 pub(crate) mod answers;
 #[cfg(target_os = "macos")]
 mod app_measure;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod app_scroll_measure;
 pub(crate) mod attach;
 pub(crate) mod bar;

@@ -129,6 +129,9 @@ To choose the channel for scrolling, the run counts all loaded pages of every vi
 The long thread for scrolling has at least ten replies and is the one with most replies among those channel rows.
 Each scroll moves from the foot to the top; the report lists the median, nearest-rank 95th percentile, slowest interval and number over 16.7 ms.
 Intervals are between Rune's drawn callbacks during the scroll: **submission-side**, including scheduling, not verified physical scanout (`pages.md`).
+When a scroll cannot be measured, the run prints `yard-app-scroll-unmeasured channel: <reason>` or `yard-app-scroll-unmeasured thread: <reason>` instead of that scroll's four figures.
+The report includes these per-run lines with the timing lines; a missing or invalid figure remains unmeasured in the summary.
+If the driver did not report a scroll and its four figures are missing or invalid, the report prints a reason saying the output is missing or invalid and the run may not have finished.
 
 The runner makes five copies per state: open, hidden, minimised and sustained scrolling.
 It waits for a drawn callback and, for the last three, the existing state confirmation; no confirmation, including when the screen is locked, means unmeasured rather than a zero.
@@ -138,12 +141,14 @@ The summary reports the median and maximum of the five runs only when all five v
 Missing, malformed, duplicate or non-finite timing lines are unmeasured, not launch-time substitutes.
 This run does not send the figures anywhere.
 
-### First run pending
+### First sample-data run
 
-The lane host was Mac15,6, macOS 26.6.2, at `2dd61263c916`; other builds at the time of measurement are unverified.
-No logged-in graphical session was accessible, so no ordinary-app measurements were taken here.
-**All** first-run startup, Home, channel, thread, Direct and System opening, channel and thread scrolling, and open, hidden, minimised and scrolling footprint, CPU and energy figures are unmeasured.
-The chief takes and records the first figures with the command above after merge; these are not the older, differently scoped readings below.
+On 2026-12-31 the Mac run used app `e17bb9e6` and sample data (P-23711).
+The first picture was 0.11 s and Home 0.18 s; first launch was 1.4 s and 1.6 s respectively.
+Screen openings were under 35 ms; memory was 60 MB open, 42 MB hidden and 173 MB scrolling.
+Channel and thread scroll smoothness were unmeasured, without a recorded reason; a new Mac run is needed to identify it.
+The scrolling state showed 0.6% CPU, so this result does not establish sustained movement on the Mac.
+The headless scrolling-state test checks the list's actual offset repeatedly reaches both ends; it does not verify the Mac run.
 
 ## The heap by caller, an hour after start
 
