@@ -28,6 +28,7 @@ mod cost;
 mod done;
 mod failures;
 mod prep;
+mod progress;
 mod trim;
 
 use done::Since;
@@ -468,6 +469,10 @@ impl Store {
         sections.push(Section::plain(
             "Cost",
             cost.lines().map(str::to_string).collect(),
+        ));
+        sections.push(Section::plain(
+            "Progress",
+            self.progress_section(repo, note.at)?,
         ));
         sections.push(self.merged_section(repo, counted)?);
         sections.push(self.running_section(repo)?);

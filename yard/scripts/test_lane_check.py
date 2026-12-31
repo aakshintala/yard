@@ -54,6 +54,8 @@ class LaneCheck(unittest.TestCase):
             ("yard/eval/a.py", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "eval"}),
             ("yard/deploy/a.py", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "deploy"}),
             ("yard/deploy/setup/a.py", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "deploy-setup"}),
+            ("yard/deploy/a.py", "Darwin", {"repo-checks", "quarantine", "app-fmt", "fmt"}),
+            ("yard/deploy/setup/a.py", "Darwin", {"repo-checks", "quarantine", "app-fmt", "fmt"}),
             ("yard/src/store/migrations/1.sql", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "clippy"}),
             ("yard/Cargo.lock", "Linux", {"repo-checks", "quarantine", "app-fmt", "fmt", "clippy"}),
         ]

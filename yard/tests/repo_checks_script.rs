@@ -236,6 +236,8 @@ const READ: &[&str] = &[
     "briefs/questions.md",
     "briefs/questions-task.md",
     "briefs/verify.md",
+    "briefs/status.md",
+    "briefs/standup.md",
     "docs/design/descriptions.md",
     "src/ports/github/live/tests/replay.rs",
 ];
