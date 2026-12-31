@@ -162,6 +162,10 @@ All of it runs in one `sudo` process, so the password is asked once.
 | 6 | Logs the tool in, in the chief's account | No (5g) | The tool's own login. `Logged in.` comes only from the check in section 3 |
 | 7 | Opens the chief | No | `Setup is ready to go on. Come back any time with: yard-chief` |
 
+`yard-setup base` needs Python 3.10 or newer available as `python3` before it starts.
+Its chief check uses the standard `tomllib` on Python 3.11 and newer, or the release's bundled `tomli` on Python 3.10; it refuses another chief or an unreadable or invalid role file before changing the installation.
+This compatibility does not change the supported Ubuntu version above.
+
 The `yard.toml` it writes:
 
 - `[repos]` with no entry, which config load takes (checked: `config ok: 0 routes`).
