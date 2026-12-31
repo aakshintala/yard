@@ -112,6 +112,9 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
   A paste into a code block is plain text.
   Command-Shift-V pastes plain text with no conversion: the box asks for the clipboard itself and inserts its text as it stands, so `**bold**` stays literal and a URL is not linked, and a single pasted character is never read as typed.
   A pasted name of a role is plain text.
+- A draft keeps an open name still being typed, including at the end of a line, in the new-thread and reply boxes on both platforms.
+  After restoration it can still be completed or settled on Send; an older draft or a name already plain text stays plain text.
+  A pasted name or one closed with Escape is not an unfinished typed name.
 - The draft is saved as the Markdown it would send, and read back through the same conversion, so a draft and its sent post never differ.
   A pill and a `@role` pasted as text are the same Markdown, so the draft also keeps where its pills stand; read back, only those are pills, with or without the nav, and any other `@role` is text.
 - What the box shows is what the thread draws: a post just sent renders with the same marks it had in the box.

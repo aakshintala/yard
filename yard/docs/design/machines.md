@@ -2,9 +2,10 @@
 
 Status: rented lane-host settings and their validation are built; renting and orchestration are not yet built.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
-The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork` and its fake provide join keys, lookup and removal, with shared redaction in `src/ports/redact.rs`.
-The boat.dev adapter implements confirmed deletion and the lane-host port operations; the Tailscale adapter is not built.
+The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`.
+The boat.dev adapter implements confirmed deletion and the lane-host port operations.
 Check machines are built and off by default (Check machines, below).
+The Tailscale [OAuth documentation](https://tailscale.com/docs/features/oauth-clients) and [API schema](https://api.tailscale.com/api/v2?outputOpenapiSchema=true) were checked on 2026-12-30.
 The services were checked against their public documentation on 2026-12-24.
 A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
@@ -555,6 +556,9 @@ toolchain = "rented-toolchain.sh"   # optional: beside yard.toml, holds no secre
   On boat.dev that is create, read, update, stop, resume, run a command, read the account's limits (`account.read`, where the price is), and delete only what this key made.
   A replaced key therefore may not delete an older machine; yard says so and the person deletes it by hand.
 - The network key is an OAuth client limited to `tag:yard-rented`, with the scopes `auth_keys` and `devices:core` ([OAuth clients](https://tailscale.com/docs/features/oauth-clients)).
+  Its file has exactly two lines: client ID then client secret, each trimmed and nonempty.
+  Yard reads it and obtains a fresh in-memory access token on each port call.
+  The adapter refuses removal unless the device carries the configured tag; a lost answer may mean a change took effect.
 
 Commands, for the chief of staff and admin only, and refused over the network as every role's are:
 
@@ -712,7 +716,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
 | 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
-| 10 | **Not built:** add the Tailscale adapter | 2, 3 | New `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
+| 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
 | 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
 | 13 | **Not built:** rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |

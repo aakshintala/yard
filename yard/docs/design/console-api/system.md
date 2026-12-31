@@ -24,9 +24,15 @@ A disconnected host has the bad mark and "Not connected" in place of figures.
 A zero limit with none in use reads "Off".
 The percent-left figure is green when it lasts, warning when it runs out above 10%, danger when it runs out at 10% or less or a known runway has 0% left, and base ink when unknown.
 
-The panel makes the same `GET /api/system` read as the page each time it opens.
-It says "Loading" until that answer lands, and "Could not read System" with Retry when the read fails, so it never shows old figures as current.
-"Open full page" is there in both.
+The panel shares the page's last successful `GET /api/system` read by origin, and draws it immediately on opening.
+It reads on opening only if there is no kept read or it is at least 60 seconds old, and while open reads again when the kept read reaches that age; it does not poll while closed.
+A read already out is allowed to finish after closing, and opening waits for it rather than starting another.
+Answers for an address no longer in use and answers older than the kept read are discarded.
+At 60 seconds old, or after a failed read, the figures say "as of <time>" beside the state word.
+A failed read retains the figures and offers Retry; with no kept read it says "Could not read System" with Retry.
+Loading appears only with no kept read and a read underway.
+New figures replace old ones without moving focus or scroll.
+"Open full page" is always there.
 It scrolls inside itself when tall or at the largest text size, keeping "Open full page" reachable.
 The keyboard reaches the glyph and every panel control, and a screen reader hears each line as one sentence, including the full service and limit name and the reset time in words.
 

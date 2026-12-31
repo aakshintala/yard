@@ -313,6 +313,7 @@ pub(super) fn reconcile_kept_send(st: &State, t: &mut Thread) {
     t.draft = mac_box::restore(st, &key, &kept, st.device.phone);
     t.before = t.draft.text.clone();
     t.picked = mention::Picks::kept(st, &key, &t.draft.text);
+    t.mention = mention::restored(st, &key, &t.draft);
     t.files = attach::restored(st, &key);
     t.unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&t.origin, t.id));
     t.sending = false;
@@ -392,6 +393,7 @@ pub(in crate::ui) fn build(
     );
     st.opened += 1;
     let picked = mention::Picks::kept(st, &key, &draft.text);
+    let mention = mention::restored(st, &key, &draft);
     let mut thread = Thread {
         comment: None,
         origin,
@@ -435,7 +437,7 @@ pub(in crate::ui) fn build(
         subscribers_focused: false,
         find,
         quoting: None,
-        mention: None,
+        mention,
         picked,
         goto,
         lit: None,

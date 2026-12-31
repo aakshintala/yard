@@ -15,7 +15,8 @@ What is sent and stored is the id (t-1448).
   The "Forwarded from" line of a forwarded post keeps the id, as stored text roles read, and the app draws it as it stands (D-1448-1).
 - The `@` list shows a role when the typed letters start its id, its display name, or any later word of its display name (words split at spaces and hyphens).
   The destination pickers keep matching any part of a name, as console-api.md says.
-- A full display name typed after `@` names the role, compared without case, when a space, punctuation or the end follows.
+- A full display name or id typed after `@` names the role, compared without case, when the end follows on Send or when the caret leaves the name.
+  A full display name also settles when a space or punctuation follows.
   The longest matching name or id wins: while the text after `@` can still become a longer one, the box waits and the list stays open, and Return or Tab picks at once.
   It settles when the next character rules out every longer one, at punctuation, when the caret leaves the name, or on send; text after the match stays text.
   A run of whole words of a display name typed after `@` names the role when exactly one role's display name holds that run, compared without case: `@Night Owl ` names "Chief Night Owl" when no other role's name holds "Night Owl".
@@ -170,7 +171,8 @@ Where the app draws it differently, it is recorded here.
 ## The last good read
 
 System, Tickets and Recent keep their last read that landed, by origin, for as long as the app runs (t-1178).
-Opening any of them again draws that read at once while its own read is under way, and the read replaces it in place when it lands; until then System's ages run on from the kept read as they do between polls.
+The System panel shares the System page's kept read; a read by either is available to both.
+Opening any of these pages again draws that read at once while its own read is under way, and the read replaces it in place when it lands; until then System's ages run on from the kept read as they do between polls.
 A failed read keeps the kept one drawn.
 System marks `yardd` not answering only after three consecutive failed reads, since the first failure; before then it shows the last read without a warning.
 It retries after one second, then two, then follows the page's schedule; any successful read resets the count, and a pull to refresh counts as a read.
@@ -184,8 +186,11 @@ Work, Machines and Fuel are laid out the same at every width (console-api.md, Sy
 Overview's "At a glance", a line for each of the three that opens its tab, is in `system_glance.rs` (console-api.md, At a glance).
 
 Home's three reads (nav, Needs you, the inbox) go at once, not one after another, so a cold start waits on the slowest, not their sum, and each lands on its own: the nav draws Home when it answers, and Needs you and Unread fill in when theirs do, the last lists staying until then (t-1189, P-9450).
+After the first lists land, once per app run, the app reads System in the background for the shared panel and page cache, when signed in and an address is kept.
+A failure is not retried by the prefetch; opening the panel or page can read again.
+The panel's age, polling and failure rules are in console-api.md, The System panel.
 
-The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10: the cache does not help a first open.
+The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10 (D-1178-2): the server's heavy reads were measured at 9.4 s, and a cache cannot help until a read has landed.
 
 ## When Home shows Down
 
