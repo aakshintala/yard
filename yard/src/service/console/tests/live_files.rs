@@ -223,12 +223,15 @@ fn a_file_that_names_queries_is_sealed_and_any_other_is_served_as_before() {
             header(&viewer, "Content-Security-Policy").unwrap(),
             format!(
                 "default-src 'none'; script-src 'self'; connect-src 'self'; \
-                 style-src 'unsafe-inline'; frame-src {}/api/files/{id}",
+                 style-src 'unsafe-inline'; frame-src {0}/live_probe {0}/api/files/{id}",
                 world.addr
             )
         );
         assert!(viewer.contains("sandbox=\"allow-scripts\""), "{viewer}");
     }
+
+    let probe = get("/live_probe".into());
+    assert_eq!(header(&probe, "Connection-Allowlist"), Some("()"));
 
     let plain = posted(&world, "<p>x");
     let file = get(format!("/api/files/{plain}"));
@@ -240,13 +243,15 @@ fn a_file_that_names_queries_is_sealed_and_any_other_is_served_as_before() {
     assert_eq!(status(&figures), "404", "{figures}");
 }
 
-/// What a file does with the figures it is handed: it logs them, tries
+/// What a file does with the figures it is handed: it logs that it is
+/// shown, then logs them, tries
 /// each way out that leaves it in its frame, then `leave`.
 fn probe(stun: &str, leave: &str) -> String {
     let script = r#"<body><script>
 const log = text => console.log("probe", text), far = "http://far.example/", listed = "https://cdnjs.cloudflare.com/";
 const add = (tag, set) => document.body.append(Object.assign(document.createElement(tag), set));
 let begun = false;
+log("shown");
 addEventListener("message", async event => {
   if (begun || event.data.type !== "yard-figures") return;
   begun = true;
@@ -293,7 +298,10 @@ fn a_page_given_figures_can_send_them_nowhere() {
     let (browsers, node) = browser_tools();
     for (browser, chrome) in browsers {
         match (chrome, &node) {
-            (Ok(chrome), Ok(node)) => sends_nothing_in(browser, &chrome, node),
+            (Ok(chrome), Ok(node)) => {
+                sends_nothing_in(browser, &chrome, node);
+                is_handed_nothing_unsealed(browser, &chrome, node);
+            }
             (chrome, node) => {
                 let missing = [chrome.err(), node.clone().err()];
                 assert!(!required, "{name} needs {browser} and node: {missing:?}");
@@ -315,28 +323,6 @@ fn sends_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     );
     thread(&world, &phone.session, &[other]);
 
-    let work = world.dir.join("browser");
-    std::fs::create_dir_all(&work).unwrap();
-    let script = work.join("live_files_browser.js");
-    std::fs::write(&script, include_str!("live_files_browser.js")).unwrap();
-    std::fs::write(
-        work.join("ready_file.js"),
-        include_str!("../../../../console/ready_file.js"),
-    )
-    .unwrap();
-    let mut child = crate::testing::command(node)
-        .arg(&script)
-        .arg(chrome)
-        .args([&format!("http://{}", world.addr), &phone.session])
-        .arg(&work)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    let mut stun = String::new();
-    out.read_line(&mut stun).unwrap();
-
     let ways = [
         "",
         "location.href = far + 'self?' + n;",
@@ -344,26 +330,22 @@ fn sends_nothing_in(browser: &str, chrome: &Path, node: &Path) {
         "document.head.append(Object.assign(document.createElement('meta'), { httpEquiv: 'refresh', content: '0;url=' + far + 'meta?' + n }));",
         &format!("location.href = '/api/files/{other}#' + n;"),
     ];
-    let files: Vec<String> = ways
-        .iter()
-        .map(|leave| {
-            let id = posted(&world, &probe(stun.trim(), leave));
+    let before = std::cell::Cell::new(0);
+    let seen = opened_in(&world, &phone.session, chrome, node, &[], |stun| {
+        let files = ways.iter().map(|leave| {
+            let id = posted(&world, &probe(stun, leave));
             format!("{id}:{}", if leave.is_empty() { "stay" } else { "leave" })
-        })
-        .collect();
-    let before = topics_count(&world);
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(files.join(",").as_bytes()).unwrap();
-    drop(stdin);
-    let mut line = String::new();
-    out.read_line(&mut line).unwrap();
-    assert!(child.wait().unwrap().success(), "{browser}: {line}");
-    let seen: Value = serde_json::from_str(&line).unwrap();
+        });
+        let files = files.collect::<Vec<_>>().join(",");
+        before.set(topics_count(&world));
+        files
+    });
 
     for logged in seen["files"].as_array().unwrap() {
         assert_eq!(
             *logged,
             json!([
+                "shown",
                 "handed 42",
                 "far refused",
                 "listed refused",
@@ -380,5 +362,68 @@ fn sends_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     let said = seen["said"][0].as_str().unwrap();
     assert!(said.starts_with("flywheel's figures from "), "{said}");
     assert_eq!(seen["outside"], json!([]), "{browser}: a figure got out");
-    assert_eq!(topics_count(&world), before, "{browser}: it wrote a post");
+    assert_eq!(
+        topics_count(&world),
+        before.get(),
+        "{browser}: it wrote a post"
+    );
+}
+
+/// A browser that does not follow `Connection-Allowlist`, as Safari and
+/// Firefox may not: the file is shown, and is given no figures.
+fn is_handed_nothing_unsealed(browser: &str, chrome: &Path, node: &Path) {
+    let (world, phone) = enrolled_with(&format!("live-files-unsealed-{browser}"), false);
+    let flags = ["--disable-features=ConnectionAllowlists"];
+    let seen = opened_in(&world, &phone.session, chrome, node, &flags, |stun| {
+        format!("{}:unsealed", posted(&world, &probe(stun, "")))
+    });
+    assert_eq!(seen["files"], json!([["shown"]]), "{browser}: {seen}");
+    assert_eq!(
+        seen["said"][0],
+        "No live figures: this browser would let the file send them out, by a request, \
+         a prefetch, a call. A current Chrome does not."
+    );
+    assert_eq!(seen["outside"], json!([]), "{browser}");
+    assert_eq!(fills(&world), 0, "{browser}: a query ran for no reader");
+}
+
+/// What `live_files_browser.js` saw of the files `files` makes, given the
+/// port of its STUN server, in a browser started with `flags`.
+fn opened_in(
+    world: &World,
+    session: &str,
+    chrome: &Path,
+    node: &Path,
+    flags: &[&str],
+    files: impl Fn(&str) -> String,
+) -> Value {
+    let work = world.dir.join("browser");
+    std::fs::create_dir_all(&work).unwrap();
+    let script = work.join("live_files_browser.js");
+    std::fs::write(&script, include_str!("live_files_browser.js")).unwrap();
+    std::fs::write(
+        work.join("ready_file.js"),
+        include_str!("../../../../console/ready_file.js"),
+    )
+    .unwrap();
+    let mut child = crate::testing::command(node)
+        .arg(&script)
+        .arg(chrome)
+        .args([&format!("http://{}", world.addr), session])
+        .arg(&work)
+        .args(flags)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut stun = String::new();
+    out.read_line(&mut stun).unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(files(stun.trim()).as_bytes()).unwrap();
+    drop(stdin);
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(child.wait().unwrap().success(), "{line}");
+    serde_json::from_str(&line).unwrap()
 }

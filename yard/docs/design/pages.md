@@ -201,13 +201,15 @@ It comes when the file has loaded and again after every read, so the file draws 
 - The queries run with the rights of the role that added the file, whoever reads it, under the limits, the refresh and the memory limits of "Filling an open page".
   At most 10 queries, each one SELECT.
   `[console] pages = false` stops them, and the page says so.
+- Figures are handed in only in a browser shown to keep the file sealed; in any other the file shows without them, and the page says why.
 - A failed query keeps its last figures and their time, with the error beside them.
   `yardd`'s page tells the role, the time of the figures and each failure above the frame, so a file cannot pass old figures for new.
 - A declaration that cannot be read runs nothing, says why, and leaves the file sealed all the same.
 - It is read again only while the page is in view.
 
-The exact headers, and what they do not stop in a browser that does not follow them all, are in `console-api.md` (Files on a post, With live figures).
+The exact headers, and how the browser is tried first, are in `console-api.md` (Files on a post, With live figures).
 A browser test, `a_page_given_figures_can_send_them_nowhere`, hands a file a figure and has it try requests, images, forms, windows, links, navigation, prerendering and WebRTC.
+It also opens a file in a Chrome told to ignore the header, where no figure may be handed in.
 
 ## Who may make one
 

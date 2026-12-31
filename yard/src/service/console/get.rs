@@ -24,6 +24,7 @@ routes! {
     OriginScript => "/origin.js",
     ViewerScript => "/viewer.js",
     LiveFileScript => "/live_file.js",
+    LiveProbe => "/live_probe",
     System => "/api/system",
     Status => "/api/status",
     Settings => "/api/settings",
@@ -152,6 +153,7 @@ impl Console {
             Route::OriginScript => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             Route::ViewerScript => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
             Route::LiveFileScript => Answer::asset("text/javascript; charset=utf-8", LIVE_FILE_JS),
+            Route::LiveProbe => files::live_probe(request.host),
             Route::Pause | Route::PauseScript => self.pause_page(request),
             Route::System => match self.system() {
                 Ok(value) => {

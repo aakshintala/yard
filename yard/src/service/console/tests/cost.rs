@@ -290,6 +290,7 @@ impl Fixture {
             | Route::OriginScript
             | Route::ViewerScript
             | Route::LiveFileScript
+            | Route::LiveProbe
             | Route::System
             | Route::Status
             | Route::Settings

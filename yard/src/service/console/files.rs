@@ -10,8 +10,8 @@ use crate::pages::html;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Console, FILES, FILES_ONE, Request, SEALED_CSP, VIEWER, VIEWER_CSP, VIEWER_SIGN_IN_CSP,
-    passkey, writes,
+    Answer, Console, FILES, FILES_ONE, LIVE_PROBE, Request, SEALED_CSP, VIEWER, VIEWER_CSP,
+    VIEWER_SIGN_IN_CSP, passkey, writes,
 };
 use crate::store::{FileKind, FileRow, OWNER, Store, StoreError};
 
@@ -326,10 +326,12 @@ impl Console {
             return page(200, &row.name, body);
         }
         // The figures' state is told here, outside what the file can draw on.
-        // The script is before the frame, so it sees the frame's every load.
+        // The script is before the frame, so it sees the frame's every load,
+        // and gives the frame its address once the browser's seal is shown.
         let body = format!(
             "<p id=\"figures\" role=\"status\" style=\"margin:0 14px 10px\">Reading figures…</p>\
-             <script src=\"/live_file.js\"></script>{body}"
+             <script src=\"/live_file.js\"></script><h1>{name}</h1>\
+             <iframe id=\"file\" sandbox=\"allow-scripts\" data-src=\"{src}\" title=\"{name}\"></iframe>"
         );
         let mut answer = page(200, &row.name, body);
         answer.csp = Some(live_viewer_csp(request.host, row.id));
@@ -376,12 +378,32 @@ const LIVE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'u
 /// shows nothing.
 fn live_viewer_csp(host: Option<&str>, id: i64) -> String {
     let frame = host.map_or("'none'".to_string(), |host| {
-        format!("{host}{FILES_ONE}{id}")
+        format!(
+            "{host}{} {host}{FILES_ONE}{id}",
+            super::get::Route::LiveProbe.name()
+        )
     });
     format!(
         "default-src 'none'; script-src 'self'; connect-src 'self'; \
          style-src 'unsafe-inline'; frame-src {frame}"
     )
+}
+
+/// `GET /live_probe`: yardd's own page for the viewer of a file with live
+/// figures. It is sealed as such a file is, but its policy lets it ask this
+/// console, so a request that leaves it shows a browser that does not
+/// follow `Connection-Allowlist`. It holds nothing.
+pub(super) fn live_probe(host: Option<&str>) -> Answer {
+    let mut answer = Answer::asset("text/html; charset=utf-8", LIVE_PROBE);
+    // As for the file: never a kept copy, which could carry older headers.
+    answer.cache = Some("no-store");
+    answer.csp = Some(format!(
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; connect-src {}",
+        host.unwrap_or("'none'")
+    ));
+    answer.no_connections = true;
+    answer.frame = Some("SAMEORIGIN");
+    answer
 }
 
 /// The policy a text kind is served with: its script runs sealed, and loads

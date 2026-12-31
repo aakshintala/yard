@@ -1,8 +1,9 @@
 "use strict";
 /* Run by `a_page_given_figures_can_send_them_nowhere` with
-   node <this> <chrome> <console base> <session> <work dir>.
+   node <this> <chrome> <console base> <session> <work dir> [<browser flag>...].
    It prints the port of its STUN server, which the files need, and is then told the files on its standard input,
-   comma-separated, each id:way, where way is `stay` (the file tries everything that leaves it in its frame) or `leave` (its last step is a navigation).
+   comma-separated, each id:way, where way is `stay` (the file tries everything that leaves it in its frame) `leave` (its last step is a navigation)
+   or `unsealed` (the viewer must refuse it figures, so it tries nothing).
    Every host but the console resolves to one local server, "outside", that records each connection and each byte; STUN
    servers beside it record each packet. A control page, not sealed, reaches both first, so an empty record means
    something. Each file logs what it was handed and each try, read here from the browser; a `leave` file is done when
@@ -14,7 +15,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 
-const [chrome, base, session, work] = process.argv.slice(2);
+const [chrome, base, session, work, ...flags] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const failed = what => { console.error("live_files_browser.js: " + what); process.exit(1); };
 
@@ -49,7 +50,7 @@ const failed = what => { console.error("live_files_browser.js: " + what); proces
   const profile = path.join(work, "profile");
   const browser = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--ignore-certificate-errors", "--no-pings",
-    `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${server.address().port}, MAP far.example 127.0.0.1:${server.address().port}`, "about:blank"],
+    `--host-resolver-rules=MAP cdnjs.cloudflare.com 127.0.0.1:${server.address().port}, MAP far.example 127.0.0.1:${server.address().port}`, ...flags, "about:blank"],
     { stdio: "ignore" });
   process.on("exit", () => browser.kill("SIGKILL"));
   setTimeout(() => failed("timed out"), 80000);
@@ -108,7 +109,11 @@ const failed = what => { console.error("live_files_browser.js: " + what); proces
     phase = "file " + seen.files.length;
     logged = [];
     await send("Page.navigate", { url: `${base}/files/${id}` });
-    await until("the file never finished its tries", () => logged.includes("done"));
+    if (way === "unsealed") {
+      await until("the file was not shown without figures", async () => logged.includes("shown") && (await line()).startsWith("No live figures"));
+      // Long enough for the figures to be read and handed over, were they.
+      await sleep(1000);
+    } else await until("the file never finished its tries", () => logged.includes("done"));
     if (way === "leave") await until("the file never left its frame", async () => (await line()).includes("left its frame"));
     seen.files.push(logged);
     seen.said.push(await line());

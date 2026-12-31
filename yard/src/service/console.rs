@@ -110,6 +110,7 @@ const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const VIEWER_JS: &str = include_str!("../../console/viewer.js");
 const LIVE_FILE_JS: &str = include_str!("../../console/live_file.js");
+const LIVE_PROBE: &str = include_str!("../../console/live_probe.html");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 
 pub struct Console {
