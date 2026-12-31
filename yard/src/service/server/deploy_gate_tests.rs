@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 const ACCEPTED: &[&str] = &[
     "page check",
     "page fill",
+    "page list",
     "guide",
     "repo look",
     "ticket show",
