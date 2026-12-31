@@ -87,6 +87,7 @@ pub(crate) fn brief_files() -> Vec<String> {
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
     files.extend(crate::briefs::METHOD_FILES.map(String::from));
+    files.push(crate::briefs::SKILLS_FILE.to_string());
     files.extend(
         [
             MERGE_BRIEF,

@@ -314,4 +314,5 @@ The templates, each fixed by a test to the budget:
 | The `permissions:` question | "<id> edits a workflow that may do more than read code" when no job's access changes and there are no reasons for asking; otherwise "<id>: <first risk>" |
 | A job moved to tools | "<actor> moved job <job> to tools <tools>" |
 | quick_check | "The store failed quick_check at <time>; it passes now", "yardd cannot read the quick_check marker" |
+| The skills pack is not read (skills.md) | "The skills pack could not be read for an hour" |
 | A due | Its commitment's headline; the trigger and what matched go in the detail |

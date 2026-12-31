@@ -832,6 +832,14 @@ absent_minutes = 30
 [status]
 every_hours = 4
 
+# The owner's skills, one folder each in one GitHub repo, which roles search
+# with `yard skill list` and load with `yard skill show`
+# (docs/design/skills.md). It need not be in [repos]: yard files no tickets
+# there and runs nothing from it. The agents App must be installed on it.
+# Unset, there is no pack. In force at `yard config reload`.
+# [skills]
+# repo = "example/skills"
+
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first
 # takes the alert and the rest get a copy. The owner gets one when the role is
