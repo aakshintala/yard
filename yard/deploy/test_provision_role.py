@@ -84,6 +84,8 @@ class ProvisionTests(unittest.TestCase):
                 denial = b"User yard-role-alpha is not allowed to run sudo on host.\n"
                 self.assertEqual(self.check(platform, sudo=(0, denial, b"")), self.account)
                 for result in ((0, b"User yard-role-alpha may run the following commands on host:\n    (ALL) ALL\n", b""),
+                               (0, b"User yard-role-alpha may run the following commands on host:\n"
+                                   b"    (root) /usr/bin/echo not allowed to run sudo\n", b""),
                                (0, b"", b""), (2, denial, b"")):
                     with self.subTest(result=result):
                         with self.assertRaisesRegex(ValueError, "sudo permissions or sudo denial"):
