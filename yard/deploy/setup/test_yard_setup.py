@@ -363,7 +363,7 @@ class SetupTests(unittest.TestCase):
             (self.release / "briefs" / name).write_text(f"{name}\n")
         for folder in ("setup", "starter", "systemd"):
             shutil.copytree(HERE.parent / folder, self.release / "deploy" / folder,
-                            ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+                            ignore=shutil.ignore_patterns("test_*.py", "__pycache__"))
         shutil.copy(HERE.parent / "INSTALL.md", self.release / "deploy/INSTALL.md")
         (self.release / "deploy/install-update-helper.sh").write_text(INSTALLER)
         (self.release / "deploy/yard-update.py").write_text("#!/bin/sh\nexit 0\n")
@@ -540,6 +540,17 @@ class SetupTests(unittest.TestCase):
         )
         self.base(PYTHONPATH=str(self.temp))
         self.base(PYTHONPATH=str(self.temp))
+        other = self.path('/etc/yard/roles.d/other.toml')
+        other.write_text('chief = true\nactivations = false\n')
+        self.refused('chief already exists as other', PYTHONPATH=str(self.temp))
+        other.write_text('chief = [\n')
+        self.refused('invalid role configuration', PYTHONPATH=str(self.temp))
+        other.unlink()
+        other.mkdir()
+        self.refused('invalid role configuration', PYTHONPATH=str(self.temp))
+        other.rmdir()
+        other.symlink_to('missing.toml')
+        self.refused('invalid role configuration', PYTHONPATH=str(self.temp))
 
     def test_first_run_installs_and_second_changes_nothing(self):
         out = self.base()
