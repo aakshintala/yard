@@ -293,6 +293,10 @@ impl Run {
                 let Some(pos) = thread::measure_position(st) else {
                     return false;
                 };
+                if thread::measure_reveal_all(st) {
+                    // Wait for the full post window to be laid out before positioning it.
+                    return true;
+                }
                 if pos.max[1] <= 1.0 {
                     self.finish(st);
                     return false;
@@ -367,6 +371,62 @@ fn glide(tx: &mut Tx, key: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_thread_reaches_the_true_top_and_completes_capture() {
+        use crate::ui_tests::{MAC, has};
+        use std::sync::Arc;
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let posts: Vec<_> = (1..=250)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id, "at": 1_796_209_800_000_i64 + id * 60_000,
+                    "sender": "surveyor", "kind": "reply", "text": format!("Post {id}")
+                })
+            })
+            .collect();
+        fake.serve(
+            "/api/topics/500",
+            serde_json::json!({
+                "id": 500, "title": "A long thread", "state": "open",
+                "members": ["surveyor"], "posts": posts
+            })
+            .to_string(),
+        );
+        let mut rt = thread::tests::opened(&fake, MAC, 500);
+        assert!(!has(&rt, "post-1"));
+        let mut run = Run::new();
+        run.set(Stage::LoadThread);
+        let started = Instant::now();
+        let mut captured = false;
+        for frame in 0..1200 {
+            rt.update(|st, tx| {
+                run.step(st, frame as f64 / 60.0, tx);
+            });
+            rt.frame(1.0 / 60.0);
+            if run.stage == Stage::CaptureThread {
+                captured = true;
+                assert!(
+                    has(&rt, "post-1"),
+                    "the oldest posts must be laid out before capture"
+                );
+                run.drawn(started + Duration::from_millis(frame * 17));
+            }
+            if run.stage == Stage::Done {
+                break;
+            }
+        }
+        assert!(captured, "thread scroll never started");
+        assert!(
+            run.stage == Stage::Done,
+            "thread scroll never reached its true top"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "scroll timed out"
+        );
+    }
+
     #[test]
     fn reports_only_a_completed_moving_scroll() {
         let now = Instant::now();
