@@ -94,6 +94,10 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machine_asks;
+#[cfg(test)]
+#[path = "machine_asks_tests.rs"]
+mod machine_asks_tests;
 pub mod machines;
 #[cfg(test)]
 #[path = "machines_tests.rs"]

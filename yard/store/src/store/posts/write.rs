@@ -313,6 +313,7 @@ impl Store {
         // Taken before any write this one makes of its own.
         let quoted = self.quoting.take();
         self.check_outside(new)?;
+        self.check_machine_ask(new)?;
         let fyi = self.check_fyi(new, tags, fyi)?;
         check_sender(&new.sender)?;
         // Leading blank lines carry nothing: dropped, so the first
@@ -724,6 +725,7 @@ impl Store {
         self.record_recipients(&post)?;
         self.fire_on_post(&post)?;
         self.outside_handoff(&post)?;
+        self.machine_ask_handoff(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -806,7 +808,10 @@ impl Store {
             (false, PostKind::Question) => root.clone(),
             (false, _) => return Err(StoreError::NotAQuestion(id)),
         };
-        if super::super::outside::outside_question(&question.body) && !self.topic(root.id)?.open {
+        if (super::super::outside::outside_question(&question.body)
+            || super::super::machine_asks::machine_question(&question.body))
+            && !self.topic(root.id)?.open
+        {
             return Err(StoreError::Settled(root.id));
         }
         if inner {

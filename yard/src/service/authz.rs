@@ -8,8 +8,8 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand, PostArgs,
-    RepoCommand, RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand,
+    HostCommand, JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand,
+    PostArgs, RepoCommand, RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand,
     TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
@@ -627,6 +627,17 @@ pub(crate) fn authorize(
             Admin => Ok(()),
             Who::Role(name) if config.role(name).chief => Ok(()),
             _ => refuse("start, stop or roll back a deploy: only the chief's role and admin may"),
+        },
+        Command::Host {
+            command:
+                HostCommand::Rent { .. }
+                | HostCommand::Sleep { .. }
+                | HostCommand::Delete { .. }
+                | HostCommand::List,
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(name) if config.role(name).chief => Ok(()),
+            _ => refuse("manage rented hosts: only the chief's role and admin may"),
         },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended, or resume a

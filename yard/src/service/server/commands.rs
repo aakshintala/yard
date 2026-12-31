@@ -1313,6 +1313,27 @@ impl Server {
         })
     }
 
+    pub(super) fn rented_host(
+        &self,
+        command: &crate::cli::HostCommand,
+    ) -> Result<Output, CliError> {
+        use super::super::machines::asks::{Asks, READY};
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        Asks {
+            store: &store,
+            config: &config,
+            rental: &|name| {
+                super::super::rental_for(&config, name)
+                    .map(|boat| Arc::new(boat) as Arc<dyn crate::ports::rental::Rental>)
+            },
+            worktree: &|ticket| self.lanes.worktree_state(ticket),
+            now: self.clock.now().0,
+            ready: READY,
+        }
+        .run(command)
+    }
+
     pub(super) fn host_forget(&self, command: &Command) -> Result<Output, CliError> {
         let Command::Host {
             command: HostCommand::Forget { host, by },
