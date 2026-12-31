@@ -1,6 +1,7 @@
 //! Apps waiting for the owner to approve them in a browser, and approvals
 //! waiting to be collected (`docs/design/identities.md`, section 4). A row
-//! past its `expires_at` is dead.
+//! past its `expires_at` is dead. A dead request is kept, so that its
+//! challenge is never started again.
 //!
 //! Edit it for: what the store keeps of an app's approval.
 
@@ -18,6 +19,8 @@ pub(crate) enum AppStarted {
     Done,
     /// A request with this challenge already waits; its end does not move.
     Waiting,
+    /// A request with this challenge was approved or ran out.
+    Over,
     /// [`MAX_APP_REQUESTS`] already wait.
     Full,
 }
@@ -32,7 +35,8 @@ pub(crate) struct AppApproval {
 }
 
 impl Store {
-    /// Keep a request until `expires_at`, after dropping the dead ones.
+    /// Keep a request until `expires_at`, unless its challenge was ever
+    /// started before.
     pub(crate) fn start_app_request(
         &self,
         challenge: &str,
@@ -40,19 +44,28 @@ impl Store {
         expires_at: Timestamp,
     ) -> Result<AppStarted, StoreError> {
         self.joined(|| {
-            self.conn.execute(
-                "DELETE FROM app_requests WHERE expires_at <= ?1",
-                [self.now().0],
-            )?;
-            let (same, all): (i64, i64) = self.conn.query_row(
-                "SELECT count(*) FILTER (WHERE challenge = ?1), count(*) FROM app_requests",
-                [challenge],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            if same > 0 {
-                return Ok(AppStarted::Waiting);
+            let now = self.now().0;
+            let same: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT expires_at FROM app_requests WHERE challenge = ?1",
+                    [challenge],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(ends) = same {
+                return Ok(if ends > now {
+                    AppStarted::Waiting
+                } else {
+                    AppStarted::Over
+                });
             }
-            if all >= MAX_APP_REQUESTS {
+            let waiting: i64 = self.conn.query_row(
+                "SELECT count(*) FROM app_requests WHERE expires_at > ?1",
+                [now],
+                |row| row.get(0),
+            )?;
+            if waiting >= MAX_APP_REQUESTS {
                 return Ok(AppStarted::Full);
             }
             self.conn.execute(
@@ -96,9 +109,8 @@ impl Store {
             let ends: Option<i64> = self
                 .conn
                 .query_row(
-                    "DELETE FROM app_requests
-                     WHERE challenge = ?1 AND name = ?2 AND expires_at > ?3
-                     RETURNING expires_at",
+                    "SELECT expires_at FROM app_requests
+                     WHERE challenge = ?1 AND name = ?2 AND expires_at > ?3",
                     params![challenge, name, now],
                     |row| row.get(0),
                 )
@@ -106,6 +118,10 @@ impl Store {
             let Some(ends) = ends else {
                 return Ok(None);
             };
+            self.conn.execute(
+                "UPDATE app_requests SET expires_at = ?2 WHERE challenge = ?1",
+                params![challenge, now],
+            )?;
             let expires = ends.min(now + life_ms);
             self.conn
                 .execute("DELETE FROM app_approvals WHERE expires_at <= ?1", [now])?;

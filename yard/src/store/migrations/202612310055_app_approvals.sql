@@ -1,7 +1,8 @@
 -- Browser approval of an app (docs/design/identities.md section 4, "Approving
 -- an app from the browser"). Hashes and names, not secrets.
 
--- A request an app started and the owner has not yet approved.
+-- A request an app started. Kept once approved or run out (`expires_at` past),
+-- so that its challenge is never started again.
 CREATE TABLE app_requests (
     challenge  TEXT    PRIMARY KEY,
     name       TEXT    NOT NULL,

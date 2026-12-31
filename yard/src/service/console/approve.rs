@@ -67,6 +67,7 @@ impl Console {
         match self.store()?.start_app_request(challenge, name, expires)? {
             AppStarted::Done => Ok(json!({ "ok": true, "expires_at": expires.0 })),
             AppStarted::Waiting => Err(Refusal::new(409, "that request is already waiting")),
+            AppStarted::Over => Err(Refusal::new(410, OVER)),
             AppStarted::Full => Err(Refusal::new(
                 503,
                 "too many apps are waiting: try again in five minutes",

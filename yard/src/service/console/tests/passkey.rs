@@ -1738,9 +1738,9 @@ fn approval(addr: SocketAddr, phone: &Authenticator, challenge: &str) -> Value {
     json!({"challenge": challenge, "name": "Yard on box", "credential": credential})
 }
 
-/// Start and approve a request for [`VERIFIER`]: the one-time code.
-fn approved(addr: SocketAddr, phone: &Authenticator) -> String {
-    let challenge = app_challenge(&VERIFIER);
+/// Start and approve a request for `verifier`: the one-time code.
+fn approved(addr: SocketAddr, phone: &Authenticator, verifier: &[u8; 32]) -> String {
+    let challenge = app_challenge(verifier);
     assert_eq!(status(&start(addr, &challenge)), "200");
     let body = approval(addr, phone, &challenge);
     let answer = post(addr, "/auth/approve", &body);
@@ -1775,6 +1775,8 @@ fn an_approved_app_collects_one_session_and_the_link_approves_once() {
     assert_eq!(json_body(&answer)["expires_at"], now + 60_000);
     let code = json_body(&answer)["code"].as_str().unwrap().to_string();
     assert_eq!(status(&post(addr, "/auth/approve", &body)), "410");
+    // Nor does the approved challenge start again.
+    assert_eq!(status(&start(addr, &challenge)), "410");
     // The code is kept by its hash alone.
     assert!(world.store.take_app_approval(&code).unwrap().is_none());
 
@@ -1799,27 +1801,26 @@ fn a_code_is_spent_by_a_wrong_verifier_and_dies_with_time_or_its_passkey() {
     let (world, phone) = enrolled("app-collect-refused");
     let addr = world.addr;
 
-    let code = approved(addr, &phone);
+    let code = approved(addr, &phone, &VERIFIER);
     assert_eq!(status(&collect(addr, &code, &[1; 32])), "401");
     assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
 
     // So is it by a verifier that is malformed or missing.
-    for extra in [json!({"verifier": "short"}), json!({})] {
-        let code = approved(addr, &phone);
-        let mut body = extra;
+    for (seed, mut body) in [(2, json!({"verifier": "short"})), (3, json!({}))] {
+        let code = approved(addr, &phone, &[seed; 32]);
         body["code"] = json!(code);
         assert_eq!(status(&post(addr, "/auth/collect", &body)), "400");
-        assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
+        assert_eq!(status(&collect(addr, &code, &[seed; 32])), "401");
     }
 
-    let code = approved(addr, &phone);
+    let code = approved(addr, &phone, &[4; 32]);
     world.clock.advance(Duration::from_secs(60));
-    assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
+    assert_eq!(status(&collect(addr, &code, &[4; 32])), "401");
 
-    let code = approved(addr, &phone);
+    let code = approved(addr, &phone, &[5; 32]);
     let id = world.store.owner_credentials().unwrap()[0].id;
     assert!(world.store.revoke_owner_credential(id, "admin").unwrap());
-    assert_eq!(status(&collect(addr, &code, &VERIFIER)), "401");
+    assert_eq!(status(&collect(addr, &code, &[5; 32])), "401");
 }
 
 #[test]
@@ -1868,7 +1869,31 @@ fn an_approval_needs_a_waiting_request_and_an_assertion_made_for_it() {
     body["challenge"] = json!(other);
     refused(&body);
 
+    // An assertion still good when its request runs out does not come back
+    // with it: the challenge is not started again.
+    world.clock.advance(Duration::from_secs(290));
     let body = approval(addr, &phone, &challenge);
-    world.clock.advance(Duration::from_secs(300));
+    world.clock.advance(Duration::from_secs(10));
+    assert_eq!(status(&start(addr, &challenge)), "410");
     assert_eq!(status(&post(addr, "/auth/approve", &body)), "410");
+}
+
+#[test]
+fn an_approval_from_the_origin_without_a_port_is_refused_with_app_ids() {
+    let world = world_with_passkeys("app-approve-origin");
+    let (addr, page, phone) = app_console(&world);
+    let challenge = app_challenge(&VERIFIER);
+    assert_eq!(status(&start(addr, &challenge)), "200");
+    let approve_at = |at: &str| {
+        let asked = json!({"challenge": challenge, "name": "Yard on box"});
+        let options = post(addr, "/auth/approve/options", &asked);
+        assert_eq!(status(&options), "200", "{options}");
+        let assertion = phone.get(&json_body(&options), at);
+        let mut body = asked;
+        body["credential"] = serde_json::from_slice(&STANDARD.decode(assertion).unwrap()).unwrap();
+        post(addr, "/auth/approve", &body)
+    };
+    unverified(&approve_at("https://localhost"));
+    let answer = approve_at(&page);
+    assert_eq!(status(&answer), "200", "{answer}");
 }
