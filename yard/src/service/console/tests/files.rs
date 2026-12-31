@@ -975,6 +975,11 @@ fn reaches_nothing_in(browser: &str, chrome: &Path, node: &Path) {
     let script = work.join("files_browser.js");
     std::fs::write(&script, include_str!("files_browser.js")).unwrap();
     std::fs::write(
+        work.join("chrome_start.js"),
+        include_str!("../../../../console/chrome_start.js"),
+    )
+    .unwrap();
+    std::fs::write(
         work.join("ready_file.js"),
         include_str!("../../../../console/ready_file.js"),
     )
