@@ -242,7 +242,7 @@ mod typed_answer;
 mod verdicts;
 mod wake_models;
 mod warmups;
-pub use parks::stop_reason;
+pub use parks::{KeptStop, stop_reason};
 pub use verdicts::VERDICT_POSTED;
 pub use warmups::{OpenWarmup, WarmupDay, WarmupEnd};
 mod speed_figures;

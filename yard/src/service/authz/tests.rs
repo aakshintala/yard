@@ -1722,6 +1722,23 @@ fn the_store_answers_from_the_claim_and_the_record() {
         .append_event(ticket, crate::dispatcher::UNPARKED, &serde_json::json!({}))
         .unwrap();
     assert_eq!(store.last_park(ticket).unwrap(), None);
+    // An unreadable merge is not a receipt, but it must not hide an older
+    // valid merge from the authorization check.
+    store
+        .append_event(ticket, "merge.done", &serde_json::json!({}))
+        .unwrap();
+    assert!(!store.merged(ticket).unwrap());
+    store
+        .append_event(
+            ticket,
+            "merge.done",
+            &serde_json::json!({"pr": 1, "commit": "abc"}),
+        )
+        .unwrap();
+    store
+        .append_event(ticket, "merge.done", &serde_json::json!({}))
+        .unwrap();
+    assert!(store.merged(ticket).unwrap());
     // The lease runs out: nobody holds the ticket.
     clock.advance(Duration::from_secs(61));
     assert_eq!(Facts::holder(&store, ticket).unwrap(), None);
