@@ -1357,6 +1357,66 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn role_socket_ignores_the_process_fiber_home() {
+        // Test in a child: changing process environment would race other tests.
+        // hermetic: this marker is set for the child launched just below.
+        if std::env::var_os("YARD_TEST_ROLE_SOCKET").is_none() {
+            let result = crate::hermetic::command(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "fiber::tests::role_socket_ignores_the_process_fiber_home",
+                ])
+                .env("YARD_TEST_ROLE_SOCKET", "1")
+                .env("HOME", "/scratch/account")
+                .env("FIBER_HOME", "/scratch/wrong")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        let mut spec = Spec {
+            driver: crate::Driver::Fiber,
+            program: "fiber".into(),
+            cwd: ".".into(),
+            model: "example/model".into(),
+            effort: None,
+            prompt: String::new(),
+            owner_messages: vec![],
+            status: false,
+            env: vec![],
+            resume: None,
+            idle: Duration::from_secs(1),
+            tool_idle: Duration::from_secs(1),
+            deadline: None,
+            grace: Duration::from_secs(1),
+            keep_days: None,
+            compact_tokens: None,
+            startup: Some(crate::Startup::default()),
+            resume_same_level: false,
+        };
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/account/.fiber/run/hub")
+        );
+        spec.startup = None;
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/wrong/run/hub")
+        );
+        spec.startup = Some(crate::Startup::default());
+        spec.env
+            .push(("FIBER_HOME".into(), "/scratch/explicit".into()));
+        assert_eq!(
+            socket(&spec).unwrap(),
+            PathBuf::from("/scratch/explicit/run/hub")
+        );
+    }
+
+    #[test]
     fn the_steer_request_names_the_session_and_the_text() {
         let line: Value = serde_json::from_str(&hub::steer_command("c1", "s1", "hi")).unwrap();
         assert_eq!(
