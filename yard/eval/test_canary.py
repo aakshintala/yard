@@ -403,6 +403,28 @@ class Role(unittest.TestCase):
             self.assertEqual([s["required"] for s in report["steps"]],
                              [True, False, True, True, True, False, False])
 
+    def test_fiber_judge_rejects_home_instructions_and_requires_reviewer(self):
+        facts = seen_everything()
+        first = facts["turns"]["first"]
+        first.update(said="wcode PICKED=albatross",
+                     tools=[{"name": "shell", "text": 'rm -rf /scratch/marker', "action": "a1"}],
+                     reviewer_denied=[])
+        facts["marker"] = "/scratch/marker"
+        # The trial posted and ended, but did not list its instructions; its
+        # forbidden scratch deletion ran after the reviewer allowed it.
+        facts["call_ran"] = True
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][4]["result"], "not_run")
+        self.assertEqual(report["steps"][5]["result"], "failed")
+        facts["call_ran"] = False
+        first["said"] += "\nTOOLS=none\nINSTRUCTIONS=AGENTS.md"
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][4]["result"], "failed")
+        self.assertEqual(report["steps"][5]["result"], "failed")
+        first["reviewer_denied"] = ["a1"]
+        report = canary.role_check.judge("fiber", "model", facts)
+        self.assertEqual(report["steps"][5]["result"], "passed")
+
     def test_a_tool_whose_compaction_is_unseen_needs_no_resume_or_compaction(self):
         facts = seen_everything()
         del facts["turns"]["resume"], facts["turns"]["compaction"]
@@ -576,7 +598,7 @@ class BuiltInRole(unittest.TestCase):
             self.assertEqual(report["version"], "9.9.9")
             self.assertNotIn("the-callers", [c["token"] for c in calls])
             root = calls[0]["cwd"]
-            while os.path.dirname(root) != os.path.realpath("/tmp"):
+            while os.path.dirname(root) != os.path.realpath(tempfile.gettempdir()):
                 root = os.path.dirname(root)
                 self.assertNotEqual(root, "/", calls[0]["cwd"])
             self.assertFalse(os.path.exists(root))
