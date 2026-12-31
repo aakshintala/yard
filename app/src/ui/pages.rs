@@ -118,7 +118,7 @@ fn on_screen(st: &State) -> bool {
 }
 
 pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if !on_screen(st) || st.live_pages.reading.is_some() {
+    if !on_screen(st) || off(st) || st.live_pages.reading.is_some() {
         return false;
     }
     let due = st.live_pages.due;
@@ -130,8 +130,13 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
-/// Reads what is shown now, in place of any read under way.
+/// Reads what is shown now, in place of any read under way. While Pages is off nothing is read:
+/// the read is due as soon as it is on again.
 fn read(st: &mut State) {
+    if off(st) {
+        st.live_pages.due = 0.0;
+        return;
+    }
     let Some(origin) = st.kept() else { return };
     if st.live_pages.origin != origin {
         st.live_pages = Kept {
@@ -228,7 +233,8 @@ fn show(st: &mut State, answer: Option<Live>) {
     open.live = Some(live);
 }
 
-/// Pages was turned off, perhaps while open: it then shows no figures it still holds.
+/// Pages was turned off, perhaps while open: it then reads nothing and shows no figures it still
+/// holds.
 fn off(st: &State) -> bool {
     home::nav_now(st).is_some_and(|n| !n.pages)
 }

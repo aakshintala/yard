@@ -171,9 +171,9 @@ fn pages_is_not_offered_or_read_when_off_or_on_iphone() {
 }
 
 /// Figures left on screen after the owner turned Pages off break the off setting, a diagram
-/// shown full screen over the page too.
+/// shown full screen over the page too; so does a read, which can start the page's queries.
 #[test]
-fn turning_pages_off_closes_a_diagram_shown_full_screen() {
+fn turning_pages_off_closes_an_open_diagram_and_stops_reads_until_it_is_on() {
     let fake = Arc::new(Fake::console());
     let graph = json!({"type": "graph", "id": "g",
         "nodes": [{"id": "a", "title": "Build"}, {"id": "b", "title": "Merge"}],
@@ -186,6 +186,7 @@ fn turning_pages_off_closes_a_diagram_shown_full_screen() {
 
     let nav = include_str!("../../../../yard/console/fixtures/nav.json");
     let mut nav: serde_json::Value = serde_json::from_str(nav).unwrap();
+    let on = nav.to_string();
     nav["pages"] = false.into();
     fake.serve("/api/nav", nav.to_string());
     rt.update(|st, _| home::refresh(st));
@@ -193,6 +194,21 @@ fn turning_pages_off_closes_a_diagram_shown_full_screen() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "pages-off"));
     assert!(!has(&rt, "diagram.full"));
+
+    let before = asked(&fake, COST);
+    for _ in 0..3 {
+        a_minute_on(&mut rt);
+    }
+    rt.update(|st, _| super::again(st));
+    a_minute_on(&mut rt);
+    assert_eq!(asked(&fake, COST), before);
+
+    fake.serve("/api/nav", on);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, |st| home::nav_now(st).is_some_and(|n| n.pages));
+    a_minute_on(&mut rt);
+    assert!(asked(&fake, COST) > before);
+    assert!(has(&rt, "pages-scroll-cost"));
 }
 
 #[test]
