@@ -14,7 +14,7 @@ setting-set "" 16 244 44 24 bg=#e0e0e0 ink=#202020 label="Set"
 - "Set" 28 246 20 20 bg=#e0e0e0 ink=#202020
 setting-clear "" 68 244 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
 - "Use the default" 80 246 95 20 bg=#e0e0e0 ink=#202020
-- "Default [\"claude-sonnet-5-5\"]" 16 276 358 12 bg=#e0e0e0 ink=#606060
+- "Default Claude Sonnet 5.5" 16 276 358 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
