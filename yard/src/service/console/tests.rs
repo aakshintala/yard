@@ -227,6 +227,7 @@ fn world_from(
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
         start_command: None,
+        pages: true,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -277,6 +278,7 @@ fn world_from(
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
             stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
             start_command: None,
+            pages: true,
             file_max_bytes: 10_000_000,
             files_max_total_bytes: 5_000_000_000,
             file_kinds: crate::store::FileKind::ALL.to_vec(),
@@ -1434,6 +1436,7 @@ mod headlines;
 mod heavy;
 mod hidden;
 mod inbox;
+mod live_pages;
 mod model_picks;
 mod nav_state;
 mod outside;

@@ -94,6 +94,10 @@ mod handoffs;
 mod headline_writes;
 mod helpers;
 mod host_serving;
+pub mod machines;
+#[cfg(test)]
+#[path = "machines_tests.rs"]
+mod machines_tests;
 pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
 mod host_workers;
 mod import;
@@ -174,7 +178,7 @@ mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
-pub use search::{count_at, starts_a_select};
+pub use search::{count_at, query_at, starts_a_select};
 pub mod second_review;
 mod sends;
 mod service;
@@ -255,6 +259,7 @@ mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 mod yardd_samples;
+mod yardd_work;
 #[cfg(any(test, feature = "test-support"))]
 pub use work_edit::WORK_EDITED;
 pub use work_edit::WorkEdit;
@@ -415,6 +420,7 @@ pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use workflow_edits::{CLOSE_HELD, ParkCommit};
 pub use works::{NewWork, Work};
 pub use yardd_samples::YarddSample;
+pub use yardd_work::{WorkKind, WorkWindow};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which

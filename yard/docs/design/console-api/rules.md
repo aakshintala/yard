@@ -1,15 +1,6 @@
 ## The page's end
 
-The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup and tests are gone.
-Its service worker, manifest, icon, typeface, vendored Markdown parser and the `/marks.json` route went next (t-1129), with the Web Push form of `POST /api/push/subscriptions`.
-The sections on screens stay as the layout the app follows.
-
-The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
-
-- the app enrols a passkey from a one-time code and adds one from Settings ("Add a device");
-- every screen this document describes is reachable in the app, and its posts and threads are acted on there as on the page (reply, quote, forward, rename, move, subscribe or unsubscribe).
-
-The page's notifications are not a condition: the owner receives none from it today.
+The console page is deleted; the sections on screens stay as the layout the app follows.
 
 Three break-glass pages stay, served by `yardd` from plain HTML with no framework.
 Each is for when the app cannot be used, the action cannot wait, and a phone has no other way to do it:
@@ -94,6 +85,9 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
   Unknown and refused connections are `other`.
   Time is null where the thread clock is unavailable.
   The in-memory totals reset on restart; the history JSON adds `requests: {since, kinds: [{kind, count, cpu_ms, max_cpu_ms}]}` and keeps `samples` unchanged.
+- Work and memory (t-3305): `yard status --history` also shows which dispatcher passes, tick steps and request kinds ran in each five-minute window of the last 24 hours, with how far `yardd`'s memory rose over them; its JSON adds `work[]`.
+  It is kept 28 days across restarts, unlike the request CPU totals, and names requests by the same fixed kinds (contracts.md, What `yardd` was doing).
+  Work that ran at once shows the same rise, so it says what overlapped, not what holds the memory.
 - Slow reads: `yardd` logs a read of `/api/` that takes longer than a second, with how long each part took (the request, the session check, the read's store open, its queries and, for System, the state lock, the hosts and the totals, then serialising the reply, then the write to the socket), so the part that is slow is measured on the live store rather than guessed (t-1178, `console/timing.rs`).
 - Text entry: every place the owner writes is a plain `<textarea>`, with no autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it.
   A half-written post is kept in `localStorage` under `yard.draft.<topic id>` (a new thread's under `yard.draft.note.<role>`) on every `input` event, restored when the thread opens again, and cleared when yardd accepts the write.

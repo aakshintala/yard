@@ -107,7 +107,6 @@ A template is never refused: newlines become spaces, and one over the template h
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`).
 A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` or `--ask` names, posts in it, is tagged in it (`--to` or `--ask` on a reply), or is named by a post's `--fyi` (below).
 A root addressed to `all` subscribes only its writer.
 A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1).
@@ -239,7 +238,7 @@ Its next run's brief lists the post, unless it is in a stand-up's topic (roles.m
 - A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
 - `yardd` stores the names in `posts.fyi`, apart from `tags`.
   `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list.
-  The app shows these names in post headers as "fyi a, b"; the web page does not change.
+  The app shows these names in post headers as "fyi a, b".
 
 ### Needs you
 
@@ -277,7 +276,6 @@ The owner's last look at a thread is its `reads` row (topic, newest post seen, w
 A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread.
 A turn message never counts (Turn messages), and in a stand-up only a post for the owner does (Stand-ups).
 A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440).
-The migration seeds a row for each thread that exists at its newest post.
 Unread is held by `yardd`, so every device agrees.
 Unread adds to no count of what needs the owner.
 
@@ -318,7 +316,6 @@ The templates of this kind (D-1512-1):
 
 Everything that carries news is not one: a ledger outcome, a triage notice, a repeated-conflict report, alerts, parks and stopped jobs.
 A new template is visible unless its author marks it.
-Posts stored before the mark existed stay as they are.
 
 A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification.
 A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread.
@@ -443,7 +440,6 @@ An alert root is listed as a topic and left out of `alerts[]`.
 A message in Direct is an ordinary thread, as a message in a channel is (P-13101; roles.md section 10, "Direct threads with the owner").
 What makes it Direct is its place: the owner and one role, no channel.
 The Direct conversation with a role is those threads, shown as one conversation.
-This replaces D-998-1, under which one standing topic held every message and its threads were worked out on each read.
 
 - A message from the Direct composer (`POST /api/topics` with `to` the role) opens a thread.
   So does the role's own new post to the owner.
