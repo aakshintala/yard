@@ -17,6 +17,7 @@ struct Data {
     lose_make_answer: bool,
     lose_start_answer: bool,
     lose_machine_start_answer: bool,
+    refuse_machine_start: Option<String>,
     lose_stop_answer: bool,
     lose_delete_answer: bool,
     busy: Option<u64>,
@@ -79,6 +80,10 @@ impl Fake {
     /// Lose the next response after the indicated machine operation takes effect.
     pub fn lose_next_machine_start_answer(&self) {
         self.lock().lose_machine_start_answer = true;
+    }
+    /// Refuse the next start of a stopped machine, for `reason`.
+    pub fn refuse_next_machine_start(&self, reason: &str) {
+        self.lock().refuse_machine_start = Some(reason.into());
     }
     pub fn lose_next_stop_answer(&self) {
         self.lock().lose_stop_answer = true;
@@ -274,6 +279,9 @@ impl Rental for Fake {
         match state {
             State::Stopping => Err(Failure::Busy(None)),
             State::Stopped => {
+                if let Some(reason) = d.refuse_machine_start.take() {
+                    return Err(Failure::Refused(reason));
+                }
                 d.remaining(deadline)?;
                 let state = if d.up_at_once {
                     State::Up

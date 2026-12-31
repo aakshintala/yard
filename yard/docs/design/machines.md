@@ -4,7 +4,8 @@ Status: rented lane-host settings, validation and storage are built; the four ho
 Outside tests, `rent`, `sleep` and `delete` answer "Renting machines isn't ready yet", behind one switch in the code (`READY` in `src/service/machines/asks.rs`) that a later ticket removes; `list` works.
 The pass that keeps a machine's state and deadline is built behind the same switch (`src/service/machines/pass.rs`): every row of "Asleep, waking or dead" (section 3), the wake that keeps a disk, the price read before each start and deadline move, and section 4, "A machine nobody remembers", points 1, 2, 4 and 5.
 Making a machine and setup steps 1 `users` and 2 `binary` are built and tested with the fakes, but nothing calls them yet; steps 3 to 9, joining, leaving and the rest of orchestration remain unbuilt.
-Also not built: sleep after 20 idle minutes, the wake a ticket asks for, placement on an asleep host, the monthly limit and deleting.
+Sleep after the idle minutes and the wake for a ticket already placed there are built behind it too (`src/service/machines/pass/idle.rs`, `src/dispatcher/rented_need.rs`).
+Also not built: stopping the build daemons and flushing the disk before a stop, placement of a new ticket on an asleep host, the monthly limit and deleting.
 So outside tests no machine is made, started, stopped or deleted yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
 A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready.
@@ -401,6 +402,8 @@ A rented host is idle while all of these hold:
 - No job, check or build runs there, and none waits for a slot there.
 - No ticket placed there has a step that could start now.
   A ticket waiting for CI, a review elsewhere, an answer or a park does not keep the machine up.
+  Nor does one waiting for GitHub, a red main, a pause or a merge hold: `yardd` sees each of these end.
+  A wait that ends only when the ticket's step runs again, such as `no_model` or `own_limit`, does keep it up.
 - No ready ticket would be placed there.
 - No setup step, tools install or deploy is under way there.
 
@@ -409,6 +412,7 @@ After `idle_minutes` of that (default 20), `yardd` puts it to sleep:
 1. It writes `asleep`.
    From here no job is sent there.
 2. It has the runner stop its build daemons and flush the disk, and gives that two minutes.
+   Not built: the worker has no call for it yet.
 3. It sends `stop` and reads until the service says `stopped`.
    A ticket that needs the machine meanwhile waits for the stop to end, then wakes it.
 
@@ -425,8 +429,12 @@ After three tries the person is told, since the machine may still cost money, an
 - **The disk would run out.**
   A service that keeps a stopped disk for a limited time gets a wake at five days before the end, day 9 of boat.dev's 14, and the machine sleeps again as soon as it is up.
 
-A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating`.
+A waking ticket has the wait reason `host_waking`, with `cause` `starting`, `setup` or `updating` (`updating` comes with ticket 9).
 The worker connecting ends it.
+That open row is what wakes the machine.
+A ticket that waits elsewhere keeps its own row while the machine sleeps; when its checks or its read of GitHub end, `yardd` sees that and opens `host_waking` itself.
+No ticket wakes a machine that yard holds after a second unasked stop, that is leaving, that has an open `deletion` question, or whose start the service refused.
+A person clears a refused start with `yard host sleep`, and the next ticket that needs the machine asks again.
 A machine that slept through a deploy is refused for its old version and updated by the update helper, as worker.md section 9a has it for any host left out of a deploy; an asleep host is left out of a deploy without anyone naming it.
 
 ### Asleep, waking or dead
@@ -590,7 +598,7 @@ Commands, for the chief of staff and admin only, and refused over the network as
 | Command | Does |
 |---|---|
 | `yard host rent <name>` | Files the `spend` question, or goes on with a setup that stopped |
-| `yard host sleep <name>` | Puts it to sleep now, once its jobs end; `--now` ends them |
+| `yard host sleep <name>` | Puts it to sleep now, once its jobs end; `--now` ends them. Refused while the host is being set up or is leaving |
 | `yard host delete <name>` | Files the `deletion` question |
 | `yard host list` | Every rented host: wanted, state, reason, spent, limit, disk kept until |
 
@@ -737,7 +745,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage; orchestration and cost calculation remain in later tickets | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Built, switched off:** the four commands, the `spend` and `deletion` questions, what a yes records and the new-yes check; outside tests all but `list` refuse until a later ticket removes the switch | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`, `src/service/machines.rs`, `src/service/machines/asks.rs`, `store/src/store/machine_asks.rs`; `docs/design/identities.md` |
-| 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, keeps its deadline and finds forgotten or unused machines is built; sleep when idle, waking for a ticket and placement on an asleep host are not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
+| 6 | **Partly built, switched off:** the pass that reads each machine, handles every row of section 3's table, keeps its deadline and finds forgotten or unused machines is built, and so are sleep when idle and waking for a ticket already placed there; placement of a new ticket on an asleep host and the build-daemon stop and disk flush before a stop are not | 5 | `src/service/machines/pass.rs`, `src/service/machines/pass/`, `src/service/machines/watcher.rs`, `src/service/machines/bounded.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `src/dispatcher/rented_need.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
 | 8 | **Partly built, switched off:** making a machine, recovering a lost answer, stopping a second machine, setup steps 1 and 2, and the stop after three failures; steps 3 to 9, joining, leaving and integration remain unbuilt | 5 | `src/service/machines/setup.rs`, `src/service/machines/setup/steps.rs`, new `src/service/machines/leave.rs`, and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |

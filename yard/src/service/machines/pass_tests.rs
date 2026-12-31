@@ -11,6 +11,9 @@ use crate::ports::rental::Limits;
 use crate::ports::rental::fake::Fake;
 use crate::store::testing;
 
+#[path = "idle_tests.rs"]
+mod idle_tests;
+
 const HOST: &str = "rented-1";
 const START: i64 = 1_000 * DAY;
 /// The deadline yard sets, from machines.md section 4: the default lease of
@@ -410,6 +413,7 @@ fn a_stopped_yardd_leaves_a_machine_that_stops_after_its_lease() {
 #[test]
 fn an_unread_price_stops_the_machine_ten_minutes_before_its_deadline() {
     let (world, _worker) = World::up();
+    world.placed();
     world.fake.hide_price(true);
     world.wait(AHEAD - 12 * MINUTE);
     world.look();
@@ -424,6 +428,7 @@ fn an_unread_price_stops_the_machine_ten_minutes_before_its_deadline() {
 #[test]
 fn an_unread_price_stops_a_machine_from_setup_before_its_first_deadline() {
     let mut world = World::new(UP, "setup", State::Up);
+    world.placed();
     let mut made = machine("m-rented-1", State::Up);
     made.deadline = Some(((START + HOUR) / 1000).to_string());
     world.fake.insert_machine("yard-rented-1".into(), made);
@@ -504,6 +509,7 @@ fn a_machine_started_unasked_is_stopped_after_ten_minutes() {
 #[test]
 fn an_up_machine_with_no_worker_is_alerted_like_any_host_until_it_is_back() {
     let (mut world, worker) = World::up();
+    world.placed();
     world.after(5 * MINUTE);
     world.shared.workers.remove(&worker);
     world.run(55 * MINUTE);
@@ -609,6 +615,7 @@ fn a_vanished_machine_leaves_and_alerts() {
 #[test]
 fn a_silent_service_alerts_only_when_the_worker_is_away() {
     let (world, worker) = World::up();
+    world.placed();
     world.fake.silence(true);
     world.run(HOUR / 2);
     assert!(world.alerts().is_empty());

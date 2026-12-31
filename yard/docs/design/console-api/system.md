@@ -98,7 +98,7 @@ It reads and shows; it limits nothing.
 |---|---|
 | Which tickets | Every open ticket the claim step has taken and that has not merged. A ticket never claimed is in no count, and neither is a closed one |
 | Stopped | One whose last record is a park or a spend stop. It is counted in `stopped` and in no phase |
-| Lane or next job | Its open wait's reason keeps its next job from starting: `lane_cap`, `outranked`, `repo_lanes`, `open_prs`, `job_cap`, `memory`, `disk`, `cpu`, `host`, `no_tools`, `paused`, `sweep`, `spend`, `backoff`, `no_model` or `dispatch_stopped` (worker.md 6b) |
+| Lane or next job | Its open wait's reason keeps its next job from starting: `lane_cap`, `outranked`, `repo_lanes`, `open_prs`, `job_cap`, `memory`, `disk`, `cpu`, `host`, `host_waking`, `no_tools`, `paused`, `sweep`, `spend`, `backoff`, `no_model` or `dispatch_stopped` (worker.md 6b) |
 | Waiting on CI | A ticket whose open wait is `ci` or `ci_queued` is in GitHub tests, whatever its derived step: the events alone do not show that CI is still running |
 | The other five | Any other ticket is where its step is, derived as the ticket list derives it, with no PR read. Writing and fixing: questions, diagnose, plan, plan verify, build, fix, merge main. Review: review, verify. Checks: check, command, so the build-slot queue of a check is here, and that of a build or fix under writing. GitHub tests: push, open PR, wait CI, rerun CI. Waiting to merge: merge, after merge. Where a pipeline runs checks beside reviews, the ticket is at the first of them with no result |
 | Waiting | The ticket has an open `ticket_waits` row. A ticket with a model job running has none |

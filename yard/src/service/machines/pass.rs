@@ -4,13 +4,14 @@
 //!
 //! Edit it for: what yard does when a machine sleeps, stops, fails, vanishes
 //! or is forgotten, and how its deadline is kept. Every row of the table
-//! "Asleep, waking or dead" is a case of [`judge`]. Which machine is to be up
-//! for a ticket, and setting one up or deleting it, are not here. What runs
-//! the pass, one thread for each machine, is in `machines/watcher.rs`. Machines
-//! nobody remembers are in `pass/forgotten.rs`, stopped ones in
-//! `pass/stopped.rs`.
+//! "Asleep, waking or dead" is a case of [`judge`]. Sleeping when idle and
+//! waking for a ticket are in `pass/idle.rs`, machines nobody remembers in
+//! `pass/forgotten.rs`, stopped ones in `pass/stopped.rs`. Setting a machine
+//! up or deleting it is not here. What runs the pass, one thread for each
+//! machine, is in `machines/watcher.rs`.
 
 mod forgotten;
+pub(super) mod idle;
 mod stopped;
 
 use std::sync::Arc;
@@ -337,6 +338,8 @@ impl Look<'_> {
             stop_tries: 0,
             settled: false,
             recovery: 0,
+            idle_since: None,
+            passing_since: None,
             down_since: None,
             ..old
         };
@@ -461,20 +464,34 @@ impl Look<'_> {
         let machine = read.as_ref().ok();
         // Up is all a disk needs: it waits for no worker.
         if self.wanted_up() && self.row.why == KEEP_DISK && state == Ok(State::Up) {
-            self.disk_kept()?;
-            return self.save();
+            // Work came for it meanwhile: it stays up for that.
+            match self.woken_for()? {
+                Some(ticket) => self.want(UP, idle::woken_by(ticket))?,
+                None => {
+                    self.disk_kept()?;
+                    return self.save();
+                }
+            }
         }
         match reading {
-            Reading::Asleep => self.asleep(machine)?,
+            Reading::Asleep => {
+                self.asleep(machine)?;
+                self.wake_for_work(machine)?;
+            }
             Reading::Stopping => self.go_to_sleep(machine)?,
             Reading::CostsMoney => self.stop_again()?,
             Reading::NotStarted => self.first_start(machine)?,
-            Reading::Waking | Reading::Up => self.keep_up(machine)?,
+            Reading::Waking => self.keep_up(machine)?,
+            Reading::Up => {
+                self.keep_up(machine)?;
+                self.sleep_when_idle(machine)?;
+            }
             Reading::Down => {
                 self.keep_up(machine)?;
                 if self.wanted_up() {
                     let up = self.watch.up_since.unwrap_or(now);
                     self.down(up.max(self.worker_down_since()))?;
+                    self.sleep_when_idle(machine)?;
                 }
             }
             Reading::StoppedUnasked => self.stopped_unasked(machine)?,
@@ -779,12 +796,10 @@ impl Look<'_> {
                     "start",
                     format!("{} refused to start {host}: {why}", self.row.service),
                     "Its tickets wait. Yard does not ask again by itself.",
-                    "Look at the machine at the service.",
+                    "Look at the machine at the service, then run `yard host sleep` on it: \
+                     yard asks again when a ticket needs it.",
                 )?;
-                self.want(
-                    ASLEEP,
-                    format!("{} refused to start it: {why}", self.row.service),
-                )
+                self.want(ASLEEP, idle::refused_start(&self.row.service, &why))
             }
         }
     }
@@ -865,14 +880,14 @@ impl Look<'_> {
     fn jobs_stopped(&mut self) -> Result<bool, PassError> {
         let Pass { store, now, .. } = *self.pass;
         let host = &self.row.host;
-        let jobs = store.unfinished_jobs_on(host)?;
+        let jobs = hosts::jobs_there(store, host)?;
         if jobs.is_empty() {
             return Ok(true);
         }
         let since = *self.watch.draining_since.get_or_insert(now);
         if !self.pass.connected(host) || now - since >= TEN_MINUTES {
             let why = format!("{host}'s machine sleeps: {}", self.row.why);
-            hosts::end_lost_jobs(store, self.pass.shared, host, &why)?;
+            hosts::end_jobs_there(store, self.pass.shared, host, &why)?;
             return Ok(true);
         }
         let mut by_ticket = std::collections::BTreeMap::<TicketId, Vec<String>>::new();
@@ -884,7 +899,7 @@ impl Look<'_> {
                 eprintln!("yardd: stopping {ticket}'s jobs on {host}: {error}");
             }
         }
-        Ok(store.unfinished_jobs_on(host)?.is_empty())
+        Ok(hosts::jobs_there(store, host)?.is_empty())
     }
 }
 

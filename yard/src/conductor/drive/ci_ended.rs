@@ -201,6 +201,38 @@ pub fn end_unwaited_ci(
     })
 }
 
+/// Whether what `ticket` waits on at GitHub is over, for one whose host sleeps
+/// and so has no pass to ask: its PR is no longer open, its checks have ended
+/// or one of them failed, or, with `any_read`, GitHub answered at all. A
+/// ticket with no PR waits on nothing `read` could show.
+pub fn github_wait_over(
+    store: &Store,
+    config: &Arc<Config>,
+    ticket: TicketId,
+    any_read: bool,
+    read: impl FnOnce(&str, PrNumber) -> Option<PrSnapshot>,
+) -> Result<bool, StoreError> {
+    let ticket = store.ticket(ticket)?;
+    let facts = record(store, &ticket)?;
+    let Some(pr) = facts.pr else {
+        return Ok(true);
+    };
+    let Some(snapshot) = read(&ticket.repo, pr) else {
+        return Ok(false);
+    };
+    if any_read || snapshot.state != PrState::Open {
+        return Ok(true);
+    }
+    let set = set_read(
+        &Settings::new(config.clone(), &ticket.repo),
+        &facts,
+        snapshot,
+    );
+    // A failure shown while a rerun is under way may be the old one.
+    let rerun = facts.rerun.is_some() || !facts.cancelled_runs.is_empty();
+    Ok(!set.pending || (!set.failed.is_empty() && !rerun))
+}
+
 /// [`end_unwaited_ci`] once the PR is read, in the transaction that found
 /// `facts` still current.
 fn end_read_ci(

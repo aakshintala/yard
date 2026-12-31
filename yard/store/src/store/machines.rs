@@ -79,6 +79,10 @@ pub struct MachineWatch {
     pub settled: bool,
     /// How far the one stop and one start of a failed machine have gone.
     pub recovery: u32,
+    /// Since when nothing has needed the machine.
+    pub idle_since: Option<i64>,
+    /// The look that found only a dispatcher pass on it.
+    pub passing_since: Option<i64>,
     pub no_answer_since: Option<i64>,
     /// Since when the host is down, for `yard status`.
     pub down_since: Option<i64>,

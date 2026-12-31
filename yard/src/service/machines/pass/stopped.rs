@@ -17,7 +17,7 @@ impl Look<'_> {
         let host = &self.row.host;
         if self.row.why == SLEEP_WHEN_DONE
             && self.pass.connected(host)
-            && !self.pass.store.unfinished_jobs_on(host)?.is_empty()
+            && !hosts::jobs_there(self.pass.store, host)?.is_empty()
         {
             // Not yet: the ten minutes count from the stop.
             self.watch.up_since = None;
@@ -75,7 +75,7 @@ impl Look<'_> {
             let text = format!("{} is asleep.", shown_host(&host));
             store.end_alerts(&hosts::down_key(&host), &text)?;
             self.pass.end_told(&host, &["stop", "service"], &text)?;
-            hosts::end_lost_jobs(store, self.pass.shared, &host, "its machine is asleep")?;
+            hosts::end_jobs_there(store, self.pass.shared, &host, "its machine is asleep")?;
         }
         self.watch.settled = true;
         self.watch.stop_tries = 0;
@@ -147,7 +147,7 @@ impl Look<'_> {
         let again = self.watch.unasked_at.is_some_and(|at| now - at < HOUR);
         self.want(ASLEEP, why.clone())?;
         self.watch.stopped_at = Some(passed.unwrap_or(now));
-        hosts::end_lost_jobs(store, self.pass.shared, &host, &why)?;
+        hosts::end_jobs_there(store, self.pass.shared, &host, &why)?;
         if keep_disk {
             return Ok(());
         }
