@@ -6,7 +6,7 @@ use super::*;
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::JobRunner;
 use crate::service::{LiveLanes, tokens::LaneTokens};
-use crate::store::{Activation, ActivationState, NewPost, PostKind};
+use crate::store::{Activation, ActivationState, EndReason, NewPost, PostKind};
 use crate::testing::wait;
 use crate::worker::WorkerConfig;
 use crate::worker::protocol::{CallError, Message};
@@ -19,6 +19,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 const REMOTE: &str = "remote";
+/// Said only in the thread's first post.
+const CODE: &str = "amber-kite";
 /// The digest of the policy [`install`] writes.
 const DIGEST: &str = "c411e8024178806693adfbb904083d854ee6fdff1bd412919f6a6b24527781ab";
 
@@ -71,6 +73,11 @@ fn install(dir: &Path) -> WorkerConfig {
     let harness = dir.join("harness");
     let script = format!(
         r#"#!/bin/sh
+case "$*" in
+  *model-a-watch*)
+    printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"session_id":"u","result":"surveyor answered"}}'
+    exit 0;;
+esac
 IFS= read -r prompt
 printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s"}}'
 at={dir:?}
@@ -130,6 +137,8 @@ fn placed() -> Placed {
     )
     .unwrap();
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let watch = dir.join("surveyor.md");
+    std::fs::write(&watch, format!("# Surveyor\n\nWatch hosts.\n{may_decide}")).unwrap();
     let text = crate::config::testing::full("yard.db").replacen(
         "briefs = \"briefs\"",
         &format!("briefs = {:?}", briefs.display().to_string()),
@@ -141,9 +150,12 @@ fn placed() -> Placed {
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\n\
              [roles.flywheel.machines.{REMOTE}]\naccount = \"yard-role-flywheel\"\n\
              uid = {}\nrunner = {runner:?}\npolicy_digest = \"{DIGEST}\"\n\n\
-             [hosts.{REMOTE}]\nlanes = 0\nbuilds = 0\n",
+             [hosts.{REMOTE}]\nlanes = 0\nbuilds = 0\n\n\
+             [roles.surveyor]\ncharter = {:?}\nmax_tokens_per_day = 100000000\n\
+             model = {{ model = \"model-a-watch\", effort = \"medium\", family = \"family-a\" }}\n",
             charter.display().to_string(),
             uid(),
+            watch.display().to_string(),
         );
     let claude = "[harness.claude]\nprogram = \"claude\"\n";
     assert!(text.contains(claude), "the sample harness table moved");
@@ -153,6 +165,8 @@ fn placed() -> Placed {
     config.status.every_hours = 0;
     config.jobs.state = dir.join("jobs");
     config.identity.enforce = Enforce::On;
+    // A job on yardd's own host starts only with an address for its `yard`.
+    config.client.url = Some("http://127.0.0.1:9".into());
     Placed {
         config,
         runner,
@@ -182,7 +196,7 @@ impl Placed {
         std::thread::spawn(move || Arc::new(worker).serve(far));
         let jobs = LiveLanes {
             config: self.config.clone().into(),
-            yard: "no-such-yard".into(),
+            yard: crate::testing::yard_binary(),
             workers: server.shared.workers.clone(),
             tokens: Default::default(),
             lane_tokens: LaneTokens::default(),
@@ -214,6 +228,16 @@ impl Placed {
     fn reaches_yardd(&self, name: &str) {
         let (_, answer) = self.ask(name);
         assert!(answer.ends_with("exit 0\n"), "{name}: {answer}");
+    }
+
+    /// What `row`'s job on `yardd`'s own machine was told.
+    fn brief(&self, row: &Activation) -> String {
+        let log = self
+            .dir
+            .join("jobs")
+            .join(row.job_key())
+            .join("events.jsonl");
+        std::fs::read_to_string(log).unwrap_or_default()
     }
 
     fn launches(&self) -> Vec<(String, String)> {
@@ -363,6 +387,44 @@ fn refusal(id: u64, reason: &str) -> Message {
 }
 
 impl Yardd {
+    /// A post to `surveyor`, which has no host set and no account, runs it on
+    /// `yardd`'s own machine, to its answer.
+    fn runs_as_before(&self, placed: &Placed) {
+        // The shared account is a role's own only with enforcement off.
+        let mut config = placed.config.clone();
+        config.identity.enforce = Enforce::Off;
+        let remote = placed.launches().len();
+        let post = self
+            .store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: Some("surveyor".into()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "report on the hosts".into(),
+            })
+            .unwrap();
+        self.tick(&config);
+        let sql = "SELECT max(id) FROM activations WHERE subject_kind = 'post' AND subject_id = ?1";
+        let subject = [post.id.to_string()];
+        let id: i64 = crate::store::testing::value(&self.store, sql, subject);
+        wait::wait_until("surveyor's end", || {
+            self.tick(&config);
+            self.store.activation(id).unwrap().state == ActivationState::Ended
+        });
+        let row = self.store.activation(id).unwrap();
+        let said = std::fs::read_to_string(row.log.as_ref().unwrap()).unwrap();
+        assert!(said.contains("surveyor answered"), "{row:?}: {said}");
+        // It ran and ended of itself; the script answers no post.
+        assert_eq!(row.end_reason, Some(EndReason::Unsettled), "{row:?}");
+        let brief = placed.brief(&row);
+        assert!(brief.contains("report on the hosts"), "{brief}");
+        let host = self.store.activation_placement(id).unwrap().host;
+        assert_eq!(host, placed.config.service.host);
+        assert_eq!(placed.launches().len(), remote);
+    }
+
     /// The role placed on the second machine, with a post for it to answer.
     fn place(&self) -> Activation {
         self.store
@@ -375,7 +437,7 @@ impl Yardd {
                 kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
-                body: "hello".into(),
+                body: format!("hello, the code word is {CODE}"),
             })
             .unwrap();
         self.row()
@@ -595,12 +657,17 @@ fn a_placed_thread_survives_a_disconnect_stops_and_moves_fresh_with_its_record()
     let owner = crate::service::actor::Actor::Owner;
     let local = |yardd: &Yardd| yardd.store.role_default_host("surveyor").unwrap();
     let local_before = local(&yardd);
+    yardd.runs_as_before(&placed);
 
     yardd.place();
     yardd.tick(&placed.config);
     let first = yardd.row();
     assert_eq!(first.state, ActivationState::Running, "{:?}", first.held);
-    let root: i64 = crate::store::testing::value(&yardd.store, "SELECT min(id) FROM posts", []);
+    let root: i64 = crate::store::testing::value(
+        &yardd.store,
+        "SELECT min(id) FROM posts WHERE body LIKE 'hello%'",
+        [],
+    );
     std::fs::write(placed.dir.join("post-session"), root.to_string()).unwrap();
     let posted = placed.dir.join("posted-session");
     wait::wait_until("the post", || posted.exists());
@@ -649,12 +716,17 @@ fn a_placed_thread_survives_a_disconnect_stops_and_moves_fresh_with_its_record()
     assert_ne!(next.id, first.id);
     assert!(!next.resumed, "{next:?}");
     assert_eq!(placed.launches().len(), 1, "{:?}", next.held);
+    // Its brief carries what only the thread said.
+    wait::wait_until("the fresh brief", || placed.brief(&next).contains(CODE));
+    let brief = placed.brief(&next);
+    assert!(brief.contains("from the second machine"), "{brief}");
 
     let bodies: Vec<_> = yardd.store.topic(root).unwrap().replies;
     assert!(bodies.iter().any(|p| p.body == "from the second machine"));
     assert_eq!(std::fs::read_to_string(&old_file).unwrap(), "kept");
     assert_eq!(local(&yardd), local_before);
-    yardd.store.stop_activation(next.id).unwrap();
+    yardd.runs_as_before(&placed);
+    std::fs::write(placed.dir.join("stop-session"), "").unwrap();
     wait::wait_until("the local stop", || {
         yardd.tick(&placed.config);
         yardd.store.activation(next.id).unwrap().state == ActivationState::Ended

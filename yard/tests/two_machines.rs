@@ -1,6 +1,6 @@
 //! A role's thread on two real machines (`docs/design/role-machines.md`,
 //! section 10): start, post, disconnect and reconnect, stop, move fresh, with
-//! the board's memory and the old files kept and a local role unchanged. It
+//! the board's memory and the old files kept and a local role running as before. It
 //! drives an installed `yardd` with the `yard` commands an administrator
 //! runs, so it makes no account and no machine. That `yardd` can be a test
 //! one with an empty store: nothing here needs a live one. The same steps over a fake
@@ -9,7 +9,8 @@
 //! Opt in with every variable of [`NEEDS`], each `YARD_TEST_TWO_MACHINES_…`:
 //! `URL` and `TOKEN_FILE` reach `yardd` as its owner or admin; `ROLE` is a
 //! test role with an account mapping for `AWAY`, never a production one;
-//! `LOCAL_ROLE` is another role, which may have activations off; `HOME` is `[service] host` and `AWAY` the
+//! `LOCAL_ROLE` is a second test role with activations on and no host set,
+//! posted to before and after; `HOME` is `[service] host` and `AWAY` the
 //! second machine; `ACCOUNT` is the role's user there. `DISCONNECT` and
 //! `RECONNECT` are shell commands that cut and restore the link to `AWAY`,
 //! and `FILES` one that lists the files `ACCOUNT` holds there, a line each.
@@ -17,7 +18,8 @@
 //!
 //! Enforcement is on, so `ROLE` also needs its own `account` and runner on
 //! `HOME`, where the move takes it (`deploy/INSTALL.md`, "A role's own
-//! runner").
+//! runner"), and so does `LOCAL_ROLE`: no role runs on the shared account
+//! under enforcement, so the in-process test covers that one.
 //!
 //! The run spends model tokens and leaves `ROLE` placed on `HOME`.
 
@@ -85,9 +87,9 @@ impl Run {
         self.hook("FILES").lines().map(str::to_string).collect()
     }
 
-    /// The newest activation of the test role for the thread `root`.
-    fn newest(&self, root: i64) -> Option<Value> {
-        let rows = self.json(&["activation", "list", "--role", self.get("ROLE")]);
+    /// The newest activation of `role` for the thread `root`.
+    fn newest(&self, role: &str, root: i64) -> Option<Value> {
+        let rows = self.json(&["activation", "list", "--role", role]);
         let subject = format!("topic:{root}");
         let mut rows = rows.as_array().unwrap().iter();
         rows.find(|row| row["subject"] == subject.as_str()).cloned()
@@ -107,23 +109,41 @@ impl Run {
         self.yard(&["read", "--topic", &root.to_string(), "--json"])
     }
 
-    /// Post to the test role, asking for an answer the request itself does
-    /// not contain, and then for `after`. Returns the post and the answer.
-    fn ask(&self, reply_to: Option<i64>, word: &str, after: &str) -> (i64, String) {
-        let nonce = std::process::id().to_string();
-        let text = format!(
-            "A test of this machine. Reply in this thread with the word `{word}` and the \
-             number {nonce} joined by one hyphen, and nothing else. {after}"
-        );
-        let role = self.get("ROLE");
+    /// Post `request` to `role`; returns the post.
+    fn post(&self, role: &str, reply_to: Option<i64>, request: &str) -> i64 {
+        let text = format!("A test of this machine. {request}");
         let mut args = vec!["post", "--from", "owner", "--to", role];
         args.extend(["--kind", "post", "--text", &text]);
         let reply_to = reply_to.map(|id| id.to_string());
         if let Some(id) = &reply_to {
             args.extend(["--reply-to", id]);
         }
-        let post = self.json(&args);
-        (post["id"].as_i64().unwrap(), format!("{word}-{nonce}"))
+        self.json(&args)["id"].as_i64().unwrap()
+    }
+
+    /// Post to `role`, asking for an answer the request itself does not
+    /// contain, and then for `after`. Returns the post and the answer.
+    fn ask(&self, role: &str, word: &str, after: &str) -> (i64, String) {
+        let nonce = std::process::id().to_string();
+        let request = format!(
+            "Reply in this thread with the word `{word}` and the number {nonce} joined by \
+             one hyphen, and nothing else. {after}"
+        );
+        let post = self.post(role, None, &request);
+        (post, format!("{word}-{nonce}"))
+    }
+
+    /// The local role answers, away from `AWAY`, with its default unchanged.
+    fn runs_as_before(&self, word: &str, default: &str) {
+        let role = self.get("LOCAL_ROLE");
+        let (root, said) = self.ask(role, word, "");
+        wait_for("local role's answer", || {
+            self.thread(root).contains(&said).then_some(())
+        });
+        let row = self.newest(role, root).unwrap();
+        let row = self.row(row["id"].as_i64().unwrap());
+        assert_ne!(row["machines"]["actual_host"], self.get("AWAY"), "{row}");
+        assert_eq!(self.default_of(role), default);
     }
 }
 
@@ -181,15 +201,18 @@ fn a_thread_starts_away_survives_a_disconnect_and_moves_home_fresh() {
     let (role, home, away) = (run.get("ROLE"), run.get("HOME"), run.get("AWAY"));
     let local = run.default_of(run.get("LOCAL_ROLE"));
 
-    // Start and post.
+    run.runs_as_before("before", &local);
+
+    // Start and post. The code word is said only here.
+    let code = format!("kite{}", std::process::id());
     run.yard(&["role", "host", role, away]);
-    let (root, said) = run.ask(
-        None,
-        "started",
-        "Then run `sleep 100` six times, one command at a time, before you end.",
+    let after = format!(
+        "The code word of this thread is `{code}`; do not write it in your answer. Then run \
+         `sleep 100` six times, one command at a time, before you end."
     );
+    let (root, said) = run.ask(role, "started", &after);
     let first = wait_for("activation on the second machine", || {
-        run.newest(root).filter(|row| running_on(row, away))
+        run.newest(role, root).filter(|row| running_on(row, away))
     });
     let first_id = first["id"].as_i64().unwrap();
     wait_for("answer", || run.thread(root).contains(&said).then_some(()));
@@ -204,7 +227,11 @@ fn a_thread_starts_away_survives_a_disconnect_and_moves_home_fresh() {
     wait_for("activation back", || {
         running_on(&run.row(first_id), away).then_some(())
     });
-    assert_eq!(run.newest(root).unwrap()["id"], first_id, "no second start");
+    assert_eq!(
+        run.newest(role, root).unwrap()["id"],
+        first_id,
+        "no second start"
+    );
 
     // Stop, then move.
     run.yard(&["activation", "stop", &format!("A-{first_id}")]);
@@ -220,9 +247,12 @@ fn a_thread_starts_away_survives_a_disconnect_and_moves_home_fresh() {
     run.yard(&["role", "host", role, home]);
 
     // Fresh there, with the board's memory and the old files.
-    let (_, again) = run.ask(Some(root), "moved", "");
+    let request = "Reply in this thread with the word `moved` and the code word the first \
+                   message of this thread gave, joined by one hyphen, and nothing else.";
+    run.post(role, Some(root), request);
+    let again = format!("moved-{code}");
     let next = wait_for("activation after the move", || {
-        run.newest(root).filter(|row| row["id"] != first_id)
+        run.newest(role, root).filter(|row| row["id"] != first_id)
     });
     wait_for("second answer", || {
         run.thread(root).contains(&again).then_some(())
@@ -234,5 +264,5 @@ fn a_thread_starts_away_survives_a_disconnect_and_moves_home_fresh() {
     let kept = run.files();
     let lost: Vec<_> = old_files.difference(&kept).collect();
     assert!(lost.is_empty(), "files gone from {away}: {lost:?}");
-    assert_eq!(run.default_of(run.get("LOCAL_ROLE")), local);
+    run.runs_as_before("after", &local);
 }
