@@ -19,10 +19,10 @@ bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#e0e0e0
 bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#e0e0e0
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
-glance-panel "" 16 96 358 153 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 32 96 50 21 bg=#e0e0e0 ink=#202020
-panel-failed "Could not read System" 32 133 326 20 bg=#e0e0e0 ink=#606060
-panel-retry "" 32 169 57 24 bg=#e0e0e0 ink=#202020 label="Retry"
-- "Retry" 44 171 33 20 bg=#e0e0e0 ink=#202020
-panel-full "" 32 209 115 24 bg=#e0e0e0 ink=#202020 label="Open full page"
-- "Open full page" 44 211 91 20 bg=#e0e0e0 ink=#202020
+glance-panel "" 16 96 358 156 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 32 96 65 24 bg=#e0e0e0 ink=#202020
+panel-failed "Could not read System" 32 136 326 20 bg=#e0e0e0 ink=#606060
+panel-retry "" 32 172 57 24 bg=#e0e0e0 ink=#202020 label="Retry"
+- "Retry" 44 174 33 20 bg=#e0e0e0 ink=#202020
+panel-full "" 32 212 115 24 bg=#e0e0e0 ink=#202020 label="Open full page"
+- "Open full page" 44 214 91 20 bg=#e0e0e0 ink=#202020

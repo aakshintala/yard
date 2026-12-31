@@ -8,9 +8,9 @@
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
-    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand,
-    ShelfCommand, StateCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand,
-    variant_args::*,
+    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PageCommand, PostArgs,
+    RepoCommand, RepoLookArgs, RoleCommand, ShelfCommand, StateCommand, TicketCommand,
+    TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -51,7 +51,7 @@ impl Facts for Store {
 
     fn last_park(&self, ticket: TicketId) -> Result<Option<ParkReason>, StoreError> {
         Ok(
-            match crate::store::last_record(&self.events(ticket)?).map(Event::from_row) {
+            match self.lenient(ticket)?.record.as_ref().map(Event::from_row) {
                 Some(Ok(Event::Parked(report))) => Some(report.reason),
                 _ => None,
             },
@@ -59,8 +59,10 @@ impl Facts for Store {
     }
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let merged = |row| matches!(Event::from_row(row), Ok(Event::Merged { .. }));
-        Ok(self.events(ticket)?.iter().any(merged))
+        Ok(self
+            .events_named(ticket, &["merge.done"])?
+            .iter()
+            .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. }))))
     }
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
@@ -110,7 +112,8 @@ enum Who<'a> {
     /// A reviewer job's token: `job end` on its own job and `slot run` for
     /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
-    /// A `--slot` helper job's token: `slot run` for its own job, and
+    /// The token of a `--slot` helper job, or of a helper of a role on
+    /// another machine: `slot run` for its own job, and
     /// nothing else (harness.md, section 1).
     Helper,
     /// The owner-held token, not the console's passkey: helper jobs of its
@@ -931,6 +934,27 @@ pub(crate) fn authorize(
         },
         // Looking things up (roles.md, section 10): a role's or the owner's
         // token, never a lane's. The store holds a role to its own journal.
+        // A named page is kept by its own role; the store holds the name to
+        // the role that owns it (pages.md, "Named pages").
+        Command::Page {
+            command: PageCommand::Put { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "keep a page as another role",
+            ),
+            _ => refuse("keep a page: only a configured role may"),
+        },
+        Command::Page {
+            command: PageCommand::Remove { by, .. },
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "remove a page as another role",
+            ),
+            _ => refuse("remove a page: only the role that owns it or admin may"),
+        },
         Command::Page { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
@@ -938,6 +962,13 @@ pub(crate) fn authorize(
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("search or query the store: only a role, the owner or admin may"),
+        },
+        // The skills pack (skills.md): a lane gets its skills with its job,
+        // in a later slice.
+        Command::Skill { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the skills pack: only a role, the owner or admin may"),
         },
         // The session log (harness.md section 3): the owner, admin and the
         // roles, and a lane, whose reads the store holds to the job its
@@ -970,6 +1001,23 @@ pub(crate) fn authorize(
             _ if role => Ok(()),
             _ => refuse("record a session's usage: only a role or admin does"),
         },
+        // Any repo for admin and the chief; a role for the repo it is the
+        // role of (repo-add.md section 4).
+        Command::Repo {
+            command: RepoCommand::Look(RepoLookArgs { repo, .. }),
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(role)
+                if config.role(role).chief
+                    || (config.repos.get(repo))
+                        .is_some_and(|settings| settings.role.as_deref() == Some(role)) =>
+            {
+                Ok(())
+            }
+            _ => refuse(&format!(
+                "look at {repo}: only admin, the chief and the repo's role do"
+            )),
+        },
         Command::Token { command } => match (command, who) {
             // Rotate acts on the token the request carries, whoever holds it.
             (TokenCommand::Rotate, _) | (_, Admin) => Ok(()),
@@ -996,7 +1044,9 @@ pub(crate) fn authorize(
                 });
                 if !named {
                     refuse(&format!(
-                        "get a GitHub token for {repo}: role is not named for this repo"
+                        "get a GitHub token for {repo}: role is not named for this repo; a \
+                         public repo can be read without a token, for example with `curl \
+                         https://api.github.com/repos/<owner>/<name>`"
                     ))
                 } else if *workflows && !holds_workflows(config, role) {
                     refuse("get a GitHub token with `workflows`: it needs the `workflows` grant")
@@ -1052,7 +1102,8 @@ pub(crate) fn authorize(
 /// (section 5): a lane's reads its repo's contents; admin and a lane-host
 /// worker get the conductor's set. Asked for `workflows`, a role holding the
 /// grant gets the conductor's set plus `workflows` write, and anyone else
-/// none. Never `administration` or `statuses` write. `None` for an actor that
+/// none. Never `administration`, `checks` or `statuses` write, which the
+/// adapter's `scoped_token` refuses too. `None` for an actor that
 /// gets none. Asked `read_only`, any actor that gets a token gets a lane's
 /// set, `contents` read, and `workflows` is refused.
 pub(crate) fn gh_token_permissions(
@@ -1065,14 +1116,7 @@ pub(crate) fn gh_token_permissions(
         let set = gh_token_permissions(actor, workflows, false, config)?;
         return (set.get("workflows").is_none()).then(|| serde_json::json!({ "contents": "read" }));
     }
-    let conductor = serde_json::json!({
-        "contents": "write",
-        "pull_requests": "write",
-        "issues": "write",
-        "actions": "write",
-        "checks": "read",
-        "statuses": "read",
-    });
+    let conductor = crate::ports::github::live::conductor_permissions();
     match (who(actor)?, workflows) {
         (Who::Role(role), true) if holds_workflows(config, role) => {
             let mut set = conductor;
@@ -1178,8 +1222,8 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
         | Command::Archive { .. }
         | Command::Search(_)
         | Command::Query(_)
-        | Command::Page { .. }
         | Command::Find(_)
+        | Command::Skill { .. }
         | Command::Settings
         | Command::Export(ExportArgs {
             topic: Some(_),
@@ -1187,6 +1231,7 @@ pub(crate) fn owner_token_may(command: &Command) -> bool {
             ..
         }) => true,
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Page { command } => command.only_reads(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
         Command::Role {
@@ -1301,6 +1346,7 @@ pub(crate) fn always_applied(command: &Command) -> bool {
         Command::Outside { .. }
             | Command::Token { .. }
             | Command::Owner { .. }
+            | Command::Repo { .. }
             | Command::Edit(_)
             | Command::Push { .. }
             | Command::Backup { .. }
@@ -1378,6 +1424,8 @@ pub(crate) fn always_applied(command: &Command) -> bool {
             | Command::Query(_)
             | Command::Page { .. }
             | Command::Find(_)
+            // New with the skills pack (skills.md): the same.
+            | Command::Skill { .. }
             // New with sessions (roles.md, section 10, R15) and the session
             // log (harness.md section 3).
             | Command::Session {

@@ -25,8 +25,11 @@ pub(crate) struct TextFile {
 
 enum Read {
     Loading,
-    /// What the body draws: the file's text, linked or fenced as its kind needs.
-    Ready(String),
+    /// The server's original text and what the body draws after linking or fencing it.
+    Ready {
+        original: String,
+        shown: String,
+    },
     Failed,
 }
 
@@ -68,7 +71,10 @@ fn fetch(st: &mut State, origin: String, id: u64) {
             let known = links::Known::of(super::home::nav_now(st), None, None);
             for f in open_on(st, &origin, id) {
                 f.read = match &answer {
-                    Ok(said) => Read::Ready(shown(&f.kind, said, &known)),
+                    Ok(said) => Read::Ready {
+                        original: said.clone(),
+                        shown: shown(&f.kind, said, &known),
+                    },
                     Err(_) => Read::Failed,
                 };
             }
@@ -100,18 +106,41 @@ pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
         bar = bar.child(super::icons::back(k));
     }
     let url = files::viewer(&f.origin, f.id);
-    bar = bar
-        .child(
-            text(f.name.clone())
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .grow(1.0)
-                .min_w(0.0)
-                .flex_basis(k.text_size(120.0))
-                .fit(k)
-                .key("file-name"),
+    bar = bar.child(
+        text(f.name.clone())
+            .font(k.ty.body_medium)
+            .color(k.c.text_base)
+            .grow(1.0)
+            .min_w(0.0)
+            .flex_basis(k.text_size(120.0))
+            .fit(k)
+            .key("file-name"),
+    );
+    let actions = row().center_y().max_w_full().flex_wrap();
+    let actions = if !matches!(f.read, Read::Failed) {
+        let original = match &f.read {
+            Read::Ready { original, .. } => Some(original.clone()),
+            _ => None,
+        };
+        let name = f.name.clone();
+        let phone = device.phone;
+        actions.child(
+            Button::new(if phone { "Share" } else { "Save a copy…" })
+                .variant(ButtonVariant::Ghost)
+                .disabled(original.is_none())
+                .on_press(move |st: &mut State, tx: &mut Tx| {
+                    if let Some(original) = &original {
+                        super::image::share::text(st, phone, &name, original.as_bytes(), tx);
+                    }
+                })
+                .build(k)
+                .key("file-save"),
         )
-        .child(
+    } else {
+        actions
+    };
+    bar = bar.child(
+        actions.child(
             Button::new("Open in browser")
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |st: &mut State, tx: &mut Tx| {
@@ -119,7 +148,8 @@ pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
                 })
                 .build(k)
                 .key("file-browser"),
-        );
+        ),
+    );
     let page = col().key("file-body").w_full().grow(1.0).min_h(0.0);
     let body = match &f.read {
         Read::Loading => page.child(note("Loading", k)),
@@ -140,7 +170,7 @@ pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
                 ),
             )
         }
-        Read::Ready(shown) if matches!(f.kind.as_str(), "markdown" | "json") => {
+        Read::Ready { shown, .. } if matches!(f.kind.as_str(), "markdown" | "json") => {
             let drawn = super::theme::select_tree(
                 super::tables::build(
                     links::drawn(shown),
@@ -160,7 +190,7 @@ pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
                     .child(drawn),
             )
         }
-        Read::Ready(said) => page.scroll_xy().child(
+        Read::Ready { original: said, .. } => page.scroll_xy().child(
             col().px(16.0).py(8.0).child(
                 text(said.clone())
                     .font(k.ty.mono)

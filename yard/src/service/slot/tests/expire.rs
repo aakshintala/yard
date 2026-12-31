@@ -1,6 +1,7 @@
 //! Tests of expiry, guard liveness and survivors. Edit when those behaviors change.
 
 use super::*;
+use crate::StoreConfig;
 
 /// A guard killed outright leaves its hold claimed, past its end, with no
 /// process: the next waiter must get the slot with no yardd restart.

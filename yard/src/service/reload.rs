@@ -8,12 +8,15 @@
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
+#[cfg(test)]
+use crate::StoreConfig;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::Shared;
 use crate::config::{Config, Live, live::changed_keys};
 use crate::ports::job_runner::role;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 
 /// The keys that cannot change while `yardd` runs: what it opened or bound
 /// at start. `github` is the `[github]` table being there or not: a change
@@ -82,12 +85,24 @@ fn reload_held_with_ignored(
     shared: &Shared,
     by: &str,
 ) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
+    reload_held_checked(_held, live, store, shared, by, Config::check_mac_home_here)
+}
+
+fn reload_held_checked(
+    _held: &MutexGuard<'static, ()>,
+    live: &Live,
+    store: &Store,
+    shared: &Shared,
+    by: &str,
+    check_mac_home: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<(Vec<String>, Vec<crate::settings::NewlyIgnored>), String> {
     let old = live.get();
     let path = old
         .source
         .clone()
         .ok_or("yardd's config was not read from a file, so there is none to read again")?;
     let (new, file) = Config::load_with_file(&path).map_err(|error| error.to_string())?;
+    check_mac_home(&new)?;
     // SAFETY: geteuid has no preconditions.
     new.check_daemon_role_uid(unsafe { libc::geteuid() })?;
     let fixed = fixed_changed(&old, &new);
@@ -121,48 +136,89 @@ fn reload_held_with_ignored(
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
+    // After the replace: a fill that ends in between already asks it.
+    shared.pages.reloaded(&live.get());
     shared.lock().keys = keys;
     // The next tick takes the new config at once (pipeline.md, "Tick
     // cadence").
     shared.wake.raise();
+    shared.skills_wake.raise();
     Ok((changed, ignored))
 }
 
 /// Refuse a role's change of account, or of its runner, while one of its
-/// sessions or plain helpers runs: it runs in the account it started in. A
-/// `--slot` helper runs on its lane host whatever the account (roles.md
-/// section 7).
+/// sessions or plain helpers runs: it runs in the account it started in. The
+/// role's account on another host counts for the work placed there
+/// (role-machines.md section 2). A `--slot` helper runs on its lane host
+/// whatever the account (roles.md section 7).
 fn accounts_free(old: &Config, new: &Config, store: &Store) -> Result<(), String> {
     let (before, after) = (role::accounts(old), role::accounts(new));
-    let moved = |name: &str| before.get(name) != after.get(name);
-    if before == after {
+    let moved_hosts = remote_accounts_changed(old, new);
+    if before == after && moved_hosts.is_empty() {
         return Ok(());
     }
-    let mut running: Vec<(String, String)> = Vec::new();
-    for row in store
-        .running_activations()
-        .map_err(|error| error.to_string())?
-    {
-        running.push((row.role, format!("activation A-{}", row.id)));
-    }
-    for (id, role) in store
-        .running_plain_helpers()
-        .map_err(|error| error.to_string())?
-    {
-        running.push((role, format!("helper job {}", id.0)));
-    }
-    running.retain(|(role, _)| moved(role));
-    if running.is_empty() {
+    // Whether the work of `role` by `activation` runs in a changed account.
+    let moved = |role: &str, activation: Option<i64>| -> Result<bool, StoreError> {
+        if before.get(role) != after.get(role) {
+            return Ok(true);
+        }
+        let (Some(hosts), Some(activation)) = (moved_hosts.get(role), activation) else {
+            return Ok(false);
+        };
+        let host = match store.role_route(activation)? {
+            Some(saved) => saved.placement.host,
+            None => store.activation_placement(activation)?.host,
+        };
+        Ok(hosts.contains(&host.as_str()))
+    };
+    let running = || -> Result<Vec<String>, StoreError> {
+        let mut named = Vec::new();
+        for row in store.running_activations()? {
+            if moved(&row.role, Some(row.id))? {
+                named.push(format!("activation A-{} of {}", row.id, row.role));
+            }
+        }
+        for (id, role) in store.running_plain_helpers()? {
+            let parent = store.routed_activation(&store.helper(id)?.key)?;
+            if moved(&role, parent.map(|row| row.id))? {
+                named.push(format!("helper job {} of {role}", id.0));
+            }
+        }
+        Ok(named)
+    };
+    let named = running().map_err(|error| error.to_string())?;
+    if named.is_empty() {
         return Ok(());
     }
-    let named: Vec<String> = running
-        .iter()
-        .map(|(role, what)| format!("{what} of {role}"))
-        .collect();
     Err(format!(
         "changes the account of a role that has work running: {}. Reload once it ended",
         named.join(", ")
     ))
+}
+
+/// By role, the other hosts whose account, uid or runner `new` changes or
+/// drops. The policy digest is no part of a job's route, so it may change
+/// under a running one.
+fn remote_accounts_changed<'a>(
+    old: &'a Config,
+    new: &'a Config,
+) -> BTreeMap<&'a str, Vec<&'a str>> {
+    let after = new.role_machines();
+    let mut changed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (role, machines) in old.role_machines() {
+        for (host, was) in machines {
+            let kept = after
+                .get(role)
+                .and_then(|machines| machines.get(host))
+                .is_some_and(|now| {
+                    (&now.account, now.uid, &now.runner) == (&was.account, was.uid, &was.runner)
+                });
+            if !kept {
+                changed.entry(role).or_default().push(host);
+            }
+        }
+    }
+    changed
 }
 
 /// What a start checks of the file alone, after its load: its time zone,
@@ -339,6 +395,110 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mac_home_refusals_leave_the_running_config_untouched() {
+        let dir = TempDir::new("reload", "mac-home");
+        let base = crate::config::testing::full("yard.db")
+            .replace(
+                "key_path = \"keys/agents.pem\"",
+                "key_credential = \"agents.pem\"",
+            )
+            .replace(
+                "key_path = \"keys/reviewer.pem\"",
+                "key_credential = \"reviewer.pem\"",
+            )
+            .replacen(
+                "[hosts.lane-host]\n",
+                "[hosts.lane-host]\nworker_token = \"token\"\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            )
+            + "\n[harness.grok]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n";
+        let path = write_from(&dir, base.clone(), |text| {
+            crate::config::testing::own_roles(&text)
+        });
+        let live = live(&path);
+        let original = live.get();
+        original.check_mac_home("macos", true).unwrap();
+        let store =
+            Store::open_configured(&original, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let shared = Shared::new(1);
+        let cases = [
+            (
+                "activations = false",
+                "activations = true",
+                "[roles.surveyor] account",
+            ),
+            (
+                "activations = false",
+                "activations = true\naccount = \"yard\"",
+                "[roles.surveyor] account",
+            ),
+            ("worker_token = \"token\"\n", "", "worker_token"),
+            (
+                "\nkey_credential = \"agents.pem\"",
+                "\nkey_path = \"agents.pem\"",
+                "[github.agents] key_path",
+            ),
+            (
+                "\nkey_credential = \"reviewer.pem\"",
+                "\nkey_path = \"reviewer.pem\"",
+                "[github.reviewer] key_path",
+            ),
+            (
+                "activations = false",
+                "activations = true\naccount = \"yard-role-surveyor\"\nmodel = { model = \"grok-x\", family = \"family-a\" }",
+                "grok",
+            ),
+        ];
+        for (from, to, expected) in cases {
+            write_from(&dir, base.clone(), |text| {
+                crate::config::testing::own_roles(&text.replacen(from, to, 1))
+            });
+            let (candidate, _) = Config::load_with_file(&path).unwrap();
+            assert!(
+                candidate
+                    .check_mac_home("macos", true)
+                    .unwrap_err()
+                    .contains(expected)
+            );
+            let error = super::reload_held_checked(
+                &super::hold(),
+                &live,
+                &store,
+                &shared,
+                "admin",
+                |config| config.check_mac_home("macos", true),
+            )
+            .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(*live.get(), *original);
+        }
+        write_from(&dir, base.clone(), |text| {
+            crate::config::testing::own_roles(&text)
+                .replace(
+                    "[roles.surveyor]\nactivations = false",
+                    "[roles.surveyor]\nactivations = true\naccount = \"yard-role-shared\"",
+                )
+                .replace(
+                    "[roles.flywheel]\nactivations = false",
+                    "[roles.flywheel]\nactivations = true\naccount = \"yard-role-shared\"",
+                )
+        });
+        let error =
+            super::reload_held_checked(&super::hold(), &live, &store, &shared, "admin", |config| {
+                config.check_mac_home("macos", true)
+            })
+            .unwrap_err();
+        assert!(error.contains("[roles.surveyor] account"), "{error}");
+        assert!(error.contains("[roles.flywheel] account"), "{error}");
+        assert_eq!(*live.get(), *original);
+    }
+
+    #[test]
     fn a_reload_puts_a_changed_file_in_force_and_names_its_keys_but_no_value() {
         let dir = TempDir::new("reload", "applies");
         let path = write(&dir, |text| text);
@@ -482,6 +642,99 @@ pub(crate) mod tests {
             live.get().role("surveyor").account.as_deref(),
             Some("yard-surveyor")
         );
+    }
+
+    /// F-9875: a role's account on another machine is held still by the work
+    /// placed on that machine, and by nothing else.
+    #[test]
+    fn a_reload_that_changes_a_remote_account_waits_for_the_work_on_that_machine() {
+        use crate::ports::job_runner::{JobState, Usage};
+        use crate::store::{Ended, Exit, RemoteRoles};
+
+        let dir = TempDir::new("reload", "remote-account");
+        let mapping = |host: &str, account: &str, uid: u32, runner: &str, digest: &str| {
+            format!(
+                "\n[roles.surveyor.machines.{host}]\naccount = \"{account}\"\nuid = {uid}\n\
+                 runner = \"{runner}\"\npolicy_digest = \"{}\"\n",
+                digest.repeat(64)
+            )
+        };
+        let file = |mappings: &str| {
+            write(&dir, |text| {
+                format!(
+                    "{text}\n[hosts.remote]\nlanes = 0\nbuilds = 0\n\
+                     \n[hosts.spare]\nlanes = 0\nbuilds = 0\n{mappings}"
+                )
+            })
+        };
+        let remote = mapping("remote", "yard-surveyor", 12001, "/run/a.sock", "a");
+        let spare = mapping("spare", "yard-surveyor", 12001, "/run/a.sock", "a");
+        let path = file(&format!("{remote}{spare}"));
+        let live = live(&path);
+        let server = server(&live);
+        let clock = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&live.get(), clock).unwrap();
+        let mut routing = live.get().park_routing();
+        routing.remote_roles = RemoteRoles::ON;
+        let store = store.with_routing(routing);
+        store
+            .set_role_host(&Actor::Admin, "surveyor", "remote")
+            .unwrap();
+        let (store, session) = crate::store::testing::as_running_activation(store, "surveyor");
+        let (kept, _) = store.new_kept_helper("model-a", 3).unwrap();
+        let session_named = format!("activation A-{session} of surveyor");
+        let kept_named = format!("helper job {} of surveyor", kept.id.0);
+        let refused = || match reload(&server) {
+            Response::Error(error) => error.to_string(),
+            Response::Ok(output) => panic!("{}", output.text),
+        };
+        let applied = || match reload(&server) {
+            Response::Ok(_) => {}
+            Response::Error(error) => panic!("{error}"),
+        };
+
+        for changed in [
+            mapping("remote", "yard-other", 12001, "/run/a.sock", "a"),
+            mapping("remote", "yard-surveyor", 12002, "/run/a.sock", "a"),
+            mapping("remote", "yard-surveyor", 12001, "/run/b.sock", "a"),
+            String::new(),
+        ] {
+            file(&format!("{changed}{spare}"));
+            let error = refused();
+            assert!(error.contains(&session_named), "{error}");
+            assert!(error.contains(&kept_named), "{error}");
+            assert_eq!(live.get().role("surveyor").machines["remote"].uid, 12001);
+        }
+
+        // A new policy bundle there, and an account where nothing runs.
+        let moved_spare = mapping("spare", "yard-surveyor", 12009, "/run/a.sock", "a");
+        let new_policy = mapping("remote", "yard-surveyor", 12001, "/run/a.sock", "b");
+        file(&format!("{new_policy}{moved_spare}"));
+        applied();
+        let machines = live.get().role("surveyor").machines;
+        assert_eq!(machines["remote"].policy_digest, "b".repeat(64));
+        assert_eq!(machines["spare"].uid, 12009);
+
+        // The kept helper outlives its activation, and is enough.
+        store
+            .end_activation(session, Exit::Job { succeeded: true }, &Ended::default())
+            .unwrap();
+        file(&mapping(
+            "remote",
+            "yard-surveyor",
+            12002,
+            "/run/a.sock",
+            "b",
+        ));
+        let error = refused();
+        assert!(!error.contains(&session_named), "{error}");
+        assert!(error.contains(&kept_named), "{error}");
+        let ended = (None, &Usage::default());
+        store
+            .finish_helper(kept.id, JobState::Succeeded, "", ended, None)
+            .unwrap();
+        applied();
+        assert_eq!(live.get().role("surveyor").machines["remote"].uid, 12002);
     }
 
     /// A reload waits for a start admitted before it, and then sees the work

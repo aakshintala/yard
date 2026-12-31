@@ -175,6 +175,9 @@ pub(crate) struct Thread {
     pub(crate) posts: Vec<Post>,
     #[serde(default)]
     pub(crate) activity: Vec<Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// It holds the owner's unread mark.
     #[serde(default)]
     pub(crate) marked: bool,
@@ -383,6 +386,11 @@ pub(crate) struct Post {
     /// Milliseconds since 1970 UTC.
     pub(crate) at: i64,
     pub(crate) sender: String,
+    /// Names explicitly addressed and informed; absent on older servers.
+    #[serde(default, rename = "for")]
+    pub(crate) for_names: Vec<String>,
+    #[serde(default)]
+    pub(crate) fyi: Vec<String>,
     pub(crate) kind: String,
     pub(crate) text: String,
     /// Its first line, as `yardd` keeps it; the text's first line when absent.
@@ -515,6 +523,21 @@ impl FormCard {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub(crate) struct FieldRules {
+    #[serde(default)]
+    pub(crate) required: bool,
+    pub(crate) show_when: Option<ShowWhen>,
+    pub(crate) min_len: Option<usize>,
+    pub(crate) max_len: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct ShowWhen {
+    pub(crate) field: String,
+    pub(crate) equals: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(crate) enum Field {
@@ -527,6 +550,8 @@ pub(crate) enum Field {
         /// `one` (the default) or `many`.
         #[serde(default)]
         lines: Option<String>,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Number {
         key: String,
@@ -537,6 +562,8 @@ pub(crate) enum Field {
         max: Option<f64>,
         #[serde(default)]
         step: Option<f64>,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Date {
         key: String,
@@ -547,10 +574,14 @@ pub(crate) enum Field {
         min: Option<String>,
         #[serde(default)]
         max: Option<String>,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Check {
         key: String,
         label: String,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
     Pick {
         key: String,
@@ -558,10 +589,23 @@ pub(crate) enum Field {
         options: Vec<PickOption>,
         #[serde(default)]
         many: bool,
+        #[serde(flatten)]
+        rules: FieldRules,
     },
 }
 
 impl Field {
+    pub(crate) fn rules(&self) -> Option<&FieldRules> {
+        match self {
+            Self::Note { .. } => None,
+            Self::Text { rules, .. }
+            | Self::Number { rules, .. }
+            | Self::Date { rules, .. }
+            | Self::Check { rules, .. }
+            | Self::Pick { rules, .. } => Some(rules),
+        }
+    }
+
     /// The key and label of a field that takes a value.
     pub(crate) fn named(&self) -> Option<(&str, &str)> {
         match self {
@@ -569,7 +613,7 @@ impl Field {
             Field::Text { key, label, .. }
             | Field::Number { key, label, .. }
             | Field::Date { key, label, .. }
-            | Field::Check { key, label }
+            | Field::Check { key, label, .. }
             | Field::Pick { key, label, .. } => Some((key, label)),
         }
     }
@@ -622,6 +666,10 @@ mod tests {
             serde_json::from_value(b).unwrap()
         };
         let t = read(serde_json::json!({"direct_role": "design"}));
+        assert!(
+            t.posts[0].for_names.is_empty() && t.posts[0].fyi.is_empty(),
+            "older servers have no recipient fields"
+        );
         assert_eq!(t.direct_role(), Some("design"));
         assert!(
             t.is_root(1) && !t.is_root(2),

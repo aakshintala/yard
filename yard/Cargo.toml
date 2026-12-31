@@ -9,14 +9,17 @@ publish = false
 autotests = false
 
 [workspace]
-members = [".", "harness", "values"]
-default-members = [".", "harness", "values"]
+members = [".", "harness", "values", "store"]
+default-members = [".", "harness", "values", "store"]
 
 [features]
 # Only the app's real-daemon journeys enable this push-service stand-in.
 app-live-tests = []
 
 [dependencies]
+# Keep build/test feature resolution identical (t-851); fixtures stay inert
+# unless a test calls them.
+yard-store = { path = "store", features = ["test-support"] }
 yard-values = { path = "values" }
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
@@ -80,6 +83,7 @@ name = "lane_uid"
 path = "tests/lane_uid.rs"
 
 [dev-dependencies]
+yard-store = { path = "store", features = ["test-support"] }
 rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup", "functions", "column_metadata"] }
 rsa = { version = "0.9", features = ["pem"] }
 

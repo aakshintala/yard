@@ -4,6 +4,7 @@
 use super::passkey::{enrolled_in, json_body, request};
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
+use crate::StoreConfig;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
@@ -1813,4 +1814,72 @@ fn api_system_and_status_show_a_hosts_display_name_or_its_key() {
     assert!(text.contains("roundhouse-9"), "{text}");
     assert!(!text.contains("shown-host"), "{text}");
     assert!(text.contains("plain-host"), "{text}");
+}
+
+/// A console request and a socket command, each answered by the service,
+/// flushed by the dispatcher, are in the day's figures after a restart
+/// (contracts.md, Service).
+#[test]
+fn answered_requests_are_in_the_days_figures_after_a_restart() {
+    use std::io::BufRead;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let world = world("speed-figures", Duration::from_secs(5));
+    let answer = owner_get(&world, "/api/tickets");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let socket = world.dir.join("s");
+    let server = crate::service::server::Server {
+        config: world.live.clone(),
+        clock: world.clock.clone(),
+        lanes: world.lanes.clone(),
+        shared: world.shared.clone(),
+        request_timeout: Duration::from_secs(5),
+        response_timeout: Duration::from_secs(5),
+    };
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+    let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+        .unwrap()
+        .command;
+    let request = crate::service::server::Request {
+        command,
+        stdin: String::new(),
+        token: None,
+    };
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    writeln!(stream, "{}", serde_json::to_string(&request).unwrap()).unwrap();
+    let mut answer = String::new();
+    std::io::BufReader::new(stream)
+        .read_line(&mut answer)
+        .unwrap();
+    assert!(!answer.is_empty());
+
+    // The guards drop after the peers have their answers.
+    let tick = |shared: Arc<Shared>| {
+        crate::dispatcher::Dispatcher::new(
+            &world.live,
+            world.clock.clone(),
+            world.lanes.clone(),
+            shared,
+        )
+        .unwrap()
+        .tick()
+        .unwrap();
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    tick(world.shared.clone());
+    world.clock.advance(Duration::from_secs(24 * 60 * 60));
+    tick(Arc::new(Shared::new(1)));
+
+    let trends = world.store.speed_trends().unwrap();
+    for name in [
+        "request.command status.count",
+        "request.GET /api/tickets.count",
+    ] {
+        let trend = trends.iter().find(|t| t.name == name);
+        let names: Vec<_> = trends.iter().map(|t| &t.name).collect();
+        let trend = trend.unwrap_or_else(|| panic!("{name} in {names:?}"));
+        assert_eq!(trend.days[0].value, Some(1.0), "{name}");
+    }
 }

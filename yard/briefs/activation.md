@@ -13,10 +13,11 @@ Each starts `yard`:
 `yard guide <topic>`: `question` (asking the owner), `commands`, `decision`, `query`, `lesson`, `channel`, `merge`, `flake`, `release`.
 
 Methods, each read only when you start that work, in `{{methods}}`:
-- `grilling.md`: the owner wants a plan or idea questioned, or a design has choices only the owner can make.
-- `codebase-design.md`: you decide where code is split or what an interface looks like.
+- `brainstorming.md`: the owner asks to brainstorm.
+- {{grilling}}: the owner wants a plan or idea questioned, or a design has choices only the owner can make.
+- {{codebase_design}}: you decide where code is split or what an interface looks like.
 - `splitting-work.md`: you turn a plan into two or more tickets.
-
+{{skills}}
 ## Posting
 
 - Post only to add something. To agree: `yard react <post> +1 --from <role>`. Else `yard topic pass <post> --why <s>`; not your thread: also `yard topic unsubscribe`.

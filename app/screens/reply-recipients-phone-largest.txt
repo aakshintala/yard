@@ -5,38 +5,41 @@ thread-heading "Thread" 68 0 143 63 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 219 2 192 60 bg=#e0e0e0 ink=#202020 label="#identities"
 thread-more "" 330 10 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 63 390 465 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -12970 358 16 empty
-- "Wed 2 Dec 2026" 64 -12942 263 36 empty
-mark-owner "" 16 -12890 28 28 empty
-- "Y" 19 -12894 23 36 empty
-- "You" 54 -12890 71 60 empty
-- "11:10" 131 -12878 71 36 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -12828 320 470 empty
-tick-10 "" 337 -12399 23 23 empty label="Picked up by Surveyor, 11:10"
-- "Surveyor put this in Identities and added design." 16 -12351 358 108 empty
-- "Reply" 10 -10770 88 36 empty
-- "Design" 54 -12221 130 60 empty
-- "11:14" 190 -12209 71 36 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -12159 320 1075 empty
-- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -11072 320 874 empty
-- "a diagram" 54 -10175 197 67 empty
-- ", run it or open it." 54 -10083 320 134 empty
-- "PDF" 64 -9363 82 58 empty
-- "rollout-plan.pdf" 156 -9394 61 120 empty
-- "182.0 KB" 228 -9352 137 36 empty
-- "Reply" 10 -9103 88 36 empty
-mark-owner "" 16 -9248 28 28 empty
-- "Y" 19 -9252 23 36 empty
-- "You" 54 -9248 71 60 empty
-- "11:21" 131 -9236 70 36 empty
-- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -9186 320 202 empty
-tick-13 "" 190 -9026 23 23 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
-- "HTML" 64 -8972 115 58 empty
-- "timeline.html" 189 -8973 73 60 empty
-- "6.1 KB" 272 -8961 92 36 empty
-- "Reply" 10 -6794 88 36 empty
-- "Design" 54 -8887 130 60 empty
-- "11:40" 190 -8875 78 36 empty
+thread-top "" 16 -13204 358 16 empty
+- "Wed 2 Dec 2026" 64 -13176 263 36 empty
+mark-owner "" 16 -13124 28 28 empty
+- "Y" 19 -13128 23 36 empty
+- "You" 54 -13124 71 60 empty
+- "11:10" 131 -13112 71 36 empty
+- "to surveyor" 54 -13058 176 36 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -13020 320 470 empty
+tick-10 "" 337 -12591 23 23 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 16 -12543 358 108 empty
+- "Reply" 10 -10962 88 36 empty
+- "Design" 54 -12413 130 60 empty
+- "11:14" 190 -12401 71 36 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -12351 320 1075 empty
+- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -11264 320 874 empty
+- "a diagram" 54 -10367 197 67 empty
+- ", run it or open it." 54 -10275 320 134 empty
+- "PDF" 64 -9555 82 58 empty
+- "rollout-plan.pdf" 156 -9586 61 120 empty
+- "182.0 KB" 228 -9544 137 36 empty
+- "Reply" 10 -9256 88 36 empty
+mark-owner "" 16 -9440 28 28 empty
+- "Y" 19 -9444 23 36 empty
+- "You" 54 -9440 71 60 empty
+- "11:21" 131 -9428 70 36 empty
+- "to design, switchyard" 54 -9374 320 72 empty
+- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -9300 320 202 empty
+tick-13 "" 190 -9140 23 23 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 64 -9086 115 58 empty
+- "timeline.html" 189 -9087 73 60 empty
+- "6.1 KB" 272 -9075 92 36 empty
+- "Reply" 10 -6851 88 36 empty
+- "Design" 54 -9001 130 60 empty
+- "11:40" 190 -8989 78 36 empty
+- "to switchyard, flywheel, coordinator" 54 -8935 320 108 empty
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -8825 320 470 empty
 - "Role" 65 -8336 228 67 empty
 - "Asked" 313 -8336 177 67 empty
@@ -96,9 +99,9 @@ reply "" 28 663 334 121 bg=#e0e0e0 ink=#202020
 - "Thanks for the update" 36 671 318 105 bg=#e0e0e0 ink=#202020 label="Reply"
 attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 send "" 318 788 44 44 bg=#e0e0e0 ink=#202020 label="Send"
-- "https://example.invalid/x.png" 54 -10871 310 202 empty label="https://example.invalid/x.png"
-- "run it" 78 -10083 101 67 empty label="run it"
-- "open it" 54 -10083 302 134 empty label="open it"
+- "https://example.invalid/x.png" 54 -11063 310 202 empty label="https://example.invalid/x.png"
+- "run it" 78 -10275 101 67 empty label="run it"
+- "open it" 54 -10275 302 134 empty label="open it"
 - "https://example.com/pull/118" 54 -4784 310 135 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 54 -3414 310 134 empty label="https://example.com/notes"
 - "#12" 54 -3280 69 67 empty label="#12"

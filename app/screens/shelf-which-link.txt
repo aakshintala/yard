@@ -55,6 +55,7 @@ mark-owner "" 317 482 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 490 8 12 bg=#a0a0a0 ink=#202020
 - "You" 355 482 24 20 bg=#c0c0c0 ink=#202020
 - "12:30" 387 486 28 12 bg=#c0c0c0 ink=#606060
+- "to surveyor, flywheel" 423 486 108 12 under the shadow ink=#606369ff
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 506 252 45 under the shadow ink=#1a1c1fff
 tick-70 "" 452 537 8 8 bg=#c0c0c0 ink=#2060a0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 559 16 16 bg=#a0a0a0 ink=#202020

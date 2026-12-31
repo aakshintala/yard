@@ -23,7 +23,7 @@ use crate::values::step::ParkReason;
 /// give another value for a history it could already read, or that changes the
 /// shape of [`Facts`] or a member's key: `yardd`
 /// then fills every ticket again at its start.
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 /// One member of a collection. `ordinal` gives the order; `key` is what an
 /// event can find it by, and is not unique in every collection.

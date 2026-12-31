@@ -197,6 +197,37 @@ pub enum PageCommand {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Check a page and keep it under a name, running no query. A name you
+    /// already own is replaced; one another role owns is refused.
+    Put {
+        /// Lowercase letters, digits and `-`, starting with a letter.
+        name: String,
+        file: PathBuf,
+        /// The caller's own name, checked against its token. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a named page of your own; admin may remove any.
+    Remove {
+        name: String,
+        /// The caller's own name, checked against its token. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List the named pages: name, role, revision and when last changed.
+    List,
+}
+
+impl PageCommand {
+    /// Whether it changes no named page.
+    pub(crate) fn only_reads(&self) -> bool {
+        match self {
+            Self::Check { .. } | Self::Fill { .. } | Self::List => true,
+            Self::Put { .. } | Self::Remove { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -750,9 +781,10 @@ pub enum BackupCommand {
 #[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
     /// Deploy yardd and every worker from the commit `pick` prints: fetch on
-    /// every host, drain, yardd, workers, caps restored. yardd runs it and
-    /// posts the result to the chief; this returns at once. The new build is
-    /// kept on every host or undone on every host.
+    /// every host, which ends with a rehearsal of the new build on a copy of
+    /// the newest backup, then drain, yardd, workers, caps restored. yardd
+    /// runs it and posts the result to the chief; this returns at once. The
+    /// new build is kept on every host or undone on every host.
     Start {
         /// A full commit hash to deploy. Default: the newest green commit.
         sha: Option<String>,
@@ -767,7 +799,8 @@ pub enum DeployCommand {
         #[arg(long)]
         units_by_hand: bool,
     },
-    /// The deploy's step, each host's build, and what it waits on.
+    /// The deploy's step, its rehearsal's result, each host's build, and what
+    /// it waits on.
     Status,
     /// End the deploy before any host has changed, and restore the caps.
     Stop,
@@ -1228,6 +1261,33 @@ pub enum FileCommand {
         length: u64,
         #[arg(long)]
         by: Option<String>,
+    },
+}
+
+/// `yard skill` (`docs/design/skills.md`).
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillCommand {
+    /// List the skills whose name or description holds every word, or all
+    /// of them.
+    List { words: Vec<String> },
+    /// Print a skill's `SKILL.md` and the names of its other files.
+    Show {
+        name: String,
+        /// Print this one of its files instead.
+        #[arg(long, conflicts_with = "out")]
+        file: Option<String>,
+        /// Write the whole folder to this new directory instead.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Read one file of version `--at`, as base64: `show --out` sends it.
+    #[command(hide = true)]
+    Read {
+        name: String,
+        path: String,
+        #[arg(long)]
+        at: String,
     },
 }
 

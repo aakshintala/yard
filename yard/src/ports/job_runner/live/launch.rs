@@ -266,6 +266,7 @@ impl LiveJobRunner {
             template.insert_str(at, &format!("{}\n\n", section.trim_end()));
         }
         order.restore = spec.lane.restore.clone();
+        order.check_log = spec.lane.ci_log.clone();
         order.compact_window_tokens = spec.lane.compact_window_tokens;
         order.session_keep_days = spec
             .lane
@@ -409,10 +410,12 @@ impl LiveJobRunner {
             }
             return Ok(JobHandle(key.to_string()));
         }
+        let mut slot = None;
         let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
-                let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
+                let (cwd, check, paths) = self.ready_slot(key, order, check, rev.as_deref())?;
+                slot = paths;
                 let mut command = self.whole_check_command(key, &dir, &cwd, None, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
@@ -452,12 +455,13 @@ impl LiveJobRunner {
             // A helper holds no token, whatever the host's or the order's,
             // and nothing in its order's environment can give it one; nor a
             // job key, since it ends no ticket's job.
-            // A helper started with `--slot` holds the token minted for its
-            // own job, its key as `YARD_JOB` for `yard slot run`, and a git
-            // that has no yard-issued push credential (t-1224).
+            // A helper started with `--slot`, or for a role on another
+            // machine, holds the token minted for its own job, its key as
+            // `YARD_JOB` for `yard slot run`, and a git that has no
+            // yard-issued push credential (t-1224).
             JobKind::Helper if slot_helper(order) => {
                 let token = token.as_ref().ok_or_else(|| {
-                    failed(format!("helper {key} started with --slot has no token"))
+                    failed(format!("helper {key} should hold a token and has none"))
                 })?;
                 let mut command = self.with_lane_token(command, Some(token))?;
                 for (name, value) in helper_env_of(order) {
@@ -487,7 +491,7 @@ impl LiveJobRunner {
             // directory is no evidence of it.
             command.env("YARD_WORKTREE", &order.worktree);
         }
-        self.spawn_supervisor(&dir, command)?;
+        self.spawn_in_slot(&dir, command, slot)?;
         Ok(JobHandle(key.to_string()))
     }
 

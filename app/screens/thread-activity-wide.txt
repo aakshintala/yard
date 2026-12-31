@@ -49,6 +49,7 @@ channel-list "" 301 89 402 426 bg=#e0e0e0 ink=#202020
 - "Yard" 355 311 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 397 315 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 315 28 12 bg=#e0e0e0 ink=#808080
+- "to you" 501 315 32 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 335 332 45 bg=#e0e0e0 ink=#202020
 - "Y" 413 390 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 431 390 44 12 bg=#e0e0e0 ink=#2080e0
@@ -58,6 +59,7 @@ mark-owner "" 317 424 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 432 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 424 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 428 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor, flywheel" 423 428 108 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 448 332 22 bg=#e0e0e0 ink=#202020
 tick-70 "" 671 456 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 479 16 16 bg=#e0e0e0 ink=#202020
@@ -90,6 +92,7 @@ mark-owner "" 728 -1966 28 28 empty
 - "Y" 738 -1958 8 12 empty
 - "You" 766 -1966 24 20 empty
 - "11:10" 796 -1962 24 12 empty
+- "to surveyor" 825 -1962 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 766 -1944 490 45 empty
 tick-10 "" 818 -1913 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 728 -1893 528 12 empty
@@ -108,6 +111,7 @@ mark-owner "" 728 -904 28 28 empty
 - "Y" 738 -896 8 12 empty
 - "You" 766 -904 24 20 empty
 - "11:21" 796 -900 23 12 empty
+- "to design, switchyard" 825 -900 111 12 empty
 - "Yes, drop the per-answer touch.\u{a0}\u{e000}" 766 -882 490 22 empty
 tick-13 "" 983 -874 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 776 -848 46 22 empty
@@ -116,6 +120,7 @@ tick-13 "" 983 -874 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 - "Reply" 751 -527 29 12 empty
 - "Design" 766 -800 43 20 empty
 - "11:40" 815 -796 26 12 empty
+- "to switchyard, flywheel, coordinator" 847 -796 186 12 empty
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 766 -778 490 45 empty
 - "Role" 777 -715 76 22 empty
 - "Asked" 873 -715 135 22 empty

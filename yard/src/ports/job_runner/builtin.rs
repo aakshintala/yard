@@ -41,7 +41,7 @@
 //! - `fiber-session-env`: on Fiber, the path the session reaches its job's
 //!   files through (see `fiber_env.rs`); absent for a session started
 //!   without it.
-//! - `session-tmpdir`: on such a harness, the `TMPDIR` an activation's
+//! - `session-tmpdir`: on such a harness, the `TMPDIR` a model job's
 //!   session was started with (see [`super::activation_tmp`]).
 //! - `fiber-session-mark`: on Fiber, the mark of the session the job runs,
 //!   absent for a session started before sessions had one.
@@ -272,7 +272,13 @@ pub(crate) fn run(
             .map_err(invalid)?;
         // Capability declarations do not enable a role launch: the driver
         // has to have one.
-        if !matches!(driver, harness::Driver::Claude | harness::Driver::Grok) {
+        if !matches!(
+            driver,
+            harness::Driver::Claude
+                | harness::Driver::Grok
+                | harness::Driver::Fiber
+                | harness::Driver::Antigravity
+        ) {
             return Err(invalid(format!(
                 "{} cannot start an activation yet",
                 picked.name
@@ -335,10 +341,30 @@ pub(crate) fn run(
         if let Some(text) = &order.system {
             spec.prompt = format!("{text}{}", spec.prompt);
         }
-        // Grok Build's role launch takes nothing but the fact that it is one.
-        if order.kind == super::JobKind::Activation && driver == harness::Driver::Grok {
+        // These role launches take nothing but the fact that they are one.
+        let marked = matches!(
+            driver,
+            harness::Driver::Grok | harness::Driver::Fiber | harness::Driver::Antigravity
+        );
+        if order.kind == super::JobKind::Activation && marked {
             spec.startup = Some(harness::Startup::default());
         }
+    }
+    if order.kind == super::JobKind::Activation && driver == harness::Driver::Fiber {
+        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+        let session = fiber_env::lead_to(dir, from.as_deref())?.ok_or_else(|| {
+            invalid("the resumed Fiber session has no activation environment".into())
+        })?;
+        let activation = order
+            .env
+            .iter()
+            .find(|(name, _)| name == "YARD_ACTIVATION")
+            .map(|(_, value)| value.as_str());
+        fiber_role_env(dir, &session, activation, &|name| std::env::var(name).ok())?;
+        spec.env.push((
+            "BASH_ENV".into(),
+            session.join("role-env").display().to_string(),
+        ));
     }
     // A lane's session compacts at its node's window, where the harness
     // takes one (`docs/design/pipeline.md`, section 4): Claude Code in its
@@ -470,7 +496,14 @@ pub(crate) fn run(
         .format
         .as_ref()
         .and_then(|_| super::format::head(&order.worktree));
-    let restore = order.restore.as_deref().map(restored);
+    // A harness that keeps the person's messages whole through a compaction
+    // still holds the ticket: putting it back would pile up a copy each time
+    // (`docs/design/harness.md`, section 1).
+    let restore = order
+        .restore
+        .as_deref()
+        .filter(|_| !driver.keeps_person_messages())
+        .map(restored);
     // The order's token limit: once the turns' input plus output reach it,
     // the run is stopped (a summary job's reserve, console-api.md).
     let mut used = 0u64;
@@ -861,6 +894,32 @@ fn ending(
     }))
 }
 
+/// Prepare the private environment sourced by Fiber's noninteractive shells.
+/// The hub sees only the conversation path, never either identity value.
+fn fiber_role_env(
+    dir: &Path,
+    session: &Path,
+    activation: Option<&str>,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> io::Result<()> {
+    let mut script =
+        String::from("unset YARD_TOKEN YARD_TOKEN_FILE YARD_ACTIVATION YARD_URL YARD_CONFIG\n");
+    if let Some(id) = activation {
+        let token = var("YARD_TOKEN")
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| invalid("Fiber activation has no token".into()))?;
+        write_private(&dir.join(TOKEN_FILE), &token)?;
+        let file = quote(&session.join(TOKEN_FILE).display().to_string());
+        script.push_str(&format!("[ -s {file} ] || exit 1\nYARD_TOKEN=$(< {file})\nexport YARD_TOKEN\nexport YARD_ACTIVATION={}\n", quote(id)));
+    }
+    for name in ["YARD_URL", "YARD_CONFIG"] {
+        if let Some(value) = var(name).filter(|value| !value.is_empty()) {
+            script.push_str(&format!("export {name}={}\n", quote(&value)));
+        }
+    }
+    write_private(&dir.join("role-env"), &script)
+}
+
 /// Remove the token file from the job dir `dir`; there being none is not an
 /// error.
 pub(crate) fn remove_token(dir: &Path) -> io::Result<()> {
@@ -968,7 +1027,7 @@ fn redactor(
     }
     let home = std::env::var("HOME").ok();
     session_log::Redactor::new(&picked.session_log, secrets, home)
-        .map_err(|e| invalid(format!("[session_log] remove: {e}")))
+        .map_err(|_| io::Error::other(crate::values::redact::RemoverFailed))
 }
 
 fn now_ms() -> i64 {
@@ -1094,13 +1153,46 @@ fn make_dir(dir: &Path) -> io::Result<()> {
 /// thread, once it can be. A socket that cannot be made, such as for a path
 /// too long for one, is noted in `supervise.log`: the runner then stops the
 /// job by its session, as for a check, and no message reaches it.
-fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
+fn bind_listener(
+    path: &Path,
+    mut bind: impl FnMut(&Path) -> io::Result<UnixListener>,
+) -> io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    static NEXT_SOCKET: AtomicU32 = AtomicU32::new(0);
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("socket has no parent"))?;
+    if path.file_name().is_none_or(|name| name.len() < 3) {
+        return Err(io::Error::other("socket name is too short"));
+    }
     let _ = fs::remove_file(path);
-    let bound = UnixListener::bind(path).and_then(|listener| {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
-        Ok(listener)
-    });
+    // Hidden, fixed-width names cannot be mistaken for job keys and do not
+    // lengthen even the supervisor's short `ctl` socket path. Never unlink
+    // a collision: another supervisor may be publishing there.
+    let start = NEXT_SOCKET.fetch_add(1, Ordering::Relaxed) ^ std::process::id();
+    for offset in 0..256 {
+        let temporary = parent.join(format!(".{:02x}", start.wrapping_add(offset) % 256));
+        let listener = match bind(&temporary) {
+            Ok(listener) => listener,
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        };
+        let published = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o660))
+            .and_then(|()| fs::rename(&temporary, path));
+        if published.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        published?;
+        return Ok(listener);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no temporary socket name available",
+    ))
+}
+
+fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
+    let bound = bind_listener(path, |binding| UnixListener::bind(binding));
     let listener = match bound {
         Ok(listener) => listener,
         Err(error) => {
@@ -1443,18 +1535,20 @@ fn harness_spec(
             if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
                 env.push(("RUST_TEST_THREADS".into(), threads));
             }
-            // An activation's own temp dir (t-1691), for the same reason. A
-            // resumed Fiber session keeps the path it was started with, so
-            // that path is made to lead to this activation's dir.
-            if order.kind == super::JobKind::Activation
+            // Fiber starts with an explicit environment. A resumed session
+            // keeps its original path, which leads to this job's temp dir.
+            if (order.kind == super::JobKind::Activation || driver == harness::Driver::Fiber)
                 && let Ok(tmp) = std::env::var("TMPDIR")
             {
-                let tmp = match picked.carries_env {
-                    true => tmp,
-                    false => {
-                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
-                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
-                    }
+                let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+                let old_unrecorded = order.kind != super::JobKind::Activation
+                    && from
+                        .as_deref()
+                        .is_some_and(|from| matches!(activation_tmp::session_path(from), Ok(None)));
+                let tmp = if picked.carries_env || old_unrecorded {
+                    tmp
+                } else {
+                    activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
                 };
                 env.push(("TMPDIR".into(), tmp));
             }
@@ -1477,6 +1571,105 @@ fn harness_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fiber_activation_identity_stays_in_private_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testing::TempDir::new("fiber-role", "environment");
+        let session = Path::new("/conversation/check");
+        let var = |name: &str| match name {
+            "YARD_TOKEN" => Some("yard_role_secret".to_string()),
+            "YARD_URL" => Some("http://scratch".to_string()),
+            _ => None,
+        };
+        fiber_role_env(&dir, session, Some("A-42"), &var).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(TOKEN_FILE)).unwrap(),
+            "yard_role_secret"
+        );
+        let script = fs::read_to_string(dir.join("role-env")).unwrap();
+        assert!(!script.contains("yard_role_secret"));
+        assert!(script.contains("/conversation/check/token"));
+        assert!(script.contains("export YARD_ACTIVATION='A-42'"));
+        assert!(script.contains("export YARD_URL='http://scratch'"));
+        assert_eq!(
+            fs::metadata(dir.join("role-env"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(fiber_role_env(&dir, session, Some("A-43"), &|_| None).is_err());
+    }
+
+    #[test]
+    fn fiber_activation_warmup_clears_inherited_identity() {
+        let dir = crate::testing::TempDir::new("fiber-role", "warmup");
+        fiber_role_env(&dir, Path::new("/conversation/check"), None, &|_| None).unwrap();
+        let script = fs::read_to_string(dir.join("role-env")).unwrap();
+        assert!(script.starts_with("unset YARD_TOKEN YARD_TOKEN_FILE YARD_ACTIVATION"));
+        assert!(!dir.join(TOKEN_FILE).exists());
+    }
+
+    #[test]
+    fn send_socket_is_not_published_before_it_listens() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+        let root = crate::testing::TempDir::new("builtin", "socket-publish");
+        let path = root.join("t-0-build-1");
+        let listener = bind_listener(&path, |binding| {
+            // Pause the bind between the kernel's bind and listen calls.
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+            assert!(fd >= 0);
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            use std::os::fd::AsRawFd;
+            let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            addr.sun_family = libc::AF_UNIX as _;
+            let bytes = binding.as_os_str().as_bytes();
+            assert!(bytes.len() < addr.sun_path.len());
+            for (slot, byte) in addr.sun_path.iter_mut().zip(bytes) {
+                *slot = *byte as _;
+            }
+            assert_eq!(
+                unsafe {
+                    libc::bind(
+                        fd.as_raw_fd(),
+                        &addr as *const _ as *const libc::sockaddr,
+                        std::mem::size_of_val(&addr) as _,
+                    )
+                },
+                0
+            );
+            assert!(
+                !path.exists(),
+                "sender can see a socket that is not listening"
+            );
+            assert_eq!(unsafe { libc::listen(fd.as_raw_fd(), 8) }, 0);
+            Ok(UnixListener::from(fd))
+        })
+        .unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+        drop(listener);
+    }
+
+    #[test]
+    fn a_remover_that_cannot_be_built_is_told_apart_from_a_failed_job() {
+        let order: Order = serde_json::from_value(json!({
+            "kind": "build", "worktree": "/", "findings": [],
+            "harness": {"name": "fiber", "program": "never-started", "model": "example/role", "idle_secs": 300, "tool_idle_secs": 1800},
+        }))
+        .unwrap();
+        let mut picked = order.harness.clone().unwrap();
+        picked.session_log.remove = vec!["(".to_string()];
+        let error = redactor(&order, &picked).err().unwrap();
+        assert!(
+            error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<crate::values::redact::RemoverFailed>()),
+            "{error}"
+        );
+    }
 
     /// t-2562: at the default 300 s, the spec `run` builds for a Fiber job
     /// waits 360 s of silence and the stop note names that window; another
@@ -1740,11 +1933,7 @@ mod tests {
         fs::write(job.join("prompt.md"), "subject").unwrap();
         let hook_dir = root.path().join(".claude");
         fs::create_dir_all(&hook_dir).unwrap();
-        for (rules, hooks, expected) in [
-            (true, false, "rules"),
-            (false, true, "hooks"),
-            (false, false, "environment"),
-        ] {
+        for (rules, hooks, expected) in [(true, false, "rules"), (false, true, "hooks")] {
             let path = hook_dir.join("settings.json");
             if hooks {
                 fs::write(&path, r#"{"hooks":{"PreCompact":[]}}"#).unwrap();

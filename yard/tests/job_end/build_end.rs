@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 use std::time::Duration;
+use yard::StoreConfig;
 
 use serde_json::json;
 use yard::conductor::{Outcome, ParkReason};

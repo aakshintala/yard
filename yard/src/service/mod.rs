@@ -28,18 +28,23 @@ pub mod hosts;
 mod job_log;
 mod lines;
 mod live_lanes;
+pub(crate) mod live_reminders;
 mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
+pub mod rehearse;
 pub(crate) mod reload;
+pub(crate) mod repo_look;
 mod requests;
 mod role_hosts;
 pub(crate) mod roles_d;
 pub mod server;
+mod skills;
 pub(crate) mod slot;
 pub(crate) mod tokens;
 pub(crate) mod tools;
+pub(crate) mod work_log;
 pub(crate) mod workers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -80,6 +85,28 @@ pub use pass::{
     HostPorts, Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on,
     run_pass_reaching, stop_jobs,
 };
+
+/// Construct the configured private network without enabling renting.
+/// The orchestration that uses it is not yet built.
+#[allow(dead_code)]
+pub(crate) fn private_network(
+    config: &Config,
+) -> Option<crate::ports::network::tailscale::Tailscale> {
+    let network = config.network.as_ref()?;
+    Some(crate::ports::network::tailscale::Tailscale::new(
+        network.key_file()?,
+        network.tag.clone(),
+    ))
+}
+
+/// Construct a configured rental without reading its key or enabling a host.
+pub(crate) fn rental_for(config: &Config, name: &str) -> Option<crate::ports::rental::boat::Boat> {
+    config
+        .rentals
+        .get(name)?
+        .key_file()
+        .map(crate::ports::rental::boat::Boat::new)
+}
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
@@ -135,13 +162,19 @@ pub struct Shared {
     pub workers: Arc<Workers>,
     /// The hosts' slot directories as last read, for `yard status`.
     pub(crate) sizes: slot::SlotSizes,
+    /// The sweeps of the hosts' slot directories over their cap.
+    pub(crate) sweeps: slot::CacheSweeps,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
+    /// What yardd is doing, with its memory.
+    pub(crate) work: Arc<work_log::WorkLog>,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
     places: console::places::Places,
+    /// The figures of the live pages someone has open, in memory only.
+    pages: console::pages::Figures,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub(crate) tokens: TokenCache,
@@ -160,6 +193,8 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub(crate) wake: Arc<dispatcher::Wake>,
+    /// Raised by a config reload, so the skills pack is read at once.
+    pub(crate) skills_wake: Arc<dispatcher::Wake>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -468,6 +503,15 @@ impl State {
 }
 
 impl Shared {
+    /// Add the requests counted since the last call to today's tallies; what
+    /// cannot be written is kept for the next one.
+    pub(crate) fn save_request_tallies(&self, store: &Store) -> Result<(), StoreError> {
+        let tallies = self.requests.take_unsaved();
+        store.add_request_tallies(&tallies).inspect_err(|_| {
+            self.requests.keep_unsaved(tallies);
+        })
+    }
+
     /// Holds every role's account still for a start: take it before reading
     /// the config the start goes by.
     pub(crate) fn hold_accounts(&self) -> RwLockReadGuard<'_, ()> {
@@ -485,7 +529,9 @@ impl Shared {
     ) -> Option<RwLockReadGuard<'_, ()>> {
         use crate::ports::job_runner::role::accounts;
         let held = self.hold_accounts();
-        (accounts(config) == accounts(&live.get())).then_some(held)
+        let now = live.get();
+        (accounts(config) == accounts(&now) && config.role_machines() == now.role_machines())
+            .then_some(held)
     }
 
     /// The reload's side of [`Shared::hold_accounts`].
@@ -539,6 +585,7 @@ impl Shared {
     }
 
     pub fn new(build_cap: u32) -> Shared {
+        let work = Arc::<work_log::WorkLog>::default();
         Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
@@ -557,16 +604,20 @@ impl Shared {
             disk: Mutex::new(()),
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
+            sweeps: Default::default(),
             waits: AtomicUsize::new(0),
-            requests: requests::Requests::default(),
+            requests: requests::Requests::noting(work.clone()),
+            work,
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
+            pages: console::pages::Figures::default(),
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
+            skills_wake: Arc::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),

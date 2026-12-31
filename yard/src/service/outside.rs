@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::store::outside::{OutsideDraft, UNCERTAIN};
@@ -148,8 +149,10 @@ fn reason(value: Option<&serde_json::Value>, key: &str) -> String {
     // use the publisher's redactor and bound the public reason.
     let reason = reason.replace(key, "[credential]");
     let known = crate::values::redact::Known::new(vec![], None, vec![]);
-    let (reason, _) = known.redact_hosts_counted(&reason, &[], &|_| false, true);
-    reason.chars().take(500).collect()
+    match known.redact(&reason, &[], &|_| false) {
+        Ok(reason) => reason.chars().take(500).collect(),
+        Err(_) => "its reason is left out, as it could not be cleaned of secrets".to_string(),
+    }
 }
 
 fn recover(store: &Store) -> Result<(), StoreError> {

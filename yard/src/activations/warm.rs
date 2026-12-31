@@ -39,7 +39,7 @@ pub(super) fn pass(store: &Store, config: &Config, jobs: &dyn JobRunner) {
 
 fn collect(store: &Store, jobs: &dyn JobRunner) -> Result<(), String> {
     for open in store.open_warmups().map_err(|error| error.to_string())? {
-        let end = match ended(jobs, &open) {
+        let end = match ended(store, jobs, &open) {
             Ok(None) => continue,
             Ok(Some(end)) => end,
             Err(error) => {
@@ -58,7 +58,11 @@ fn collect(store: &Store, jobs: &dyn JobRunner) -> Result<(), String> {
 }
 
 /// How `open`'s job ended; `None` while it runs.
-fn ended(jobs: &dyn JobRunner, open: &OpenWarmup) -> Result<Option<WarmupEnd>, String> {
+fn ended(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    open: &OpenWarmup,
+) -> Result<Option<WarmupEnd>, String> {
     let handle = match &open.handle {
         Some(handle) => JobHandle(handle.clone()),
         // `yardd` stopped between recording it and recording its job.
@@ -67,13 +71,15 @@ fn ended(jobs: &dyn JobRunner, open: &OpenWarmup) -> Result<Option<WarmupEnd>, S
             .map_err(|error| error.to_string())?
             .ok_or("its job never started")?,
     };
-    let Some(state) = jobs
-        .wait_for(&handle, Duration::ZERO)
+    let Some(state) = store
+        .heed_remover(jobs.wait_for(&handle, Duration::ZERO))
         .map_err(|error| error.to_string())?
     else {
         return Ok(None);
     };
-    let result = jobs.result(&handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(&handle))
+        .map_err(|error| error.to_string())?;
     if state == JobState::Failed {
         eprintln!("yardd: cache warm-up {} failed: {}", open.id, result.log);
     }
@@ -100,6 +106,13 @@ fn send_due(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), 
         let Some(minutes) = role.keep_cache_warm_minutes else {
             continue;
         };
+        // A session on another machine reads that machine's account's cache,
+        // which a warm-up from here would not keep.
+        if config.remote_roles.is_on()
+            && store.role_default_host(name).map_err(failed)? != config.service.host
+        {
+            continue;
+        }
         let members: Vec<&str> = config
             .shared_charters
             .values()
@@ -177,7 +190,11 @@ fn send(
         .iter()
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
-    let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
+    let preamble = crate::briefs::activation_preamble(
+        &config.jobs.briefs,
+        &names,
+        crate::skills::names(config).as_deref(),
+    )?;
     let fixed = if let Some((shared, _)) = config.shared_charter_parts(name, &charter)? {
         crate::brief::framed_shared_fixed(
             store, name, role, &preamble, &authority, &charter, &shared,
@@ -212,7 +229,8 @@ fn send(
             owner_messages: Vec::new(),
         },
     );
-    match jobs.ready(&key).and_then(|()| jobs.start(&key, &spec)) {
+    let started = jobs.ready(&key).and_then(|()| jobs.start(&key, &spec));
+    match store.heed_remover(started) {
         Ok(handle) => store
             .warmup_started(id, &handle.0)
             .map_err(|error| error.to_string()),

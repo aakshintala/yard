@@ -3,6 +3,7 @@
 
 use super::super::get::Route;
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::{JobKind, JobState};
 use crate::store::testing::{Taken, count_operation, execute, ticket};
 use crate::store::{NewPost, NewWork, PostKind};
@@ -197,6 +198,10 @@ impl Fixture {
             )
             .unwrap()
             .id;
+        // A page with written figures alone: its fill runs no query.
+        store
+            .put_live_page("cost", r#"{"v":1,"title":"Cost","parts":[]}"#, "flywheel")
+            .unwrap();
         let mut config = world.config.clone();
         config.console.as_mut().unwrap().app_ids = vec!["TEST.example.yard".into()];
         config.repos.get_mut("example/widgets").unwrap().report =
@@ -238,6 +243,7 @@ impl Fixture {
             Route::DirectShelf => "/api/direct/flywheel/shelf".into(),
             Route::Direct => "/api/direct/flywheel".into(),
             Route::Picture => "/api/pictures/owner".into(),
+            Route::Page => "/api/pages/cost".into(),
             Route::Viewer => format!("/files/{}", self.file),
             Route::File => format!("/api/files/{}", self.file),
             Route::FileText => format!("/api/files/{}/text", self.file),
@@ -268,7 +274,8 @@ impl Fixture {
             | Route::Pause
             | Route::PauseScript
             | Route::Origin
-            | Route::Push => route.name().into(),
+            | Route::Push
+            | Route::Pages => route.name().into(),
         }
     }
 

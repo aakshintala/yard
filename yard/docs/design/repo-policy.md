@@ -1,14 +1,21 @@
 # Each repo's rules, and the owner's yes to a merge
 
-Status: design, 2026-12-25 (t-1994, D-1994-1). The new per-repo policy and approval rules are not built; `check` and `required_checks` already exist. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: partly built.
+Added checks and `no_ci` load and are enforced; review and approval changes are not built.
+OPEN marks an undecided point.
+UNVERIFIED marks a claim nobody has checked.
 
-Planned again since 2026-12-30: this repository policy design is for anyone to use, on Ubuntu first. What is built stays true.
+This repository policy design is for anyone to use, on Ubuntu first.
+What is built stays true.
 
-Yard carries out the rules a repo has and assumes none. This page says where those rules live, who may change them, how the owner approves a merge from a card, and which tickets build it. How a repo is added is its own page: [repo-add.md](repo-add.md).
+Yard carries out the rules a repo has and assumes none.
+This page says where those rules live, who may change them, how the owner approves a merge from a card, and which tickets build it.
+How a repo is added is its own page: [repo-add.md](repo-add.md).
 
 ## 1. The three questions
 
-The chief asks three things about each repo. Each can be changed later.
+The chief asks three things about each repo.
+Each can be changed later.
 
 | Question | Keys, under `[repos."<owner>/<name>"]` | Values |
 |---|---|---|
@@ -17,37 +24,46 @@ The chief asks three things about each repo. Each can be changed later.
 | Who merges? | `merge_approval` | `"owner"`: yard waits for the owner's yes on each merge. `"none"`: yard merges by itself. Unset: `"none"` |
 
 Any other value fails config load, naming the values allowed.
+Until built, load refuses any `review`, `merge_approval = "owner"`, and `on = false`, naming the repo and key and saying this version of yard cannot carry it out yet.
+`merge_approval = "none"` and `on = true` load.
 
-The unset values are what every repo does today, so yard's own repo stays automatic with no change to its config. A new repo never relies on them: the add writes `review` and `merge_approval` out, with a review and the owner's approval on unless the person chose otherwise (repo-add.md section 3).
+The unset values are what every repo does today, so yard's own repo stays automatic with no change to its config.
+A new repo never relies on them: the add writes `review` and `merge_approval` out, with a review and the owner's approval on unless the person chose otherwise (repo-add.md section 3).
 
 Yard opens a pull request for its own work whatever the rules say.
 
 What `review = "off"` does:
 
-- Every reviewer node (review, behaviour review, verify) counts as passed, and no reviewer job starts. The pipeline in the config is not swapped or edited, so the check that a pipeline has a review on each path to a merge (pipeline.md) stands as it is.
-- `yardd` still posts `yard/review` on the head, as `success` with the text "This repo's rules ask for no review", so a merge block that requires that check keeps working. It is posted from the policy and not from a review record, and never counts as a review.
-- A second review for named paths (move.md) is a rule of its own and still holds. So does the review of a plan, which reads no code.
+- Every reviewer node (review, behaviour review, verify) counts as passed, and no reviewer job starts.
+  The pipeline in the config is not swapped or edited, so the check that a pipeline has a review on each path to a merge (pipeline.md) stands as it is.
+- `yardd` still posts `yard/review` on the head, as `success` with the text "This repo's rules ask for no review", so a merge block that requires that check keeps working.
+  It is posted from the policy and not from a review record, and never counts as a review.
+- A second review for named paths (move.md) is a rule of its own and still holds.
+  So does the review of a plan, which reads no code.
 
 What `no_ci = true` does is in code-hosts.md section 4, and how a bug there proves its fix in review-rounds.md section 2c.
 
 ## 2. Where the rules live
 
-The rules are kept settings: they are in the config on `yardd`'s host. They are not in the store, where `yard set` would reach them, and not in the repo, where a lane could change them in the diff it asks to merge.
+The rules are kept settings: they are in the config on `yardd`'s host.
+They are not in the store, where `yard set` would reach them, and not in the repo, where a lane could change them in the diff it asks to merge.
 
-`/etc/yard/yard.toml` belongs to root and `yardd` cannot write it. So each repo gets a file beside it, as each role has one in `roles.d`:
+`/etc/yard/yard.toml` belongs to root and `yardd` cannot write it.
+So each repo gets a file beside it, as each role has one in `roles.d`:
 
 | Item | Rule |
 |---|---|
 | Place | `repos.d/<owner>--<name>.toml`, beside the config file. The folder has the owner and mode of `roles.d`: `yard`, group `yard-clients`, 2750. Files are 0640 |
 | Contents | `repo = "<owner>/<name>"`, then the keys of that repo's `[repos."<owner>/<name>"]` table, with no header. The name of the repo is read from `repo`; a file whose name does not match it fails load |
-| Order | Config load reads the config file, then each `repos.d/*.toml` in name order. Subdirectories are not read |
+| Order | Config load, check and reload read the config file, then each `repos.d/*.toml` in name order. A missing directory is fine; subdirectories and dotfiles are not read |
 | The same repo in both | The two are joined key by key. A key set in both fails load, naming the key and both files. So an existing repo can take `merge_approval` from `repos.d` while its other keys stay in `yard.toml` |
 | Who writes it | `yardd`, after the owner's yes (section 3) or for a repo not yet turned on (repo-add.md). A person with root may edit it by hand and run `yard config reload` |
 | Who reads it | Members of `yard-clients`, the chief among them. No lane can write it |
 | A write | The new file is written under another name in the folder, the whole config is checked with it, it is renamed into place, and it is put in force as `yard config reload` does. On any failure the old file is put back and nothing has changed |
 | The last good copy | The file it replaced is kept as `repos.d/previous/<owner>--<name>.toml` |
 
-A reload by hand that changes a key of section 1 is allowed, since root on the machine is the owner's. `yardd` records it like any other change (section 3), with `admin` as who made it, and posts it to the repo's role.
+A reload by hand that changes a key of section 1 is allowed, since root on the machine is the owner's.
+`yardd` records it like any other change (section 3), with `admin` as who made it, and posts it to the repo's role.
 
 ## 3. Changing the rules
 
@@ -60,13 +76,19 @@ A reload by hand that changes a key of section 1 is allowed, since root on the m
 | Adding to `added_checks` | The repo's role | Nobody else, with a ratified decision, by t-1746's rules |
 | Removing from `added_checks` | The repo's role | Nobody else, with a ratified decision; or the owner, asked as for any other key |
 
-The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`. They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was. An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`.
+The checks that must pass are `required_checks` and `added_checks` together, everywhere repos.md section 4 says `required_checks`.
+They are two keys so that a role can never take off a name the owner put there, and nobody has to work out later whose a name was.
+An entry of `added_checks` is `{ name = "<check>", decision = "D-<ticket>-<n>" }`.
+The decision is required but is not looked up in the store.
+Load refuses a blank name, a repeated name, a name also in `required_checks`, or a nonempty list with `ci_verdict`; an empty list is allowed.
 
-A role that wants one merge stopped does not change the rules. It uses `yard ticket hold <ticket> --merge-only` (move.md).
+A role that wants one merge stopped does not change the rules.
+It uses `yard ticket hold <ticket> --merge-only` (move.md).
 
 ### The commands
 
-**Not built.** All need `yardd`, hold under every `enforce` value, and are refused to a lane, a worker and a review worker.
+**Not built.**
+All need `yardd`, hold under every `enforce` value, and are refused to a lane, a worker and a review worker.
 
 | Command | Input | Answer | Refused, changing nothing |
 |---|---|---|---|
@@ -88,15 +110,22 @@ A role that wants one merge stopped does not change the rules. It uses `yard tic
 | What is lost | Shown when the change loosens a rule: one sentence per key, such as "Nobody but yard's checks and review will see a change before it is on main." |
 | Buttons | "Change the rules" and "Leave them" |
 
-The press makes `yardd` write `repos.d` and reload in one step. The proposal holds the values it was made against. When one of them has changed since, the press is refused with 409, the card is withdrawn, and the asker is told to propose again. So is a press whose write fails load.
+The press makes `yardd` write `repos.d` and reload in one step.
+The proposal holds the values it was made against.
+When one of them has changed since, the press is refused with 409, the card is withdrawn, and the asker is told to propose again.
+So is a press whose write fails load.
 
-Only a press answers this card. A typed yes does not (D-1418-1), and `yard answer --owner-said` and `yard decision record --owner-said` are refused for it, since a role would then be giving the yes to its own proposal. With no passkey, the person at the machine runs `sudo yard-setup repo rules <owner/name>` (repo-add.md section 5), which shows the same text and asks at the terminal.
+Only a press answers this card.
+A typed yes does not (D-1418-1), and `yard answer --owner-said` and `yard decision record --owner-said` are refused for it, since a role would then be giving the yes to its own proposal.
+With no passkey, the person at the machine runs `sudo yard-setup repo rules <owner/name>` (repo-add.md section 5), which shows the same text and asks at the terminal.
 
 Each change is recorded as `repo.rules_changed` {`repo`, `before`, `after`, `by`, `question` or `decision`, `why`} in the table that holds `config.reloaded`, with only the keys that changed.
 
 ### Tickets under way
 
-The new rules hold at once, in both directions, for every ticket that has not merged. A step reads them when it starts, and the merge step reads them again in the transaction that records the merge call. No change of rules ever parks a ticket `pipeline_changed`: the pipeline is the same one.
+The new rules hold at once, in both directions, for every ticket that has not merged.
+A step reads them when it starts, and the merge step reads them again in the transaction that records the merge call.
+No change of rules ever parks a ticket `pipeline_changed`: the pipeline is the same one.
 
 | Change | A ticket under way |
 |---|---|
@@ -109,7 +138,8 @@ The new rules hold at once, in both directions, for every ticket that has not me
 | `no_ci` turned on | A ticket waiting for checks to appear goes on at its next pass |
 | `no_ci` turned off | An empty list no longer passes: the ticket waits, then parks `ci_missing` |
 
-A merge already sent to GitHub is not recalled. A change made while a merge call is under way holds from the next merge.
+A merge already sent to GitHub is not recalled.
+A change made while a merge call is under way holds from the next merge.
 
 ## 4. The owner's yes
 
@@ -117,7 +147,9 @@ With `merge_approval = "owner"`, a ticket's merge waits for one press by the own
 
 ### Where the pipeline waits
 
-The wait is in the merge step. It is not a node, so no pipeline changes. The card is made when everything else about the ticket itself is settled on one head:
+The wait is in the merge step.
+It is not a node, so no pipeline changes.
+The card is made when everything else about the ticket itself is settled on one head:
 
 1. the checks have passed, or the repo has `no_ci`;
 2. yard's own check has passed, where the repo has one;
@@ -126,7 +158,8 @@ The wait is in the merge step. It is not a node, so no pipeline changes. The car
 5. there is no merge hold;
 6. the pull request is marked ready.
 
-States of the repo do not delay the question: a red main or a failing host check may clear while the owner decides. They still hold the merge after the yes.
+States of the repo do not delay the question: a red main or a failing host check may clear while the owner decides.
+They still hold the merge after the yes.
 
 | Item | Rule |
 |---|---|
@@ -139,7 +172,9 @@ States of the repo do not delay the question: a red main or a failing host check
 
 ### The card
 
-`yardd` writes it, from its own records. It is a question on the ticket's thread, with a console card (console-cards.md) of one note and one button, and carries the mark `merge_approval` and the head it is about. The question's text holds the parts below, since a card draws no links; the note holds the author's words, since a note is drawn as plain text.
+`yardd` writes it, from its own records.
+It is a question on the ticket's thread, with a console card (console-cards.md) of one note and one button, and carries the mark `merge_approval` and the head it is about.
+The question's text holds the parts below, since a card draws no links; the note holds the author's words, since a note is drawn as plain text.
 
 | Part | Content |
 |---|---|
@@ -152,9 +187,12 @@ States of the repo do not delay the question: a red main or a failing host check
 | The changes | A link: "See the changes on GitHub", to the pull request's list of files |
 | Button | One: "Merge" (id `merge`), whose recorded sentence is "Merge <id> at <7-char sha>" |
 
-There is no review screen: the changes are read on GitHub. There is no Reject and no Later. A question nobody answers waits, which is what Later would do.
+There is no review screen: the changes are read on GitHub.
+There is no Reject and no Later.
+A question nobody answers waits, which is what Later would do.
 
-`changed` is a lane's text. The note opens with "What the author says changed", so it cannot pass for yard's own words about tests or review.
+`changed` is a lane's text.
+The note opens with "What the author says changed", so it cannot pass for yard's own words about tests or review.
 
 ### What each thing the owner can do does
 
@@ -167,17 +205,25 @@ There is no review screen: the changes are read on GitHub. There is no Reject an
 | Writes in the thread | A reply goes to the repo's role. It approves nothing, "yes" included |
 | Merges on GitHub by hand | As today for a merge that is not yard's. The card is withdrawn |
 
-After a close or a dismissal no card is open and the ticket still waits, its cause now `owner_declined` with the role's name. The role does one of:
+After a close or a dismissal no card is open and the ticket still waits, its cause now `owner_declined` with the role's name.
+The role does one of:
 
-- **Change the work**: `yard ticket place <ticket> <node> --decision <id>`, the decision saying what to change. The new head goes through its checks and review, and the owner is asked again without anyone asking for it.
+- **Change the work**: `yard ticket place <ticket> <node> --decision <id>`, the decision saying what to change.
+  The new head goes through its checks and review, and the owner is asked again without anyone asking for it.
 - **Close the ticket**: `yard ticket close`.
-- **Ask again on the same head**: `yard ticket ask-merge <ticket> --why <line>` (**not built**). It makes a new card, with the line under "Asked before". It gives no approval. Refused: a ticket that does not wait at `owner_declined`; an actor that is not the repo's role, the chief or admin; a `--why` that is blank or over 200 bytes; a second time for one head without a post by the owner on the ticket since the last card ended. The last stops a role from asking until it gets a yes.
+- **Ask again on the same head**: `yard ticket ask-merge <ticket> --why <line>` (**not built**).
+  It makes a new card, with the line under "Asked before".
+  It gives no approval.
+  Refused: a ticket that does not wait at `owner_declined`; an actor that is not the repo's role, the chief or admin; a `--why` that is blank or over 200 bytes; a second time for one head without a post by the owner on the ticket since the last card ended.
+  The last stops a role from asking until it gets a yes.
 
 A ticket left at `owner_declined` for `alert_after_minutes` alerts the repo's role as an unanswered park does (parks.md), so it cannot be forgotten.
 
 ### When the head moves
 
-A yes is for one head. It carries over by the rule a second review has (move.md, DECISION-1062-1): every commit after the approved head, first parent, is a merge of main onto the one before, and the pull request's diff is byte-identical to the approved head's. The checks must pass again on the new head.
+A yes is for one head.
+It carries over by the rule a second review has (move.md, DECISION-1062-1): every commit after the approved head, first parent, is a merge of main onto the one before, and the pull request's diff is byte-identical to the approved head's.
+The checks must pass again on the new head.
 
 | Case | What happens |
 |---|---|
@@ -190,7 +236,8 @@ A yes is for one head. It carries over by the rule a second review has (move.md,
 
 ### What is recorded
 
-A table `merge_approvals`: `ticket`, `pr`, `question`, `head`, `asked_at`, `state` (`open`, `approved`, `declined`, `withdrawn`), `ended_at`, `why`, and for a yes the label of the passkey or session that gave it. A ticket has at most one `open` row.
+A table `merge_approvals`: `ticket`, `pr`, `question`, `head`, `asked_at`, `state` (`open`, `approved`, `declined`, `withdrawn`), `ended_at`, `why`, and for a yes the label of the passkey or session that gave it.
+A ticket has at most one `open` row.
 
 | Event | Fields |
 |---|---|
@@ -200,11 +247,14 @@ A table `merge_approvals`: `ticket`, `pr`, `question`, `head`, `asked_at`, `stat
 | `approval.declined` | `question`, `head`, `how` (`closed` or `dismissed`), `note`: the post's id, or null |
 | `approval.withdrawn` | `question`, `head`, `why`: `head_changed`, `rules_changed`, `closed`, `merged_elsewhere` |
 
-The merge step reads the rules, the yes and any carry in the transaction that records its merge call, beside the merge hold. No yes for the head, no call. GitHub is still sent the expected head, so a push after that read stops the merge there.
+The merge step reads the rules, the yes and any carry in the transaction that records its merge call, beside the merge hold.
+No yes for the head, no call.
+GitHub is still sent the expected head, so a push after that read stops the merge there.
 
 ### The route
 
-No new route. **Not built**: how `POST /api/questions/{id}/answer` treats a question marked `merge_approval`.
+No new route.
+**Not built**: how `POST /api/questions/{id}/answer` treats a question marked `merge_approval`.
 
 | | |
 |---|---|
@@ -232,21 +282,29 @@ No new route. **Not built**: how `POST /api/questions/{id}/answer` treats a ques
 
 Two limits, said plainly:
 
-- With `[console] signed_writes` off, its default, the press needs a signed-in session and a one-time challenge but no face or finger. Someone holding the owner's unlocked, signed-in device can press it.
-- Until every role has an account of its own and `enforce` is on (identities.md section 3), a session that runs as `yard`'s user could write the store itself. This design does not close that.
+- With `[console] signed_writes` off, its default, the press needs a signed-in session and a one-time challenge but no face or finger.
+  Someone holding the owner's unlocked, signed-in device can press it.
+- Until every role has an account of its own and `enforce` is on (identities.md section 3), a session that runs as `yard`'s user could write the store itself.
+  This design does not close that.
 
-The yes needs a console. `merge_approval = "owner"` is therefore refused by the commands while no passkey is registered, and `yard doctor` fails a repo that has it when the last passkey is gone. Its tickets then wait; nothing merges for want of a way to ask.
+The yes needs a console.
+`merge_approval = "owner"` is therefore refused by the commands while no passkey is registered, and `yard doctor` fails a repo that has it when the last passkey is gone.
+Its tickets then wait; nothing merges for want of a way to ask.
 
 ## 5. The tickets
 
-Paths are under `yard/`. "Needs" names rows of this table unless it says otherwise. New files are marked `+`.
+Paths are under `yard/`.
+"Needs" names rows of this table unless it says otherwise.
+New files are marked `+`.
 
-The code host rename (t-1846) is deferred. These rows build on today's GitHub names and paths rather than waiting for its batches; their functional dependencies remain in "Needs". A row is built only when its full behaviour is built.
+The code host rename (t-1846) is deferred.
+These rows build on today's GitHub names and paths rather than waiting for its batches; their functional dependencies remain in "Needs".
+A row is built only when its full behaviour is built.
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Not built.** Read `repos.d`, and the keys `review`, `merge_approval`, `added_checks`, `on` | `src/config/repos_d.rs`+, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
-| 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
+| 1 | **Part built:** existing repo keys load from `repos.d`; `review`, `merge_approval`, `added_checks`, and `on` are not built | `src/config/repos_d.rs`, `src/config/repo_policy.rs`+, `src/config/load.rs`, `src/config/repo.rs`, `src/config.rs`, `yard.example.toml`, `docs/contracts.md` | |
+| 2 | Built. `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/merging.rs`, `src/conductor/drive/close.rs`, `src/config/repo.rs`, `src/config/load.rs`, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
 | 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |
 | 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
@@ -259,21 +317,33 @@ The code host rename (t-1846) is deferred. These rows build on today's GitHub na
 | 12 | **Not built.** The parts that need root: `yard-setup tool`, `role`, `repo` | `deploy/setup/yard-setup`, its tests | setup.md section 8, tickets 4 and 6; t-1727's tickets for a role's account; 11 |
 | 13 | **Not built.** The interview's step 8 and the merge block's words | setup.md section 8, ticket 7, which has the files | 11, 12; t-1788 for which of the two texts is shown first |
 
-The row 5 link is the stored pull request address plus `/files` until the host gives it. For row 7, that both clients draw a card with one button well is UNVERIFIED and is the ticket's first step.
+The row 5 link is the stored pull request address plus `/files` until the host gives it.
+For row 7, that both clients draw a card with one button well is UNVERIFIED and is the ticket's first step.
 
-If row 11 is ready before 2, 4 or 6, `yard repo on` refuses a repo whose rules yard cannot yet carry out, and names the rule. It never turns a repo on with a rule that does nothing.
+If row 11 is ready before 2, 4 or 6, `yard repo on` refuses a repo whose rules yard cannot yet carry out, and names the rule.
+It never turns a repo on with a rule that does nothing.
 
 ## Rejected
 
-- **The rules in a file in the repo.** A lane could loosen them in the change they judge.
-- **The rules in the store, by `yard set`.** Any role may use it, and a restored store would bring back old rules.
-- **`sudo yard-setup config` for each change of rules.** It works with no new code, but the person would leave the card for a terminal each time. It stays the way in when there is no passkey.
-- **A pipeline without review nodes for `review = "off"`.** A ticket under way would park `pipeline_changed`, and each change of mind would edit a graph.
-- **A pipeline node for the approval.** The same, and the yes has to be judged with the merge call anyway.
-- **Reject and Later buttons.** The owner approved one button (P-12713). Closing with a note says why, which a Reject would not.
-- **Keeping the lane while waiting,** as a merge hold does. Holds are rare; with approval on, every ticket waits.
-- **Bringing main into waiting branches as it moves.** It costs a run of the checks per merge elsewhere, for a card nobody has answered.
-- **One yes for a ticket, whatever its head.** The owner would approve text they never saw.
+- **The rules in a file in the repo.**
+  A lane could loosen them in the change they judge.
+- **The rules in the store, by `yard set`.**
+  Any role may use it, and a restored store would bring back old rules.
+- **`sudo yard-setup config` for each change of rules.**
+  It works with no new code, but the person would leave the card for a terminal each time.
+  It stays the way in when there is no passkey.
+- **A pipeline without review nodes for `review = "off"`.**
+  A ticket under way would park `pipeline_changed`, and each change of mind would edit a graph.
+- **A pipeline node for the approval.**
+  The same, and the yes has to be judged with the merge call anyway.
+- **Reject and Later buttons.**
+  Closing with a note says why, which a Reject would not.
+- **Keeping the lane while waiting,** as a merge hold does.
+  Holds are rare; with approval on, every ticket waits.
+- **Bringing main into waiting branches as it moves.**
+  It costs a run of the checks per merge elsewhere, for a card nobody has answered.
+- **One yes for a ticket, whatever its head.**
+  The owner would approve text they never saw.
 
 ## Where this shows elsewhere
 

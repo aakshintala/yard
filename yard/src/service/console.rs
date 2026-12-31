@@ -29,6 +29,7 @@
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
+use crate::StoreConfig;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -78,6 +79,8 @@ const PICTURE: &str = "/api/picture";
 const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
+/// `GET /api/pages/{name}`: one live page with its figures.
+const PAGES: &str = "/api/pages/";
 /// `POST /api/files`: an upload, its bytes the body, taken to
 /// `[console] file_max_bytes`.
 const FILES: &str = "/api/files";
@@ -185,7 +188,7 @@ impl Console {
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
                 .spawn(move || {
-                    let mut measured = us.shared.requests.guard();
+                    let mut measured = us.shared.requests.guard(&*us.clock);
                     // The origin in force when the request arrives, so a reload
                     // of `console.origin` takes effect with no restart.
                     let config = us.config.get();
@@ -281,7 +284,7 @@ impl Console {
         };
         let path = target.split(['?', '#']).next().unwrap_or("");
         if path == COMMAND {
-            measured.kind("command refused".into());
+            measured.kind_for_now("command refused".into());
         }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
@@ -933,7 +936,7 @@ impl Console {
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
 /// every read under `/api/` wants a reader first (t-1187).
-const READS: [&str; 15] = [
+const READS: [&str; 16] = [
     "/api/system",
     "/api/settings",
     "/api/status",
@@ -949,6 +952,7 @@ const READS: [&str; 15] = [
     "/api/topics",
     "/api/nav",
     "/api/search",
+    "/api/pages",
 ];
 
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
@@ -979,6 +983,7 @@ fn routed(path: &str) -> bool {
         })
         || path.strip_prefix("/api/direct/").is_some_and(one_segment)
         || path.strip_prefix(PICTURES).is_some_and(one_segment)
+        || path.strip_prefix(PAGES).is_some_and(one_segment)
 }
 
 /// Whether `name` is one non-empty path segment.
@@ -988,6 +993,7 @@ fn one_segment(name: &str) -> bool {
 
 mod actions;
 mod activity;
+mod approve;
 mod builds;
 mod comments;
 mod files;
@@ -995,6 +1001,7 @@ mod fuel;
 mod get;
 pub(super) mod heavy;
 mod http;
+pub(super) mod pages;
 mod passkey;
 mod phases;
 mod picks;

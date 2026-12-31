@@ -1,6 +1,7 @@
 //! The job cap: model jobs over the cap, their order, and holds.
 
 use super::*;
+use crate::StoreConfig;
 
 /// A store holding `count` tickets, each claimed by the gate's holder a
 /// minute after the one before, so the first has the earliest claim.

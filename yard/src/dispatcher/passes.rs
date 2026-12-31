@@ -1,6 +1,7 @@
 //! Running one pass, recording its wait, parks, and the spend brake.
 
 use super::*;
+use crate::StoreConfig;
 
 /// Run one pass over a ticket [`admit`] let in, then stop counting it as
 /// running and note when it may run again: after the time GitHub asked for
@@ -31,8 +32,11 @@ pub fn pass(
         id,
         wait,
     };
+    let span = shared.work.span(&**clock, "dispatcher pass");
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| lanes.pass(id, shared)))
         .unwrap_or_else(|panic| Err(ConductorError::Panicked(said(&*panic).to_string())));
+    // Here, not at the return: its clock read comes before the park's append.
+    drop(span);
     // The pass is gone, so no merge call of it is under way, whatever it
     // ended with (a panic inside the call leaves its record). A pass that
     // never held the pass lock (a pass-lock refusal, as an error or a wait)

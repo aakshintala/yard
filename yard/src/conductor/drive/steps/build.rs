@@ -104,7 +104,9 @@ impl Conductor<'_> {
             brief,
             facts,
             self.diagnosis_report(ticket.id)?,
-            bug_ticket(ticket),
+            // A bug never reproduced needs its failing test whatever the
+            // ticket's kind.
+            bug_ticket(ticket) || matches!(facts.verdict, Some(Diagnosis::Unreproduced { .. })),
         );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
@@ -193,6 +195,20 @@ impl Conductor<'_> {
                         MergeMain::UpToDate => {}
                     }
                 }
+                let missing =
+                    if idle && !crate::ports::git::named_saved_refs(&ticket.body).is_empty() {
+                        self.git.fetch_named_saved(worktree, &ticket.body)?
+                    } else {
+                        Vec::new()
+                    };
+                let brief = if missing.is_empty() {
+                    brief
+                } else {
+                    format!(
+                        "{brief}\n\n## Saved work no longer on the remote\n\nThese named refs are gone: {}. Continue the build without them.\n",
+                        missing.join(", ")
+                    )
+                };
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
                 (job, result.log)

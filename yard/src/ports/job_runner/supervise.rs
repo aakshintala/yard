@@ -88,6 +88,7 @@
 //! check's is, but for Fiber's shared hub, so no cgroup and no group kill
 //! (t-1757).
 
+use crate::values::redact::RemoverFailed;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -375,10 +376,7 @@ pub fn main(args: &[OsString]) -> i32 {
             }),
         false => run(&args, check),
     };
-    let mut ended = ran.unwrap_or_else(|error| {
-        let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
-        "exit 127".to_string()
-    });
+    let mut ended = ended_of(&args.dir, ran);
     let kept = match cleared {
         Some((report, Ok(()))) => super::test_report::keep(&cwd, report, &args.dir)
             .map_err(|error| format!("could not keep the test report {report}: {error}")),
@@ -409,6 +407,27 @@ pub fn main(args: &[OsString]) -> i32 {
     }
     0
 }
+
+/// How the job in `dir` ended, given what running it returned. One that
+/// could not build its secret remover leaves [`REMOVER_FAILED`], an empty
+/// file that needs no remover, so that reading its result says so: the
+/// error's own line cannot be written to the log.
+pub(super) fn ended_of(dir: &Path, ran: io::Result<String>) -> String {
+    ran.unwrap_or_else(|error| {
+        if error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<RemoverFailed>())
+            && let Err(error) = write_atomic(&dir.join(REMOVER_FAILED), "")
+        {
+            let _ = writeln!(io::stderr(), "yard supervise: remover mark: {error}");
+        }
+        let _ = append(&dir.join("stderr"), &format!("yard: {error}\n"));
+        "exit 127".to_string()
+    })
+}
+
+/// The file [`ended_of`] leaves in a job dir.
+pub(super) const REMOVER_FAILED: &str = "remover-failed";
 
 /// The job's inputs are in `dir`: `kind`, `findings`, and `prompt.md` unless
 /// the kind is `check`. Returns whether the kind is `check`.

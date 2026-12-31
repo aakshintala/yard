@@ -1,4 +1,5 @@
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn sighting_hold_refuses_unreachable_issues_and_missing_logins_without_writes() {
@@ -810,6 +811,34 @@ fn show_prints_a_build_that_quit_and_where_it_moved() {
     assert_eq!(
         shown.value["gave_up"],
         json!([{"job": job.key, "model": "a-1", "text": "not in this run", "next": "b-1"}])
+    );
+    let event = Event::JobRetried {
+        job: job.id,
+        kind: JobKind::Fix,
+        rule: "unfinished".to_string(),
+        commit: None,
+        may_still_run: None,
+        model: Some("a-1".to_string()),
+        text: Some("done with code; tests remain".to_string()),
+        next: None,
+    };
+    let (name, payload) = event.to_row().unwrap();
+    world
+        .store
+        .append_event(TicketId(1), &name, &payload)
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert!(
+        shown.text.contains(&format!(
+            "job.retried unfinished: fix job {} on a-1 continued: done with code; tests remain",
+            job.key
+        )),
+        "{}",
+        shown.text
+    );
+    assert_eq!(
+        shown.value["unfinished"],
+        json!([{"job": job.key, "kind": "fix", "model": "a-1", "text": "done with code; tests remain"}])
     );
 }
 
@@ -2751,6 +2780,57 @@ fn approve_takes_only_the_role_and_the_pushed_head() {
         "{}",
         shown.text
     );
+}
+
+#[test]
+fn ack_and_approve_do_not_refold_a_long_ticket() {
+    let mut world = World::new("bounded-ack-approve");
+    world.new_ticket("Work", &[]);
+    let id = TicketId(1);
+    world
+        .config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .second_review = Some(crate::config::SecondReview {
+        paths: vec!["src".into()],
+        role: "surveyor".into(),
+        check_paths: Vec::new(),
+    });
+    world
+        .store
+        .append_event(id, "build.done", &json!({"job": 1, "commit": "c1"}))
+        .unwrap();
+    world
+        .store
+        .append_event(id, "push.done", &json!({"commit": "c1"}))
+        .unwrap();
+    world.store.append_event(id, "parked", &json!({
+        "step": "fix", "reason": "round_limit", "seen": "round is past max_round", "logs": []
+    })).unwrap();
+    world
+        .store
+        .append_event(id, crate::values::constants::SPEND_STOPPED, &json!({}))
+        .unwrap();
+    for _ in 0..100 {
+        world.store.append_event(id, "padding", &json!({})).unwrap();
+    }
+    let work = crate::store::testing::count_operation(&mut world.store);
+    let refused = world.yard(&["ack", "t-1", "--by", "flywheel"]).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("no unpark or ack admits another"),
+        "{refused}"
+    );
+    assert!(work.taken().event_rows < 20, "{:?}", work.taken());
+    drop(work);
+    let work = crate::store::testing::count_operation(&mut world.store);
+    let approved = world
+        .yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"])
+        .unwrap();
+    assert_eq!(approved.value[0]["name"], "second_review.approved");
+    assert!(work.taken().event_rows < 20, "{:?}", work.taken());
 }
 
 #[test]

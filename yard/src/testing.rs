@@ -4,7 +4,7 @@
 //! around them. The history-cost bound and its exception list are in
 //! [`history_cost`].
 
-pub(crate) use crate::store::testing::hermetic;
+pub(crate) mod hermetic;
 pub(crate) mod history_cost;
 
 pub(crate) use hermetic::*;
@@ -334,6 +334,13 @@ mod tests {
         let reached = command.get_envs().any(|(n, _)| n == name);
         unsafe { std::env::remove_var(name) };
         assert!(!reached, "{name} reached the build");
+        assert_eq!(compiled_build_env(), Some(env!("YARD_BUILD_ENV")));
+        let expected: Vec<(OsString, OsString)> = env!("YARD_BUILD_ENV")
+            .split('\x1f')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        assert_eq!(compiled_host(), expected);
         for (name, _) in compiled_host() {
             let name = name.to_str().unwrap();
             let pin = pinned().iter().any(|(pin, _)| *pin == name);
@@ -505,7 +512,7 @@ mod tests {
     /// the host, pass; the same text anywhere else in test code does not.
     #[test]
     fn the_lint_passes_hermetic_rs_itself() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testing");
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("store/src/testing");
         let hermetic = std::fs::read_to_string(src.join("hermetic.rs")).unwrap();
         let allow = std::fs::read_to_string(src.join("build_env_allow.rs")).unwrap();
         let root = workspace(
@@ -514,11 +521,13 @@ mod tests {
                 ("src/lib.rs", "#[cfg(test)]\nmod testing;\n"),
                 (
                     "src/testing.rs",
-                    "#[path = \"testing/hermetic.rs\"]\nmod hermetic;\nmod copy;\n",
+                    "#[path = \"testing/hermetic.rs\"]\nmod hermetic;\nmod copy;\n#[path = \"../store/src/testing/hermetic.rs\"]\nmod shared;\n",
                 ),
                 ("src/testing/hermetic.rs", &hermetic),
                 ("src/testing/build_env_allow.rs", &allow),
                 ("src/testing/copy.rs", &hermetic),
+                ("store/src/testing/hermetic.rs", &hermetic),
+                ("store/src/testing/build_env_allow.rs", &allow),
             ],
         );
         let (passed, stdout) = lint(&root);
@@ -529,6 +538,10 @@ mod tests {
         );
         assert!(
             breaks(&stdout, "src/testing/build_env_allow.rs").is_empty(),
+            "{stdout}"
+        );
+        assert!(
+            breaks(&stdout, "store/src/testing/hermetic.rs").is_empty(),
             "{stdout}"
         );
         assert!(

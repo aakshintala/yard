@@ -51,10 +51,12 @@ pub(super) fn only_needed_jobs_failed(log: &str, named: &[&str]) -> bool {
             .collect();
         if !merge.is_empty() {
             let follows = merge.iter().all(|error| {
-                if error.ends_with("test lists, not one: `build` failed") {
-                    return is_named("build");
+                for build in ["build", "app-build"] {
+                    if error.ends_with(&format!("test lists, not one: `{build}` failed")) {
+                        return is_named(build);
+                    }
                 }
-                // `tests (3) <why>`: that very part.
+                // `tests (3) <why>` or `app-tests (3) <why>`: that very part.
                 error
                     .split_once(") ")
                     .is_some_and(|(part, _)| named.contains(&format!("{part})").as_str()))
@@ -80,4 +82,22 @@ pub(super) fn only_needed_jobs_failed(log: &str, named: &[&str]) -> bool {
         }
     }
     explained
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_needed_jobs_failed;
+
+    #[test]
+    fn app_merge_errors_only_follow_named_app_jobs() {
+        let log = |error: &str| {
+            format!("##[group]Run merge\nmerge-parts: error: {error}\n##[error]failed\n")
+        };
+        let part = log("app-tests (4) uploaded no junit.xml");
+        assert!(only_needed_jobs_failed(&part, &["app-tests (4)"]));
+        assert!(!only_needed_jobs_failed(&part, &["app-tests (3)"]));
+        let build = log("0 test lists, not one: `app-build` failed");
+        assert!(only_needed_jobs_failed(&build, &["app-build"]));
+        assert!(!only_needed_jobs_failed(&build, &["build"]));
+    }
 }

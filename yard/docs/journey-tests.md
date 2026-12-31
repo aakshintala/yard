@@ -1,16 +1,32 @@
 # Which tests cover each line of the journey list
 
-The list, its numbers and its grades are `journeys.md`. This file says what covered each line when it was written (ticket t-2480). It was made by reading; no test was run.
+The list, its numbers and its grades are `journeys.md`.
+This file says what covered each line when it was written (ticket t-2480).
+It was made by reading; no test was run.
 
-Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurrent console reads and backup, checks the memory limits and reads each of 34 diagnostic routes once in CI. Its ignored `console_read_timing_sweep` measures those routes at 200,000 and 400,000 events when run by hand.
+Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurrent console reads and backup, checks the memory limits and reads each of 34 diagnostic routes once in CI.
+Its ignored `console_read_timing_sweep` measures those routes at 200,000 and 400,000 events when run by hand.
 
 ## How to read it
 
-- A **start-to-finish** test starts the real `yardd`, its store, and the command line or app, with stand-ins only for GitHub and the models. The deploy and rollback test `restarts/rollback.rs` also stands in for the host (`restarts/host.py`), around the real update helper: a service manager that starts and stops the real `yardd`, runner and worker; temporary folders owned by the test user where the helper checks root's ownership; and, for the second build, a copy of this build's `yard` and `yardd` with the stamped commit changed. It also writes the helper's `state.json` to say the running build was installed by it, without which there is no build to roll back to. Only those count in the second column. Each one named there was read, and fails when the line's harm happens in the part it names.
-- **In process** means the code is called, or the server is run, inside the test with stand-ins. Those tests are in the third column.
-- For a Thorough line, each test named in the third column had its assertions read, and counts only for what they check. Modules marked "not read" count for nothing. One-grade rows list modules found by name.
-- "Nothing found" means none of the line's harm was seen to be open in the tests read. "Not covered" means a search of test names, and of the code where said, found no test. Neither proves that no assertion elsewhere touches it.
-- Short names: `live` is `app/src/live_tests.rs` (real `yardd`, the app's client or a headless app screen; the sign-in is seeded by `yard/examples/app_store.rs`, so no sign-in happens). `restarts/`, `service/`, `end_to_end/` are under `yard/tests/`. `console/` is `yard/src/service/console/tests/`. `cli/` is `yard/src/cli/`. `app ui/` is `app/src/ui/`, which runs the app against stand-in answers.
+- A **start-to-finish** test starts the real `yardd`, its store, and the command line or app, with stand-ins only for GitHub and the models.
+  The deploy and rollback test `restarts/rollback.rs` also stands in for the host (`restarts/host.py`), around the real update helper: a service manager that starts and stops the real `yardd`, runner and worker; temporary folders owned by the test user where the helper checks root's ownership; and, for the second build, a copy of this build's `yard` and `yardd` with the stamped commit changed.
+  It also writes the helper's `state.json` to say the running build was installed by it, without which there is no build to roll back to.
+  Only those count in the second column.
+  Each one named there was read, and fails when the line's harm happens in the part it names.
+- **In process** means the code is called, or the server is run, inside the test with stand-ins.
+  Those tests are in the third column.
+- For a Thorough line, each test named in the third column had its assertions read, and counts only for what they check.
+  Modules marked "not read" count for nothing.
+  One-grade rows list modules found by name.
+- "Nothing found" means none of the line's harm was seen to be open in the tests read.
+  "Not covered" means a search of test names, and of the code where said, found no test.
+  Neither proves that no assertion elsewhere touches it.
+- Short names: `live` is `app/src/live_tests.rs` (real `yardd`, the app's client or a headless app screen; the sign-in is seeded by `yard/examples/app_store.rs`, so no sign-in happens).
+  `restarts/`, `service/`, `end_to_end/` are under `yard/tests/`.
+  `console/` is `yard/src/service/console/tests/`.
+  `cli/` is `yard/src/cli/`.
+  `app ui/` is `app/src/ui/`, which runs the app against stand-in answers.
 - **Small only** means no start-to-finish test.
 - The owner's lines are tested through the app, the rest through the command line or the service.
 
@@ -55,7 +71,7 @@ Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurr
 |---|---|---|---|
 | 26 Set up and check (One) | `yard/tests/yardd_start.rs` `yardd_starts_and_answers_with_no_github_and_no_repo` (with `yard doctor`) | `yard/src/cli/doctor/tests.rs`, `yardd_start.rs` | Nothing found |
 | 27 Add a repo (One) | `yard/tests/restarts/journeys.rs` `adding_a_repo_imports_each_issue_once_even_when_repeated` | `yard/src/import.rs`, `yard/src/sync/tests.rs` | Nothing found (one test is enough for this grade) |
-| 28 Deploy and roll back (Thorough) | `restarts/rollback.rs` `a_rollback_after_a_deploy_leaves_an_open_ticket_to_finish_on_the_old_build` (Linux; `yard deploy start` and `yard deploy rollback` by the real helper on the stand-in host, and a ticket held at its check through both merges); `restarts/deploy.rs` `a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed` (nothing starts during the deploy; merges go on after); `restarts/deploy_ends.rs` `a_build_that_ends_in_a_deploy_is_collected_once_when_it_is_kept`, `a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored` (the updater is a result file the test writes, and the test restores the store itself) | `yard/src/service/deploy/tests.rs`: `a_refused_install_with_another_build_running_holds_and_tells_once`, `a_new_yardd_that_never_started_lost_nothing`. `yard/src/worker/tests/deploys.rs` `a_host_that_does_not_come_back_has_the_deploy_undone_on_every_host`. `yard/src/service/server/deploy_start_tests/rollback.rs`: `rollback_records_a_rollback_to_the_build_before`, `rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age`. `service/server/deploy_gate_tests.rs` checks every command against the accepted list and compares the database and WAL bytes after every refusal. `service/server/deploy_tests.rs` checks reads without delivery, lookup, presence or token marks, and deploy status and stop. `console/deploy.rs` checks post, answer, reaction, upload and sign-in refusal, and writes after keep | Not covered start to finish: a rollback that fails (t-2162 is changing those) |
+| 28 Deploy and roll back (Thorough) | `restarts/rollback.rs` `a_rollback_after_a_deploy_leaves_an_open_ticket_to_finish_on_the_old_build` (Linux; `yard deploy start` and `yard deploy rollback` by the real helper on the stand-in host, and a ticket held at its check through both merges; the deploy rehearses on a real backup, the rollback does not); `restarts/deploy.rs` `a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed` (nothing starts during the deploy; merges go on after); `restarts/deploy_ends.rs` `a_build_that_ends_in_a_deploy_is_collected_once_when_it_is_kept`, `a_build_that_ends_in_a_deploy_is_collected_once_when_the_store_is_restored` (the updater is a result file the test writes, and the test restores the store itself) | `yard/src/service/deploy/tests.rs`: `a_refused_install_with_another_build_running_holds_and_tells_once`, `a_new_yardd_that_never_started_lost_nothing`. `yard/src/service/deploy/rehearsal_tests.rs`: how the rehearsal is read, stopped, repeated and killed. `yard/src/worker/tests/deploys.rs` `a_rehearsal_that_is_stopped_restarted_or_fails_changes_nothing`, `a_host_that_does_not_come_back_has_the_deploy_undone_on_every_host`. `yard/src/service/server/deploy_start_tests/rollback.rs`: `rollback_records_a_rollback_to_the_build_before`, `rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age`. `service/server/deploy_gate_tests.rs` checks every command against the accepted list and compares the database and WAL bytes after every refusal. `service/server/deploy_tests.rs` checks reads without delivery, lookup, presence or token marks, and deploy status and stop. `console/deploy.rs` checks post, answer, reaction, upload and sign-in refusal, and writes after keep | Not covered start to finish: a rollback that fails (t-2162 is changing those) |
 
 ## Yard, with nobody watching
 
@@ -64,34 +80,72 @@ Separately, `yard/tests/yardd_memory.rs` exercises the real daemon under concurr
 | 29 Filing to merge (Thorough) | `restarts/passes.rs` `a_ticket_runs_from_pick_to_merge_against_the_fake_github`, `a_fix_running_when_yardd_dies_outlives_the_restart` (review finding, fix, verify); `restarts/deploy.rs` `a_ticket_close_waits_for_the_deploy_to_be_kept_before_changing_store_or_issue` (close refused until kept, then retried) | `end_to_end/close_issue.rs` `each_value_closes_the_issue_on_a_merge_or_leaves_it_open`. Also there, not read: `end_to_end/merge_lock.rs`, `merge_overlap.rs`, `yard/tests/descriptions.rs`, `yard/src/sync/tests.rs` | Nothing found in the tests read |
 | 30 May it merge (Thorough) | `restarts/passes.rs` `a_ticket_runs_from_pick_to_merge_against_the_fake_github` (a good one merges) | A failing head: `end_to_end/ci_verdict.rs` `a_head_failing_what_main_does_not_fail_gets_a_failure_and_no_merge`. Hand-pushed: `end_to_end/rewritten.rs` `a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothing`; hand-opened PR: `end_to_end/hand_verdicts.rs` `a_hand_pr_failing_a_test_main_does_not_gets_a_failure_naming_it`. Red main and holds: `service/main_hold.rs` `a_red_main_holds_merges_and_new_work_starts_builds_and_waits_at_its_merge`, `a_merge_held_ticket_reaches_its_merge_and_waits_until_the_hold_is_cleared`. A refused workflow merge: `end_to_end/merge_follow_ups.rs` `a_workflow_editing_merge_parks_for_a_hand_merge_after_one_pass` | Nothing found in the tests read |
 | 31 Restart mid job (Thorough) | `restarts/passes.rs` (`a_check_running_when_yardd_and_its_worker_die_outlives_them_or_reruns`, `a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was`, `a_park_yardd_dies_writing_is_written_once_after_the_restart`), `restarts/worker_cases.rs` (`yardd_and_its_worker_killed_together_keep_the_job`), `restarts/pass_ends.rs` (`a_build_lost_while_its_worker_is_down_ends_lost_and_runs_again`) | `yard/src/worker/tests/lost_jobs.rs` `a_job_whose_supervisor_is_killed_finishes_lost_once`; `yard/tests/job_stop.rs` as line 11 | Nothing found in the tests read |
-| 32 Upgrade the database (Thorough) | `previous_store::a_new_daemon_reads_history_from_the_previous_store`: a real daemon opens a historical-schema store and the command reads its ticket, post and decision | `yard/src/store/baseline/tests.rs`: `a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_row`; `yard/src/store_integration/migration_opening.rs`: `open_refuses_a_store_one_migration_behind_and_leaves_it_unchanged` | Nothing found for this path |
+| 32 Upgrade the database (Thorough) | `previous_store::a_new_daemon_reads_history_from_the_previous_store`: a real daemon opens a historical-schema store and the command reads its ticket, post and decision; `rehearse.rs`: `yardd rehearse` starts the build on a private copy of an hourly backup, reaches nothing of the install, and names a failed migration, data step, database check, backup, space or limit, also when the disk stalls; a starting `yardd` removes what a killed rehearsal left | `yard/store/src/store/baseline/tests.rs`: `a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_row`; `yard/src/store_integration/migration_opening.rs`: `open_refuses_a_store_one_migration_behind_and_leaves_it_unchanged` | Nothing found for this path |
 | 33 Lost connection (Thorough) | `restarts/worker_cases.rs` `a_worker_and_its_runner_killed_mid_job_leave_the_job_and_register_again` (process death, not a lost network) | `yard/src/worker/tests/restarts.rs` `a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim` (in process, over real sockets) | Nothing found in the tests read: the in-process test holds the cut network |
-| 34 Back up and restore (Thorough) | `restarts/backup_restore.rs` `backup_restored_to_an_empty_home_keeps_ticket_posts_and_file` | `service/backup.rs` `backup_copies_files_with_the_database`; `yard/src/store/backup_copy.rs` `a_cut_off_or_corrupted_copy_is_refused`; `yard/src/service/backup_push/tests.rs` `a_pushed_copy_unpacks_to_the_store_and_leaves_no_partial`; `cli/backup/tests.rs` as line 18 | The real backup command and documented restore onto an empty home keep the ticket, posts and attachment |
+| 34 Back up and restore (Thorough) | `restarts/backup_restore.rs` `backup_restored_to_an_empty_home_keeps_ticket_posts_and_file` | `service/backup.rs` `backup_copies_files_with_the_database`; `yard/store/src/store/backup_copy.rs` `a_cut_off_or_corrupted_copy_is_refused`; `yard/src/service/backup_push/tests.rs` `a_pushed_copy_unpacks_to_the_store_and_leaves_no_partial`; `cli/backup/tests.rs` as line 18 | The real backup command and documented restore onto an empty home keep the ticket, posts and attachment |
 | 35 Retries and spend limit (Thorough) | `restarts/waits.rs` `a_ticket_retries_a_github_outage_and_merges_once` (t-2597) | `yard/src/ports/github/live/tests/limits.rs`: `a_rate_limited_answer_is_retried_after_the_wait_it_gives`, `a_5xx_answer_is_a_wait_and_not_a_failure`. `end_to_end/job_retries.rs`: `a_refused_prompt_is_retried_once_and_the_ticket_goes_on_when_the_retry_passes`, `five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once`. `service/spend.rs` `the_spend_brake_stops_a_ticket_past_spend_factor_times_the_median` | No start-to-finish test of model retries or spend limit |
 
 ## Gaps, worst harm first
 
-Each is one test to write: a start-to-finish one on the real `yardd` for a whole path, or a small one, marked "Small", for an odd case. "Clock" marks the ones that need the movable clock (t-2470).
+Each is one test to write: a start-to-finish one on the real `yardd` for a whole path, or a small one, marked "Small", for an odd case.
+"Clock" marks the ones that need the movable clock (t-2470).
 
-1. **Back up, then restore onto an empty home and start** (34). Covered by `restarts/backup_restore.rs` `backup_restored_to_an_empty_home_keeps_ticket_posts_and_file`.
-2. **Enrol the app, sign in, remove the device, and be refused** (1, 12, 17). Covered by `live_tests/enrol_journey.rs`. Harm: the owner is locked out, or a lost device still gets in.
-3. **Small: removing a passkey ends that device's notifications** (12). Covered by `push::tests::revoking_a_passkey_stops_sending_to_its_device` (t-2602).
-4. **A running job's own token is refused a merge and another ticket's write** (21). Harm: a job merges or spends what it should not. Written (t-2592): `restarts/job_refused.rs`.
-5. **A new `yardd` starts on the previous release's store and reads its history** (32). Covered by `previous_store::a_new_daemon_reads_history_from_the_previous_store`. Harm: history is lost, or yard cannot start.
-6. **A ticket parks on a question, waits, and goes on after the signed answer** (3). Harm: work goes ahead on words nobody gave. Written (t-2594): `restarts/signed_answer.rs`.
-7. **Pause and stop a ticket's running job; its process ends and nothing more starts** (11). Written: `yard/tests/restarts/stopping.rs`. Harm: something wrong keeps running and spending.
-8. **Deploy, then roll back, and finish a ticket on the old build** (28). Harm: all work stops with no way back. Written (t-2596): `restarts/rollback.rs`.
-9. **A role's reminder fires and its `yard wait` returns on a post** (24). Covered by `restarts/waits.rs` (t-2597).
-10. **A ticket rides out a GitHub outage and goes on to merge** (35). Covered by `restarts/waits.rs` (t-2597).
-11. **Stop `yardd` under the open app; it says down, then recovers** (10). Covered by `live` `an_open_system_says_down_and_recovers_with_the_changed_store`. Harm: old information looks current.
-12. **Small: the console and app say the dispatcher has stopped while `yardd` still answers** (10). Harm: old state looks current. Written (t-2603): `dispatcher/tests/long_tick.rs`, `service/console/tests/system.rs`, `app/src/ui/system_tests/stalled.rs`.
-13. **Follow one ticket to merge and read its state and cost in the app** (8, 9). Harm: a wrong state or number. Written (t-2645): `app/src/live_tests/journey.rs`.
-14. **A role reads, replies and asks the owner, and the answer comes back** (18, 19, 20). Harm: a message is lost, or a role acts on something untrue. Written (t-2600): `ticket_journeys.rs` `a_role_reads_replies_and_gets_the_owners_answer_in_the_thread`.
-15. **Edit a post and attach a file from the app, then open the file** (6, 7). Harm: words shown as sent when they were not. Written (t-2646): `app/src/live_tests/message_journeys.rs` `edited_words_and_attachment_survive_and_a_refused_send_stays_unsent`, including a real refused send.
-16. **File, edit, hold, restart and rule on a ticket from the command line** (23; one test per verb). Harm: work stalls or starts wrongly. Written (t-2600): `ticket_journeys.rs`, the five cases in line 23.
-17. **Add a repo and bring in its issues** (27). Covered by `restarts/journeys.rs`: manual setup and two imports. Harm: that repo cannot use yard.
-18. **Change a setting and see it take effect** (16). Covered by `restarts/journeys.rs`: the upload limit changes immediately and survives a restart. Harm: a change the owner made is not followed.
-19. **Search from the app and open an old thread** (14). Harm: the owner cannot find what was said or decided. Written (t-2646): `app/src/live_tests/message_journeys.rs` `search_finds_and_opens_an_old_thread`.
-20. **A post raises a notification whose link opens its thread** (13). Harm: the owner hears late or never that something needs them. Written (t-2646, including t-2647): `app/src/live_tests/message_journeys.rs` `a_posts_notification_opens_its_thread`.
+1. **Back up, then restore onto an empty home and start** (34).
+   Covered by `restarts/backup_restore.rs` `backup_restored_to_an_empty_home_keeps_ticket_posts_and_file`.
+2. **Enrol the app, sign in, remove the device, and be refused** (1, 12, 17).
+   Covered by `live_tests/enrol_journey.rs`.
+   Harm: the owner is locked out, or a lost device still gets in.
+3. **Small: removing a passkey ends that device's notifications** (12).
+   Covered by `push::tests::revoking_a_passkey_stops_sending_to_its_device` (t-2602).
+4. **A running job's own token is refused a merge and another ticket's write** (21).
+   Harm: a job merges or spends what it should not.
+   Written (t-2592): `restarts/job_refused.rs`.
+5. **A new `yardd` starts on the previous release's store and reads its history** (32).
+   Covered by `previous_store::a_new_daemon_reads_history_from_the_previous_store`.
+   Harm: history is lost, or yard cannot start.
+6. **A ticket parks on a question, waits, and goes on after the signed answer** (3).
+   Harm: work goes ahead on words nobody gave.
+   Written (t-2594): `restarts/signed_answer.rs`.
+7. **Pause and stop a ticket's running job; its process ends and nothing more starts** (11).
+   Written: `yard/tests/restarts/stopping.rs`.
+   Harm: something wrong keeps running and spending.
+8. **Deploy, then roll back, and finish a ticket on the old build** (28).
+   Harm: all work stops with no way back.
+   Written (t-2596): `restarts/rollback.rs`.
+9. **A role's reminder fires and its `yard wait` returns on a post** (24).
+   Covered by `restarts/waits.rs` (t-2597).
+10. **A ticket rides out a GitHub outage and goes on to merge** (35).
+    Covered by `restarts/waits.rs` (t-2597).
+11. **Stop `yardd` under the open app; it says down, then recovers** (10).
+    Covered by `live` `an_open_system_says_down_and_recovers_with_the_changed_store`.
+    Harm: old information looks current.
+12. **Small: the console and app say the dispatcher has stopped while `yardd` still answers** (10).
+    Harm: old state looks current.
+    Written (t-2603): `dispatcher/tests/long_tick.rs`, `service/console/tests/system.rs`, `app/src/ui/system_tests/stalled.rs`.
+13. **Follow one ticket to merge and read its state and cost in the app** (8, 9).
+    Harm: a wrong state or number.
+    Written (t-2645): `app/src/live_tests/journey.rs`.
+14. **A role reads, replies and asks the owner, and the answer comes back** (18, 19, 20).
+    Harm: a message is lost, or a role acts on something untrue.
+    Written (t-2600): `ticket_journeys.rs` `a_role_reads_replies_and_gets_the_owners_answer_in_the_thread`.
+15. **Edit a post and attach a file from the app, then open the file** (6, 7).
+    Harm: words shown as sent when they were not.
+    Written (t-2646): `app/src/live_tests/message_journeys.rs` `edited_words_and_attachment_survive_and_a_refused_send_stays_unsent`, including a real refused send.
+16. **File, edit, hold, restart and rule on a ticket from the command line** (23; one test per verb).
+    Harm: work stalls or starts wrongly.
+    Written (t-2600): `ticket_journeys.rs`, the five cases in line 23.
+17. **Add a repo and bring in its issues** (27).
+    Covered by `restarts/journeys.rs`: manual setup and two imports.
+    Harm: that repo cannot use yard.
+18. **Change a setting and see it take effect** (16).
+    Covered by `restarts/journeys.rs`: the upload limit changes immediately and survives a restart.
+    Harm: a change the owner made is not followed.
+19. **Search from the app and open an old thread** (14).
+    Harm: the owner cannot find what was said or decided.
+    Written (t-2646): `app/src/live_tests/message_journeys.rs` `search_finds_and_opens_an_old_thread`.
+20. **A post raises a notification whose link opens its thread** (13).
+    Harm: the owner hears late or never that something needs them.
+    Written (t-2646, including t-2647): `app/src/live_tests/message_journeys.rs` `a_posts_notification_opens_its_thread`.
 
-t-2027, which the ticket named for app flows that hands-on testing broke, is in yard's store a ticket of another repo about that repo's command-line journeys. It covers none of these gaps.
+t-2027, which the ticket named for app flows that hands-on testing broke, is in yard's store a ticket of another repo about that repo's command-line journeys.
+It covers none of these gaps.

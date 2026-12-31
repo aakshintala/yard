@@ -8,6 +8,7 @@
 use std::fs;
 use std::process::Output;
 use std::sync::Arc;
+use yard::StoreConfig;
 
 use yard::config::Config;
 use yard::ports::clock::SystemClock;

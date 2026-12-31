@@ -44,6 +44,7 @@ use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 
 mod cargo;
+mod clones;
 mod edit;
 mod git;
 mod lifecycle;
@@ -164,7 +165,7 @@ const HANGUP_EVENT: libc::c_short = 0;
 pub struct Runner {
     pub(crate) config: WorkerConfig,
     peers: Mutex<Vec<Arc<Peer>>>,
-    relays: Mutex<std::collections::HashMap<String, PathBuf>>,
+    relays: Mutex<std::collections::HashMap<String, relay::Open>>,
     /// Calls that reached a ticket lock, and calls that have run under one and
     /// let it go. The gap between them is the calls queued on a lock.
     pub(crate) queued: AtomicU64,
@@ -468,6 +469,12 @@ impl Runner {
                 sha,
                 github_token,
             } => (id, self.tools_tree(&repo, &sha, github_token)),
+            Message::CloneRepo {
+                id,
+                repo,
+                github_token,
+            } => (id, self.clone_repo(&repo, github_token)),
+            Message::RemoveClone { id, repo } => (id, self.remove_clone(&repo)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
             Message::Retool { id, key, to } => {
                 (id, self.retool_if(&key, to.as_deref(), || peer.open()))
@@ -530,6 +537,12 @@ impl Runner {
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)
+            }
+            super::protocol::CacheCall::Sweep { caps, held } => {
+                let held =
+                    |repo: &str, slot: u32| held.iter().any(|(r, s)| r == repo && *s == slot);
+                let removed = slots::sweep_over_cap(&self.config.worktrees, &caps, &held);
+                serde_json::to_value(removed)
             }
             super::protocol::CacheCall::Expire {
                 repo,
@@ -983,13 +996,15 @@ impl Runner {
                 own_uid_sends: !self.confined && self.config.role.is_none(),
                 ..self.config.live()
             };
-            if let Some(path) = self
-                .relays
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(key)
+            // The relay's socket, even while a lost link has it closed: it is
+            // opened again at the same path (role-machines.md section 3).
+            if self
+                .config
+                .role
+                .as_ref()
+                .is_some_and(|role| role.target.is_some())
             {
-                config.url = Some(format!("unix://{}", path.display()));
+                config.url = Some(self.relay_url(key));
             }
             let config = match &order.check {
                 Some(check) => config.with_check(check),

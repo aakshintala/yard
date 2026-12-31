@@ -1,6 +1,7 @@
 //! The app's own command-line flags (`app.md`, The toolkit): `--data-dir <dir>` keeps every file
-//! the app writes under `<dir>`, and `--measure-state <state>` puts the app's own window in a
-//! state to measure (`app-footprint.md`, How to measure). Every other argument is Rune's.
+//! the app writes under `<dir>`, `--measure-state <state>` puts the app's window in a state,
+//! and `--measure-app` enables submission-side timing with an isolated data directory
+//! (`app-footprint.md`, How to measure). Every other argument is Rune's.
 //!
 //! They are read as OS strings; an empty `--data-dir` is an error.
 
@@ -45,6 +46,8 @@ pub struct Flags {
     /// the app writes no credential: a copy run this way leaves the owner's copy alone.
     pub(crate) data_dir: Option<PathBuf>,
     pub(crate) measure: Option<Measure>,
+    /// Enables the ordinary-app timing run; always paired with an isolated data directory.
+    pub(crate) measure_app: bool,
     /// An inspection window is available only in builds made with `page-viewer`.
     #[cfg(feature = "page-viewer")]
     pub page_source: Option<PageSource>,
@@ -103,6 +106,7 @@ impl Flags {
                         return Err("choose one page viewer source".into());
                     }
                 }
+                Some("--measure-app") => flags.measure_app = true,
                 Some("--measure-state") => {
                     let state = value(
                         &mut args,
@@ -122,6 +126,9 @@ impl Flags {
                 }
                 _ => {}
             }
+        }
+        if flags.measure_app && flags.data_dir.is_none() {
+            return Err("--measure-app needs --data-dir".into());
         }
         Ok(flags)
     }
@@ -168,6 +175,15 @@ mod tests {
     #[test]
     fn no_flags_is_the_default() {
         assert_eq!(parse(&[]), Ok(Flags::default()));
+        assert_eq!(
+            parse(&["--measure-app"]).unwrap_err(),
+            "--measure-app needs --data-dir"
+        );
+        assert!(
+            parse(&["--measure-app", "--data-dir", "/tmp/yard-measure"])
+                .unwrap()
+                .measure_app
+        );
     }
 
     #[test]

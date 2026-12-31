@@ -324,12 +324,17 @@ fn start_recorded(
         }
     };
     let (worktree, token, placed) = match start {
-        Start::Here { cwd, .. } => {
+        Start::Here { cwd, jobs, .. } => {
+            let expires = crate::types::Timestamp(store.now().0 + timeout_ms as i64);
+            let token = super::remote::helper_token(store, config, jobs, helper, expires)
+                .map_err(failed)?;
             let worktree = match cwd {
                 Some(cwd) => cwd.to_path_buf(),
+                // On another machine, the folder of the account there.
+                None if token.is_some() => PathBuf::new(),
                 None => own_dir(config, &helper.role),
             };
-            (worktree, None, None)
+            (worktree, token, None)
         }
         Start::Placed(place) => {
             // Placed first, so a worktree made and then not used is still
@@ -452,8 +457,8 @@ fn launch_with_token(
         conflict: None,
         merge_review: None,
         docs: String::new(),
-        // A `--slot` helper's token runs its own job's builds; any other
-        // helper holds none.
+        // A `--slot` helper's token runs its own job's builds; one on
+        // another machine reaches `yardd` by its token; any other holds none.
         token,
         lane: Default::default(),
         token_limit: None,
@@ -482,7 +487,7 @@ fn launch_with_token(
         failed_first: Vec::new(),
         compare_base: false,
     };
-    let handle = match jobs.start(&helper.key, &spec) {
+    let handle = match store.heed_remover(jobs.start(&helper.key, &spec)) {
         Ok(handle) => handle,
         Err(error) => {
             let reason = format!("failed: it could not start: {error}");
@@ -566,7 +571,12 @@ pub(super) fn poll_helpers(
         .helpers(activation, true)
         .map_err(|error| error.to_string())?
     {
-        poll_helper(store, jobs, &helper, Duration::ZERO)?;
+        if poll_helper(store, jobs, &helper, Duration::ZERO)?
+            .state
+            .is_none()
+        {
+            super::remote::reopen_helper(store, jobs, &helper);
+        }
     }
     Ok(())
 }
@@ -579,7 +589,12 @@ pub(crate) fn poll_caller_helpers(store: &Store, jobs: &dyn JobRunner) -> Result
         .running_caller_helpers()
         .map_err(|error| error.to_string())?
     {
-        poll_helper(store, jobs, &helper, Duration::ZERO)?;
+        if poll_helper(store, jobs, &helper, Duration::ZERO)?
+            .state
+            .is_none()
+        {
+            super::remote::reopen_helper(store, jobs, &helper);
+        }
     }
     Ok(())
 }
@@ -628,8 +643,8 @@ fn poll_helper(
             }
         },
     };
-    match jobs
-        .wait_for(&handle, wait)
+    match store
+        .heed_remover(jobs.wait_for(&handle, wait))
         .map_err(|error| error.to_string())?
     {
         Some(state) => record_helper(store, jobs, helper, &handle, state, None),
@@ -647,7 +662,9 @@ fn record_helper(
     state: JobState,
     cancelled: Option<&str>,
 ) -> Result<Helper, String> {
-    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(handle))
+        .map_err(|error| error.to_string())?;
     let reason = match (state, cancelled) {
         (_, Some(why)) => Some(format!("{CANCELLED}{why}")),
         (JobState::Succeeded, None) => None,
@@ -772,7 +789,8 @@ pub(super) fn stop_helper(
         .map(JobHandle)
         .or_else(|| jobs.find(&helper.key).ok().flatten());
     let read = handle.as_ref().and_then(|handle| {
-        jobs.wait_for(handle, Duration::ZERO)
+        store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .ok()
             .flatten()
             .map(|_| handle)
@@ -813,8 +831,8 @@ pub(super) fn stop_helper_confirmed(
         None => jobs.find(&helper.key).map_err(|error| error.to_string())?,
     };
     if let Some(handle) = handle {
-        let ended = jobs
-            .wait_for(&handle, Duration::ZERO)
+        let ended = store
+            .heed_remover(jobs.wait_for(&handle, Duration::ZERO))
             .map_err(|error| error.to_string())?;
         if ended.is_none() {
             return Err(format!("helper job {} is not confirmed ended", helper.id.0));

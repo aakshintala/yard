@@ -1,5 +1,6 @@
 //! One conductor pass, and the jobs yardd reserves or stops around it.
 
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use std::rc::Rc;
@@ -94,6 +95,7 @@ pub fn run_pass_reaching(
     let redacted = Redacting {
         code_host: ports.code_host,
         redactor: &redactor,
+        failed: &|| store.remover_failed(),
     };
     // Read at the merge from the config in force then, so a reload of
     // `red_main_holds_merges` is seen by a pass already running.
@@ -244,11 +246,10 @@ impl crate::conductor::OtherHosts for Others<'_> {
         {
             return Ok(false);
         }
-        let events = self.store.history(ticket)?;
-        let Some(from) = dispatcher::placed(&events) else {
+        let Some(from) = self.store.placed_on(ticket)? else {
             return Ok(false);
         };
-        let saved = self.store.lane_move_saved(ticket, from)?;
+        let saved = self.store.lane_move_saved(ticket, &from)?;
         Ok(matches!(saved, crate::store::LaneMove::Ready))
     }
 
@@ -468,7 +469,7 @@ pub fn reserve_unfinished(
         // goes on with it. A stopped ticket has no pass: the sweep of failed
         // stops ends its run.
         if store.check_machine_run(&job.key)?.is_some() {
-            if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+            if store.kept_stop(job.ticket)?.is_some() {
                 let error = PortError::Failed {
                     port: "check machine",
                     message: "its ticket stopped while its check ran on a machine".into(),
@@ -477,7 +478,7 @@ pub fn reserve_unfinished(
             }
             continue;
         }
-        let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
+        let ended = if store.kept_stop(job.ticket)?.is_some() {
             STOPPED
         } else if lost(&job.key)
             || (listed.is_none()
@@ -532,7 +533,7 @@ pub fn reserve_unfinished(
             if ended == crate::store::LOST_UNREAD {
                 Ok((None, Usage::default()))
             } else {
-                spent_by(jobs, &job)
+                store.heed_remover(spent_by(jobs, &job))
             }
         }) {
             Ok(spent) => {
@@ -955,7 +956,7 @@ pub(super) fn stop_listed(
         }
         match slots
             .stop(jobs, &job.key)
-            .and_then(|()| spent_by(jobs, &job))
+            .and_then(|()| store.heed_remover(spent_by(jobs, &job)))
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;

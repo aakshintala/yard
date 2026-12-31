@@ -446,7 +446,13 @@ fn press_button(st: &mut State, id: u64, post: u64, source: String) {
     let values = match form.read(&card) {
         Ok(v) => v,
         Err(line) => {
-            t.cards.errors.insert(post, line);
+            // Rule errors are drawn from the current controls on every frame, so keeping a
+            // second copy here would leave an obsolete error after the owner edits the field.
+            if !card.fields.iter().any(|field| {
+                form.visible(&card, field) && form.rule_error(field).as_deref() == Some(&line)
+            }) {
+                t.cards.errors.insert(post, line);
+            }
             return;
         }
     };

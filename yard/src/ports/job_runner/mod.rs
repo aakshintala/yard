@@ -279,6 +279,10 @@ pub struct LaneJob {
     /// Whether a job with a `restore` runs in a session that ends with it (a
     /// `fresh` node's), which is never recorded as the lane's.
     pub(crate) fresh: bool,
+    /// For a `fix_ci` job: the whole logs its brief cuts from. The runner
+    /// writes them beside the job and names the file in place of
+    /// [`UNSENT_CHECK_LOG`].
+    pub ci_log: Option<String>,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
     /// For a review or verify job: whether a push already carried its head
@@ -323,6 +327,14 @@ pub trait JobRunner {
     /// runner it would go to cannot be reached, naming it. Asked before an
     /// activation is recorded as started. Default: yes.
     fn ready(&self, key: &str) -> Result<(), PortError> {
+        let _ = key;
+        Ok(())
+    }
+
+    /// Open the channel the job keyed `key` reaches `yardd` by, or make sure
+    /// it is open: asked before a launch and again for a running job, since a
+    /// lost link closes it. Default, for a job on this machine: it needs none.
+    fn open_relay(&self, key: &str) -> Result<(), PortError> {
         let _ = key;
         Ok(())
     }

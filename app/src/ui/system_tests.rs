@@ -549,19 +549,30 @@ fn a_late_answer_to_a_pause_does_not_close_the_sheet_opened_since() {
 }
 
 #[test]
-fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_last_copy() {
+fn a_late_read_of_an_earlier_system_screen_is_kept_without_replacing_the_new_screen() {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", SYSTEM);
     let mut rt = home_on(&fake, WIDE);
+    until(&mut rt, |st| st.last.system(KEPT).is_some());
     let system_reads = |f: &Fake| {
         f.answered()
             .iter()
             .filter(|u| u.contains("/api/system"))
             .count()
     };
-    // The first screen's read is held.
-    fake.hold_reads("/api/system");
+    let baseline = system_reads(&fake);
+    // The first screen's read is held, with a distinct answer.
+    fake.hold_next_read("/api/system", PAUSED);
     rt.update(|st, _| super::system::open(st));
+    let watch = fake.clone();
+    until(&mut rt, move |_| {
+        watch
+            .asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/system"))
+            .count()
+            > baseline
+    });
     // Left, and the held read answered, with no frame after it: its callback is still to run.
     rt.update(|st, _| crate::ui::back(st));
     for _ in 0..40 {
@@ -572,9 +583,9 @@ fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_l
         "System was left"
     );
     let before = read(&mut rt, |st| st.ran);
-    fake.release_reads();
+    fake.release_next_read();
     let start = std::time::Instant::now();
-    while system_reads(&fake) < 1 {
+    while system_reads(&fake) <= baseline {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(10),
             "the read was not answered"
@@ -588,16 +599,18 @@ fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_l
     // The old read's callback lands.
     until(&mut rt, |st| st.ran > before);
     assert!(
-        read(&mut rt, |st| find_ref(st)
-            .is_some_and(|s| matches!(s.read, Read::Loading))),
-        "the old screen's read became the new screen's"
+        read(&mut rt, |st| find_ref(st).is_some_and(|s| match &s.read {
+            Read::Ready(sys) => !super::system_page::paused(sys),
+            _ => false,
+        })),
+        "the old screen's answer replaced the new screen's drawing"
     );
     assert!(
-        read(&mut rt, |st| {
-            let origin = find_ref(st).map(|s| s.origin.clone()).unwrap_or_default();
-            st.last.system(&origin).is_none()
-        }),
-        "the old screen's read was kept as the last good copy"
+        read(&mut rt, |st| st
+            .last
+            .system(KEPT)
+            .is_some_and(|(_, sys)| super::system_page::paused(&sys))),
+        "the completed old read is shared until the newer read lands"
     );
     // Its own read lands and is kept.
     fake.release_reads();
@@ -808,6 +821,7 @@ fn system_success_resets_consecutive_failures() {
 #[test]
 fn system_without_a_read_loads_until_the_third_failure() {
     let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/system", Some(500));
     let mut rt = home_on(&fake, WIDE);
     fake.fall_silent();
     rt.update(|st, _| super::system::open(st));
@@ -1833,7 +1847,7 @@ fn fuel_groups_limits_under_their_service_without_attention_rows() {
         .and_then(|e| e.label);
     assert_eq!(
         said.as_deref(),
-        Some("OpenCode Go Monthly, 10% left, 8.0% a day over the last 24 hours")
+        Some("OpenCode Go Monthly, 10% left, 8% a day")
     );
 }
 

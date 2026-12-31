@@ -412,8 +412,9 @@ pub(crate) fn helper_env(activation: i64) -> Vec<(String, String)> {
     env
 }
 
-/// The mark in a helper's order that it was started with `--slot`: it holds
-/// a token for its own job's builds and runs with its key (t-1224).
+/// The mark in a helper's order that it holds a token of its own and runs
+/// with its key: one started with `--slot`, for its builds (t-1224), or one
+/// of a role on another machine, to reach `yardd` over its relay (t-3254).
 pub(crate) const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
 
 /// Default git settings for a `--slot` helper: ordinary pushes to `origin`
@@ -1384,6 +1385,6 @@ mod machine_sccache;
 mod measure;
 mod sccache;
 mod temp_dir;
-use self::temp_dir::{activation_temp_dir, old_temp_dir, temp_dir};
+use self::temp_dir::{activation_temp_dir, fiber_temp_dir, old_temp_dir, temp_dir};
 #[cfg(test)]
 mod tests;

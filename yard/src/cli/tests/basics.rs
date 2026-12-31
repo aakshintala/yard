@@ -1,4 +1,5 @@
 use super::*;
+use crate::StoreConfig;
 
 /// A helper's `YARD_DELEGATED` makes the CLI refuse writes and allow reads.
 #[test]
@@ -551,6 +552,28 @@ fn yard_stats_pipeline_names_both_windows_and_prints_the_rule() {
     }
     // A start that is not a date is refused by the parser.
     assert!(Cli::try_parse_from(["yard", "stats", "pipeline", "--since", "4w"]).is_err());
+}
+
+/// `yard stats speed`: one line per figure, its days oldest first, and `?`
+/// after a day with too few readings (contracts.md, Service).
+#[test]
+fn yard_stats_speed_prints_each_figures_days() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let world = World::new("stats-speed");
+    world.clock.advance(DAY * 2);
+    world.store.save_speed_figures().unwrap();
+    world.clock.advance(DAY);
+    world.store.save_speed_figures().unwrap();
+    let shown = world.yard(&["stats", "speed"]).unwrap().text;
+    assert!(
+        shown.contains("\nservice.cpu_percent.median: 01-02 -?, 01-03 -?"),
+        "{shown}"
+    );
+    let value = world.value(&["stats", "speed", "--json"]);
+    assert_eq!(
+        value["figures"][0]["days"][0],
+        serde_json::json!({"day": "1970-01-02", "value": null, "samples": 0, "few": true})
+    );
 }
 
 /// The root parser's own build fits in a quarter of [`PARSER_STACK`]. This

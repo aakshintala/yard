@@ -312,7 +312,7 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         "{error}"
     );
     assert!(
-        error.contains("claude, fiber, grok, antigravity"),
+        error.contains("claude, fiber, grok, antigravity, pi"),
         "{error}"
     );
     let via = testing::full("yard.db").replacen(
@@ -335,6 +335,10 @@ fn antigravity_harness_loads() {
     let config = testing::full("yard.db")
         + "\n[harness.antigravity]\nprogram = \"agy\"\nmodels = [\"gemini-\"]\n";
     Config::parse(&config, Path::new("")).unwrap();
+    let pi =
+        testing::full("yard.db") + "\n[harness.pi]\nprogram = \"pi\"\nmodels = [\"openai/\"]\n";
+    Config::parse(&pi, Path::new("")).unwrap();
+    assert_eq!(harness::Driver::named("pi"), Some(harness::Driver::Pi));
     assert_eq!(
         harness::Driver::named("antigravity"),
         Some(harness::Driver::Antigravity)
@@ -921,6 +925,51 @@ fn keep_cache_warm_minutes_is_off_unless_set_and_refuses_zero() {
     );
 }
 
+/// F-9876: a role's account on another host is refused at load when a job
+/// could not be sent there by it (contracts.md, "Starting a placed role").
+#[test]
+fn config_refuses_a_role_machine_that_names_no_usable_account() {
+    let base = crate::config::testing::only("yard.db", "flywheel").replace(
+        "[hosts.lane-host]",
+        "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
+    );
+    let digest = "a".repeat(64);
+    let valid = format!(
+        "[roles.flywheel.machines.remote]\n\
+         account = \"yard-role-flywheel\"\nuid = 12001\n\
+         runner = \"/run/yard-role-flywheel/runner.sock\"\npolicy_digest = \"{digest}\"\n"
+    );
+    let parse = |mapping: &str| {
+        Config::parse(
+            &format!("{base}\n[roles.flywheel]\n\n{mapping}"),
+            Path::new(""),
+        )
+    };
+    parse(&valid).unwrap();
+    let machine = "[roles.flywheel.machines.remote]";
+    for (from, to, why) in [
+        ("uid = 12001", "uid = 0", "never root's"),
+        ("\"/run/yard", "\"run/yard", "runner is the absolute path"),
+        (&*digest, &*"a".repeat(63), "64 hex digits"),
+        (&*digest, &*"A".repeat(64), "64 hex digits"),
+        (&*digest, &*"g".repeat(64), "64 hex digits"),
+        (
+            machine,
+            "[roles.flywheel.machines.unknown]",
+            "names no configured host",
+        ),
+        (
+            machine,
+            "[roles.flywheel.machines.lane-host]",
+            "is [service] host",
+        ),
+    ] {
+        assert_eq!(valid.matches(from).count(), 1, "{from}");
+        let refused = parse(&valid.replace(from, to)).unwrap_err();
+        assert!(refused.to_string().contains(why), "{to}: {refused}");
+    }
+}
+
 #[test]
 fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
     let base = crate::config::testing::only("yard.db", "flywheel");
@@ -940,15 +989,25 @@ fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
         "[hosts.lane-host]",
         "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
     );
-    let refused = Config::parse(
-        &format!("{remote}\n[roles.flywheel]\nhost = \"remote\"\n"),
-        Path::new(""),
-    )
-    .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("remote placement is not enabled"),
-        "{refused}"
+    // An account mapping for the host does not enable placement on it.
+    let mapping = format!(
+        "\n[roles.flywheel.machines.remote]\naccount = \"yard-role-flywheel\"\nuid = 12001\n\
+         runner = \"/run/yard-role-flywheel/runner.sock\"\npolicy_digest = \"{}\"\n",
+        "a".repeat(64)
     );
+    for mapping in ["", &mapping] {
+        let role = format!("{remote}\n[roles.flywheel]\n");
+        Config::parse(&format!("{role}{mapping}"), Path::new("")).unwrap();
+        let refused = Config::parse(
+            &format!("{role}host = \"remote\"\n{mapping}"),
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("remote placement is not enabled"),
+            "{refused}"
+        );
+    }
 }

@@ -1,5 +1,7 @@
 # eval
 
+From `yard/`, run `python3 eval/run_tests.py` for the eval unit tests. CI and the local check use this same runner: it discovers every `test_*.py` in `eval/`, runs each in its own process with at most four workers and no more than the available cores, reports every failed file's output and the total test count, and fails on missing files, empty files or failed processes.
+
 The paired eval will not run; the bench uses the shared parts. The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `measure.py`, standard library only. Every path is an argument; the rules are in `config` (JSON), written before the run and not changed after. Fill `prices` (dollars per million tokens, by model) before the run: an unpriced model is named as unfilled.
 
 | Command | Prints |
@@ -97,3 +99,7 @@ Nothing is held or marked on the product repo: the pool's issues are closed, so 
 ## The daily harness canary
 
 `canary.py` runs one small task through each driver of the harness crate and keeps a scored series (`docs/design/eval.md`, section 12): `python3 -I eval/canary.py run`, then `report --days 14`.
+
+## The short check before a release
+
+`release_tools.py` tries each of the six tools with a release candidate's own programs and adds the results to the release's check record (`docs/design/release.md`, section 3): `python3 -I eval/release_tools.py v0.1.0-rc.1`. It makes real calls.

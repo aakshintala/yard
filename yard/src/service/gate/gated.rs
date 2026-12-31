@@ -21,7 +21,7 @@ const REMOTE_LOOK: Duration = Duration::from_secs(30);
 ///
 /// Every start, of any kind, reads the ticket's record last, under its
 /// ticket's fence in `starts`, and starts nothing when it shows a park or a
-/// spend stop with no release after it ([`stopped`]).
+/// spend stop with no release after it ([`crate::dispatcher::stopped`]).
 pub struct Gated<'a> {
     pub jobs: &'a dyn JobRunner,
     pub slots: &'a BuildSlots,
@@ -189,9 +189,9 @@ impl Gated<'_> {
             Ok(_) => {}
             Err(error) => return Err(failed(format!("reading the ticket: {error}"))),
         }
-        match self.store.lane_records(ticket) {
-            Ok(events) if stopped(&events).is_none() => Ok(()),
-            Ok(_) => Err(self.lost(ticket)),
+        match self.store.kept_stop(ticket) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("reading the record: {error}"))),
         }
     }
@@ -302,14 +302,13 @@ impl Gated<'_> {
             // A waiter was refused inside its pass, which held its claim: one
             // with no live claim lost its lane, and one that was stopped, held
             // or closed will not ask again.
-            let events = self.store.events(ticket).map_err(reading)?;
             let row = self.store.ticket(ticket).map_err(reading)?;
-            let live = stopped(&events).is_none()
+            let live = self.store.kept_stop(ticket).map_err(reading)?.is_none()
                 && !row.run_mark
                 && !paused.contains_key(&row.repo)
                 && self.store.is_claimed(ticket).map_err(reading)?
                 && !self.store.is_held(ticket).map_err(reading)?
-                && (crate::store::blocker_allows_pass(&events)
+                && (self.store.blocker_allows_pass(ticket).map_err(reading)?
                     || self
                         .store
                         .open_blockers(ticket)
@@ -492,7 +491,8 @@ impl JobRunner for Gated<'_> {
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
         self.launch(key, spec, self.queue, &filled, |spec, route| {
-            self.jobs.resume_routed(key, from, spec, prompt, route)
+            self.store
+                .heed_remover(self.jobs.resume_routed(key, from, spec, prompt, route))
         })
     }
 
@@ -505,7 +505,8 @@ impl JobRunner for Gated<'_> {
     ) -> Result<JobHandle, PortError> {
         self.launch(key, spec, self.queue, fill, |spec, route| {
             let news = spec.lane.news.as_deref().unwrap_or_default();
-            self.jobs.resume_routed(key, from, spec, news, route)
+            self.store
+                .heed_remover(self.jobs.resume_routed(key, from, spec, news, route))
         })
     }
 
@@ -545,7 +546,7 @@ impl JobRunner for Gated<'_> {
                 }
             }
         }
-        let state = self.jobs.wait(job)?;
+        let state = self.store.heed_remover(self.jobs.wait(job))?;
         if self.renew_token(job, state)? {
             return self.wait(job);
         }
@@ -572,7 +573,10 @@ impl JobRunner for Gated<'_> {
             };
         }
         let begun = Instant::now();
-        let Some(state) = self.jobs.wait_for(job, timeout)? else {
+        // A worker's runner answers a wait with the error of a result it
+        // could not read.
+        let waited = self.store.heed_remover(self.jobs.wait_for(job, timeout))?;
+        let Some(state) = waited else {
             return Ok(None);
         };
         if self.renew_token(job, state)? {
@@ -590,7 +594,7 @@ impl JobRunner for Gated<'_> {
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         match check_machines::key_of(&job.0) {
             Some(_) => check_machines::result(self.store, job),
-            None => self.jobs.result(job),
+            None => self.store.heed_remover(self.jobs.result(job)),
         }
     }
 }
@@ -1022,10 +1026,11 @@ impl Gated<'_> {
         spec: &JobSpec,
         route: Option<bool>,
     ) -> Result<JobHandle, PortError> {
-        match check_machines::rerun(self.store, spec)? {
+        let started = match check_machines::rerun(self.store, spec)? {
             Some(first) => self.jobs.rerun_check(key, spec, &first),
             None => self.jobs.start_routed(key, spec, route),
-        }
+        };
+        self.store.heed_remover(started)
     }
 
     /// Offer the waiting check `spec` to `machines`. One that is sent leaves

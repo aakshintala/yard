@@ -88,12 +88,14 @@ pub enum Event {
     },
     /// The diagnosis ran. `report` is where the job's text is; it is not read.
     /// The rest is the verdict of the diagnosis's form (`yard job end`,
-    /// `docs/design/pipeline.md` section 3): `verdict` (`confirmed` or
-    /// `not_found`); for `confirmed`, `file`, `line`, `test` and `command` (at
-    /// least one of the two), `local` and `ci_job`, and `written` (`true`,
+    /// `docs/design/pipeline.md` section 3): `verdict` (`confirmed`,
+    /// `not_found` or `unreproduced`); for `confirmed`, `file`, `line`, `test`
+    /// and `command` (at least one of the two), `local` and `ci_job`, and `written` (`true`,
     /// absent otherwise) and `test_patch` when the diagnosis wrote its test;
-    /// for `not_found`, `ruled_out` (never empty). Each is absent where the
-    /// verdict has none. A record with no `verdict` (from before verdicts)
+    /// for `not_found`, `ruled_out` (never empty); for `unreproduced`, `cause`,
+    /// `file`, `line`, `explains` (why that line gives the reported behaviour)
+    /// and `tried` (each attempt to reproduce it, never empty). Each is absent
+    /// where the verdict has none. A record with no `verdict` (from before verdicts)
     /// reads as `confirmed` (`docs/design/review-rounds.md`, section 2a).
     ///
     /// `test_patch` is the worktree's diff against its head, untracked files
@@ -105,9 +107,13 @@ pub enum Event {
     /// `yard job end` refuses, naming the field, a confirmed verdict with no
     /// `cause`, `file`, `line`, `reproduce.local` or neither `reproduce.test`
     /// nor `reproduce.command`, a `reproduce.written` other than `true`, or a
-    /// `written` one with no `test` or a non-null `command`, and a not-found
-    /// one with an empty `ruled_out`. A build after a confirmed verdict is told
-    /// the file, line and reproduction and that the reproduction must pass
+    /// `written` one with no `test` or a non-null `command`, a not-found
+    /// one with an empty `ruled_out`, and an unreproduced one with no `cause`,
+    /// `file`, `line`, `explains` or `tried`, or with `reproduce` or
+    /// `ruled_out`; `explains` and `tried` are refused with the other two. A
+    /// build after an unreproduced verdict is told all five fields and that the
+    /// bug was never reproduced, with no park between. A build after a
+    /// confirmed verdict is told the file, line and reproduction and that the reproduction must pass
     /// (review-rounds.md, section 2a), and the `test_patch` with "The diagnosis
     /// wrote this test and saw it fail. Keep it and make it pass; do not weaken
     /// it." (section 2e), after the conductor commits that patch by itself, then
@@ -1352,7 +1358,9 @@ pub enum Event {
     /// filled up (`rule` `context_full`), and the conductor starts it once
     /// with reading limits, one such retry per step since the last unpark;
     /// or a build ended `blocked` of kind `other` with nothing changed
-    /// (`rule` `gave_up`), and the build moves once to the next model.
+    /// (`rule` `gave_up`), and the build moves once to the next model; or a
+    /// build or fix saved changed work with more left (`rule` `unfinished`),
+    /// and the same step continues at most twice since unpark or placement.
     /// `commit` is the head it ran on, absent before the build: the other
     /// rules give one retry per kind and commit.
     #[serde(rename = "job.retried")]
@@ -1367,10 +1375,10 @@ pub enum Event {
         /// may still be running (`docs/design/parks.md`, section 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         may_still_run: Option<String>,
-        /// Under `gave_up`: the entry the job ran on.
+        /// Under `gave_up` or `unfinished`: the entry the job ran on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// Under `gave_up`: what the job said when it quit.
+        /// Under `gave_up` or `unfinished`: what the job said when it quit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
         /// Under `gave_up`: the entry the build moves to; none when the

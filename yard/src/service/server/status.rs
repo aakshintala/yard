@@ -3,6 +3,7 @@
 mod backup;
 mod gh_record;
 mod github;
+use crate::StoreConfig;
 #[cfg(test)]
 mod machine_tests;
 pub(super) use gh_record::gh_record;
@@ -853,6 +854,9 @@ pub(crate) fn status(
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
+        // The switch itself, which `yard-setup` reads: a down or refused
+        // review worker does not say whether trust is on.
+        "review_trust": store.review_trusted()?,
         "outage": outage.map(|outage| json!({
             "from": outage.from.0,
             "to": outage.to.0,

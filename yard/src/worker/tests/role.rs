@@ -138,6 +138,7 @@ fn target_role_protocol_refuses_wrong_identity_policy_and_lane_calls() {
         home: dir.to_path_buf(),
         policy: dir.join("policy"),
         protected: vec![dir.join("owner")],
+        policy_owner: None,
     });
     let serving = Serving::start(&config);
     let mut client = Client::connect(&config);
@@ -197,6 +198,7 @@ fn a_target_runner_lists_the_guards_in_its_state_folder() {
         home: dir.to_path_buf(),
         policy: dir.join("policy"),
         protected: vec![dir.join("owner")],
+        policy_owner: None,
     });
     let mut guard = crate::testing::command("sleep").arg("60").spawn().unwrap();
     slots::mark_guard(&config.state, "role-build", &[guard.id()]).unwrap();

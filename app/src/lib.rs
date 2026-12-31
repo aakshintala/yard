@@ -14,12 +14,8 @@ pub mod platform;
 pub mod prefs;
 pub mod profile;
 pub mod push_key;
-#[cfg(any(test, target_arch = "wasm32"))]
-pub mod sample;
 pub mod time;
 pub mod ui;
-#[cfg(target_arch = "wasm32")]
-mod web;
 
 #[cfg(test)]
 mod access_tests;
@@ -35,7 +31,5 @@ mod macro_mods_tests;
 mod qa;
 #[cfg(test)]
 mod shots;
-#[cfg(any(test, target_arch = "wasm32"))]
-mod showcase_tests;
 #[cfg(test)]
 pub(crate) mod ui_tests;

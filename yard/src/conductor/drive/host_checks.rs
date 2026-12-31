@@ -71,6 +71,7 @@ impl Conductor<'_> {
         step: Step,
         pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
+        let _position = run_job::PositionGuard::new(ticket.id, facts.placements);
         let host_checks = self.settings().host_checks();
         if host_checks.is_empty() {
             return Ok(());
