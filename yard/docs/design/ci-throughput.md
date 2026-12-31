@@ -348,7 +348,7 @@ The local check runs, on the slot's checkout of the head:
 - the tests of the modules the change touches, chosen from the diff by a script in the repo;
 - every build-script test when `build.rs` or `build_version.rs` changes;
 - the app's live tests when the change touches yard's service or wire types (`yard/src/service`, `yard/src/types`, or the shared identities now defined in `yard/values/src/values/ids.rs`);
-- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes; either deploy test part failing fails the check.
+- the console check when `console/`, `console-api.md` or `app.md` change, the eval unit tests when `eval/` changes, and the Python tests in `deploy/` and `deploy/setup/` when any `deploy/` file changes, on Linux only; either deploy test part failing fails the check.
   CI and the local check run eval through `python3 eval/run_tests.py`: it discovers each `test_*.py` file and runs one process per file, with at most four workers and no more than available cores.
   It runs all files even on failure, reports failed output and the total test count, and fails for no files, a file running no tests, or any failed process.
 
@@ -382,7 +382,7 @@ It is run from the repo root and can be loaded from main with `check = 's="$(git
 The chief changes the live configuration after the replacement lands; a failed `git show` must not pass as an empty check.
 
 The replacement runs repo checks (leak scan, deploy, briefs, fixtures and hermetic), the quarantine bring-back check, app fmt, app clippy for app or console fixture changes, and on a Mac the iOS check and unquarantined app tests for app changes.
-It then runs yard fmt, console checks for console or app/console API documentation changes, eval tests for eval changes, and deploy and setup tests independently for their respective paths.
+It then runs yard fmt, console checks for console or app/console API documentation changes, eval tests for eval changes, and, on Linux only, deploy and setup tests independently for their respective paths.
 Yard clippy runs for Rust, Cargo or migration changes and any deletion or rename; otherwise it reports a skip.
 On Linux, macOS clippy follows the `target_os` and `CHECK_SCOPE=all` conditions below.
 No server tests run.

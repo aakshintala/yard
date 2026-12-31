@@ -1,5 +1,8 @@
 ## 5. The check and its receipt
 
+During a CI wait, queue tracking keeps the pass's first PR read after host checks taking less than ten seconds.
+After host checks taking at least ten seconds it refreshes the PR; a failed refresh leaves no snapshot, and an access-only repo reads none (t-3296).
+
 The local check stays a step yard runs, not something a job reports.
 It runs when an author job ends `done` and the next node is `check`.
 
