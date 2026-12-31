@@ -1,0 +1,11 @@
+# Example user unit for the separate Antigravity trial; not installed by yard.
+[Unit]
+Description=Antigravity chief read-only trial
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/libexec/yard/antigravity-chief.py boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=default.target
