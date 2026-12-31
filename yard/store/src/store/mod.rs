@@ -401,7 +401,7 @@ pub use sends::{LANE, author_side, frame, takes_decisions};
 pub use service::{BrakeSpend, RepoSpends, UnfinishedJob};
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold, SlotWait};
-pub use speed_figures::RequestTallies;
+pub use speed_figures::{AppSpeedFigure, AppSpeedSummary, RequestTallies};
 pub use stale_quarantine::entry_ticket;
 pub use tickets::{
     Effective, ExternalHold, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewExternalHold,

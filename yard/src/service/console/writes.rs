@@ -24,6 +24,8 @@ use crate::types::TicketId;
 pub(crate) enum Target {
     /// `POST /api/app-reports`: the app's report of how it ended.
     AppReport,
+    /// `POST /api/app-speed`: a daily app speed summary.
+    AppSpeed,
     /// `POST /api/topics`: start a thread.
     Open,
     /// `POST /api/works`: open a channel.
@@ -129,6 +131,7 @@ impl Target {
         match rest {
             "topics" => return Some(Target::Open),
             "app-reports" => return Some(Target::AppReport),
+            "app-speed" => return Some(Target::AppSpeed),
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
@@ -784,6 +787,7 @@ pub(crate) fn run(
         }
         Target::Open => open_write(store, roles, triage, body),
         Target::AppReport => app_report_write(store, body),
+        Target::AppSpeed => app_speed_write(store, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
         Target::Title(id) => {
@@ -1044,6 +1048,21 @@ fn decision_refusal(error: StoreError) -> Refusal {
         StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
         error => error.into(),
     }
+}
+
+/// Accept only small, strictly typed daily summaries from a signed-in client.
+fn app_speed_write(store: &Store, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    if body.len() > 16 * 1024 {
+        return Err(Refusal::new(413, "app speed summary is too large"));
+    }
+    let summary: crate::store::AppSpeedSummary = parse(body)?;
+    store
+        .save_app_speed_summary(&summary)
+        .map_err(|error| match error {
+            StoreError::Board(_) => Refusal::new(400, "invalid app speed summary"),
+            other => other.into(),
+        })?;
+    Ok((json!({"ok": true, "text": "Summary taken"}), None))
 }
 
 /// [`run`]'s `Open` write, in its own frame (t-470).
