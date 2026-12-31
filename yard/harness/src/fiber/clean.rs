@@ -371,6 +371,19 @@ mod tests {
     }
 
     #[test]
+    fn doctors_check_passes_a_hub_that_answers_and_refuses_a_stale_socket() {
+        let home = Home::new("answers");
+        let said = || crate::fiber::check_role_home(&home.0, MODEL);
+        // The home's listener is gone and its socket file stayed.
+        let error = said().unwrap_err();
+        assert!(error.contains("no Fiber hub answers"), "{error}");
+        let socket = home.0.join(".fiber/run/hub");
+        fs::remove_file(&socket).unwrap();
+        let _hub = UnixListener::bind(&socket).unwrap();
+        assert_eq!(said(), Ok(()));
+    }
+
+    #[test]
     fn only_the_settings_a_role_needs_are_accepted() {
         let home = Home::new("settings");
         let said = |config: &str| {

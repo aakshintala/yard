@@ -139,3 +139,58 @@ fn run(mut command: Command, limit: Duration) -> Option<ExitStatus> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::net::UnixListener;
+
+    /// The probe reads this process's HOME, so it is asked in a child:
+    /// changing the environment here would race other tests.
+    #[test]
+    fn the_probe_checks_the_fiber_home_for_every_model() {
+        // hermetic: this marker is set for the child launched just below.
+        if std::env::var_os("YARD_TEST_PROBE_HOME").is_some() {
+            let said = |models: &[&str]| {
+                let models: Vec<String> = models.iter().map(|m| m.to_string()).collect();
+                probe("fiber", "true", "/usr/bin:/bin", &models).home
+            };
+            assert_eq!(said(&[]), None);
+            let served = ["fiber/opencode-go/m", "fiber/opencode-go/n"];
+            assert_eq!(said(&served), Some(Ok(())));
+            let second = said(&["fiber/opencode-go/m", "fiber/codex/m"]);
+            let error = second.unwrap().unwrap_err();
+            assert!(error.contains("extensions/opencode"), "{error}");
+            return;
+        }
+        // A short path, for the socket's sake.
+        let home = PathBuf::from(format!("/tmp/yp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let extension = home.join(".fiber/extensions/opencode");
+        fs::create_dir_all(extension.join("providers")).unwrap();
+        fs::write(
+            extension.join("extension.json"),
+            r#"{"name":"github.com/aakshintala/fiber/providers/opencode",
+                "providers":{"opencode-go":[]}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(home.join(".fiber/credentials/opencode-go")).unwrap();
+        fs::write(home.join(".fiber/credentials/opencode-go/label"), "").unwrap();
+        fs::create_dir_all(home.join(".fiber/run")).unwrap();
+        let _hub = UnixListener::bind(home.join(".fiber/run/hub")).unwrap();
+        let result = crate::testing::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::runner::tool::tests::the_probe_checks_the_fiber_home_for_every_model",
+            ])
+            .env("YARD_TEST_PROBE_HOME", "1")
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&home);
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success(), "{out}");
+        assert!(out.contains("1 passed"), "{out}");
+    }
+}
