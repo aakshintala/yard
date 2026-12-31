@@ -131,6 +131,9 @@ pub(crate) struct Row {
     pub(crate) last_at: i64,
     #[serde(default)]
     pub(crate) activity: Vec<super::thread::Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// Who started it.
     #[serde(default)]
     pub(crate) from: Option<String>,

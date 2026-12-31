@@ -115,6 +115,44 @@ fn api_system_gives_each_subscription_its_runway() {
     }
 }
 
+/// Session rows above ten percent are hidden only in the system read.
+#[test]
+fn system_hides_healthy_session_limits() {
+    let world = world("system-session-limits", Duration::from_secs(5));
+    let at = 100 * DAY;
+    feed(
+        &world,
+        at,
+        &[
+            ("a#session", &[11], None),
+            ("b#x:Session", &[10], None),
+            ("c#weekly", &[90], None),
+            ("d#monthly", &[90], None),
+            ("e#other", &[90], None),
+        ],
+    );
+    let system = json_of(&world, "/api/system");
+    let quota = system["quota"].as_array().unwrap();
+    let names: Vec<_> = quota.iter().map(|q| q["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["b x:Session", "c weekly", "d monthly", "e other"]);
+    assert!(
+        world
+            .store
+            .quota_readings()
+            .unwrap()
+            .iter()
+            .any(|r| r.provider == "a#session")
+    );
+    assert_eq!(
+        world
+            .store
+            .quota_history("a", "session", Timestamp(0))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 /// A subscription running out before its reset puts nothing in Inbox: no
 /// entry or alert in `GET /api/needs-you`, nothing added to `GET /api/nav`'s
 /// `needs_you`.

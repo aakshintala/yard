@@ -44,20 +44,21 @@ back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 session-events "" 386 84 720 708 bg=#e0e0e0 ink=#202020
 session-totals "" 402 84 688 24 bg=#e0e0e0 ink=#202020
 - "Done · 9 min · $1.84 · 1 command, 1 failed · 100,000 tokens, 96% read from cache" 402 88 688 20 bg=#e0e0e0 ink=#202020
-session-facts "" 402 120 688 44 bg=#e0e0e0 ink=#202020
+session-facts "" 402 120 688 62 bg=#e0e0e0 ink=#202020
 session-ticket "t-49" 402 124 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events · 1 secret removed" 435 124 655 40 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:20" 402 186 66 12 bg=#e0e0e0 ink=#808080
-- "Instructions" 476 182 74 20 bg=#e0e0e0 ink=#202020
-- "Build t-49" 558 182 511 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:20" 402 220 66 12 bg=#e0e0e0 ink=#808080
-- "I will read the parser first, then add the narrow fix." 402 236 688 22 bg=#e0e0e0 ink=#202020
-command-2 "" 402 270 688 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
-- "10 Dec 15:20" 402 280 66 12 bg=#e0e0e0 ink=#808080
-- "Ran cargo test parser" 476 276 548 20 bg=#e0e0e0 ink=#202020
-- "Failed" 1033 276 36 20 bg=#e0e0e0 ink=#a04040
-- "10 Dec 15:23" 402 314 66 12 bg=#e0e0e0 ink=#808080
-- "Context compacted · 180,000 tokens before, 42,000 after" 476 314 299 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:29" 402 338 66 20 bg=#e0e0e0 ink=#808080
-- "Ended" 476 338 39 20 bg=#e0e0e0 ink=#202020
-- "DONE" 523 338 37 20 bg=#e0e0e0 ink=#606060
+- "selected machine box · actual machine unknown · no pending delivery · generation unknown · account unknown" 402 170 688 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:20" 402 204 66 12 bg=#e0e0e0 ink=#808080
+- "Instructions" 476 200 74 20 bg=#e0e0e0 ink=#202020
+- "Build t-49" 558 200 511 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:20" 402 238 66 12 bg=#e0e0e0 ink=#808080
+- "I will read the parser first, then add the narrow fix." 402 254 688 22 bg=#e0e0e0 ink=#202020
+command-2 "" 402 288 688 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
+- "10 Dec 15:20" 402 298 66 12 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 476 294 548 20 bg=#e0e0e0 ink=#202020
+- "Failed" 1033 294 36 20 bg=#e0e0e0 ink=#a04040
+- "10 Dec 15:23" 402 332 66 12 bg=#e0e0e0 ink=#808080
+- "Context compacted · 180,000 tokens before, 42,000 after" 476 332 299 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:29" 402 356 66 20 bg=#e0e0e0 ink=#808080
+- "Ended" 476 356 39 20 bg=#e0e0e0 ink=#202020
+- "DONE" 523 356 37 20 bg=#e0e0e0 ink=#606060

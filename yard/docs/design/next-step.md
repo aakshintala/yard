@@ -344,7 +344,7 @@ A comment or label therefore does not throw work away, and a hold or park always
 Limits of this:
 
 - An outside fact cannot be read again inside a transaction. The guards at the outside system stay for that: the head pinned in the merge call, the expected head in the push.
-- An outside act is recorded before it is sent (`MergeSent`), so a crash leaves a question to read back, not a second act. `restart-audit.md` owns the known gaps; this design closes none of them.
+- An outside act is recorded before it is sent (`MergeSent`), so a crash leaves a question to read back, not a second act. `open-findings.md` lists the known gaps; this design closes none of them.
 - Three refusals in a row for one ticket give a wait until the next tick, and a count that is reported. It never spins.
 - A guard checks the decision; it does not choose another. A guard that would pick a different step belongs in `decide`.
 

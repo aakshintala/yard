@@ -339,6 +339,19 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     /// How far under the picker's foot, in points, its shadow still shades a text's background.
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
+        "ticket-action-date",
+        "ticket-action-merge",
+        "ticket-action-wont-do",
+        "ticket-action-duplicate",
+        "ticket-action-split",
+        "ticket-action-abandoned",
+        "ticket-action-input",
+        "ticket-action-into",
+        "ticket-action-running",
+        "ticket-action-cancel",
+        "ticket-action-save",
+        "ticket-action-confirm",
+        "ticket-action-line",
         "ticket-pick-input",
         "ticket-pick-save",
         "ticket-pick-cancel",
@@ -378,6 +391,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "sheet-id",
         "file-bar",
         "file-name",
+        "file-save",
         "file-browser",
         "file-body",
         "file-text",

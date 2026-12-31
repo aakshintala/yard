@@ -137,6 +137,7 @@ fn sign_in(driver: Driver) -> &'static [&'static str] {
         Driver::Claude => CLAUDE_SIGN_IN,
         Driver::Grok => GROK_SIGN_IN,
         Driver::Antigravity => ANTIGRAVITY_SIGN_IN,
+        Driver::Pi => &[],
         // Its sessions are signed in by the hub.
         Driver::Fiber => &[],
     }

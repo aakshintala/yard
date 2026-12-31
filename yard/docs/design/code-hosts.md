@@ -12,7 +12,7 @@ What is settled:
 - A code host is compiled into yard's own code. Nothing is loaded at run time.
 - Every change goes through a pull request, or what the host calls one. Yard never merges without one.
 - A repo without CI is allowed, and its settings say so (section 4, "A repo with no CI").
-- The interface has one identity: yard's account on the host. Today's two GitHub Apps stay a matter inside the GitHub adapter until yard moves to one App.
+- The interface has one identity: yard's account on the host. Whether that is one GitHub App or two is a matter inside the GitHub adapter: two today, one or two once identities.md section 5, "One App in place of two", is built. With one App the adapter posts a verdict (`post_verdict`) with a token of its own that no `host_token` call can give.
 
 Words used here:
 
@@ -290,7 +290,7 @@ Both readers take newest tries only, so neither meets `Unknown`.
 
 Other types keep their names: `OpenPr`, `PrSnapshot`, `PrState`, `CheckState`, `PrWait`, `PrRead`, `MergeMethod`, `Squash`, `Issue`, `IssueComment`, `NewIssue`. `BaseCi`, `CommitCi`, `Rerun`, `Reruns` and `FailedRuns` become answers of yard's rules and move to `judge.rs`.
 
-Three rules the paper check added:
+Three rules:
 
 - **Draft is a flag, never part of a title.** GitLab and Forgejo mark a draft with a prefix on the title. The adapter adds and removes it, and yard never sees it.
 - **A close reason and who closed an issue are optional facts.** Where a host does not give one, yard records nothing for it.
@@ -368,11 +368,11 @@ Turning it on or off needs the owner's yes, in either direction (repo-policy.md 
 | `config/repo.rs`, `store/overrides.rs`, `conductor/workflow_edit.rs`, `conductor/drive/filing.rs`, `ports/git/live/{plumbing,port}.rs` | `.github/workflows` comes from it |
 | `app/src/ui/links.rs`, `app/src/ui/ticket.rs` | `GET /api/nav` gives each repo's link shapes, and the app builds links from them. An app that finds none uses GitHub's, so app and service can update in either order |
 
-`git grep -l github.com origin/main -- app yard/src` lists 61 files. The rest are the GitHub adapter itself, tests, examples in comments, and names such as `github.comments` that the pattern also matches. The app's `Cargo.toml` and its Rune scripts name the address of a dependency, which is not the code host and stays.
+The app's `Cargo.toml` and its Rune scripts name the address of a dependency, which is not the code host and stays.
 
 ### Credentials for git
 
-`yard credential` already has a neutral name and answers git for one address. That address comes from `HostAddresses`. The token comes from `host_token`: `Read` for a review lane, `Write` for a push, `WriteCi` for a push that changes CI definitions, which today only a grant gives. identities.md section 5 owns who may ask for which.
+`yard credential` already has a neutral name and answers git for one address. That address comes from `HostAddresses`. The token comes from `host_token`: `Read` for a review lane, `Write` for a push, `WriteCi` for a push that changes CI definitions, which today only a grant gives. identities.md section 5 owns who may ask for which; none of them can write a commit status or a check result.
 
 ### Config
 
@@ -652,8 +652,8 @@ The five under `ports/code_host/` are new. The fake and the redacting wrapper mo
 
 ## 9. Open
 
-- Decided (D-1994-1): a repo with `no_ci` may not be the one `[service] own_repo` names, and may be the `[tools]` repo (section 4, "A repo with no CI").
-- Decided (D-1994-1): a bug in a `no_ci` repo proves its fix by a run on one of yard's hosts, never by a CI job (review-rounds.md section 2c).
+The decided `no_ci` rules are in [section 4](#a-repo-with-no-ci) and [review-rounds.md section 2c](review-rounds.md#2c-a-bug-that-reproduces-only-where-the-local-check-does-not-run).
+
 - UNVERIFIED: that a GitLab status posted by yard (`post_verdict`) shows as a pipeline of its own. If it does, that adapter must leave such pipelines out of `runs`, or yard would wait on itself.
 - UNVERIFIED: that each of the three hosts compares the expected head when it performs the merge, not only when it takes the request. A late merge is harmless, and moving the head stops one, only if so (section 1).
 - UNVERIFIED: that GitLab's count of replaced jobs gives a steady attempt number when two retries overlap.

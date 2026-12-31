@@ -44,6 +44,11 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
+A host check reuses its registered scratch checkout. If its scratch path is
+present but is not a registered worktree, yard removes that path and makes a
+fresh checkout at the requested commit; a symlink at the path is removed,
+not followed, and nothing outside the scratch path is removed (t-3253).
+
 ### Role access without factory work
 
 `access_only = true` on a repo's table grants its role the same tokens and
@@ -115,7 +120,7 @@ Yard's own repo is to set `open_pr_limit = 25` through its operating setting aft
 | `failure_group_hours` | `24` | The window, in hours, within which one test failing on two or more of the repo's tickets alerts the repo's role once (pipeline.md, "One failure on many tickets"). A failure known only by its job's name does not count. A day covers a day's runs, overnight included, and one alert per test per day is not noise. The key changes with `yard config reload` |
 | `required_checks` | `[]` | Names of the checks a pushed head must have before CI counts as green (section 4) |
 | `no_ci` (not built) | `false` | `true` says this repo has no CI, so an empty check list passes the CI wait and the merge step. Refused at config load with a non-empty `required_checks`, with `ci_verdict`, or on the repo `[service] own_repo` names (code-hosts.md section 4, "A repo with no CI") |
-| `added_checks` (not built) | `[]` | Checks a role added to `required_checks`, each `{ name, decision }`. A pushed head must have both lists' (repo-policy.md section 3). Refused with `no_ci` |
+| `added_checks` | `[]` | Checks a role added, each `{ name, decision }`; required alongside `required_checks`. Load refuses blank or duplicate names, names in `required_checks`, and a nonempty list with `ci_verdict` (repo-policy.md section 3) |
 | `review` (not built) | none: `[models] review_family` | `"different"`, `"prefer_different"` or `"off"`: whether a change is reviewed, and by another model family (repo-policy.md section 1) |
 | `merge_approval` (not built) | `"none"` | `"owner"`: each merge waits for the owner's press on a card (repo-policy.md section 4) |
 | `on` (not built) | `true` | `false`: a repo still being added; no ticket of it starts (repo-add.md section 3) |
@@ -169,7 +174,7 @@ A job kind's brief puts its static text first and its variable parts last, so tw
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `slot-kept.md` | The end of a model job's brief, and of what a resumed session is sent, when a build slot is kept for the job because the ticket waited for one (worker.md section 6, Slot order): run the build or test it was waiting for before reading further (t-2493) | none |
 | `cards.md` | Nothing: three worked cards a role reads by path. `improve.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
-| `grilling.md`, `codebase-design.md`, `splitting-work.md` | Nothing: methods a role reads by path when it starts that work. `activation.md` names them and the directory where it says `{{methods}}` (roles.md, section 6). Sources in `briefs/methods/` | none |
+| `brainstorming.md`, `grilling.md`, `codebase-design.md`, `splitting-work.md` | Nothing: methods a role reads by path when it starts that work. `activation.md` names them and the directory where it says `{{methods}}` (roles.md, section 6). Sources in `briefs/methods/` | none |
 | `cheaper-run.md` | The end of the brief of a role's run on another model than the role's `model` (roles.md section 10, "The model of a session"). Read from `[jobs] briefs` alone, as the next two rows are | none |
 | `owner-thread-run.md`, `thread-moved.md` | The first ends the brief of a cheaper run in an owner's thread, after `cheaper-run.md`; the second gives the run on `model` what cheaper runs posted there (roles.md section 10, "Owner threads"). | none |
 | `hand-over-message.md` | After a message sent into such a run that needs `model` (roles.md section 10, "Boundaries"). | none |
@@ -430,6 +435,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
 | `src/conductor/event.rs`, `check.started` | Adds `slot` |
 | contracts.md Config and Service (t-917) | `[[repos.<name>.host_checks]]`; the `merge` wait cause `host_check`; `yard status` `host_check[]` |
+| `src/ports/git/mod.rs`, `Git::scratch_checkout` (t-3253) | Reuse a registered scratch checkout; replace an unregistered path without following a symlink |
 | contracts.md Config and Service (t-1228) | `merge_check` refuses an added or changed quarantine entry naming a closed ticket or its own; `yard status` `stale_quarantine[]` |
 | contracts.md Config (t-1065) | The close removes a host check's worktrees on its host, `after_merge.check_worktree_removed`; the sweep at registration and at start |
 | contracts.md Config (t-1121) | The in-process sweep starts at the first tick, at most 20 removals a tick |

@@ -78,6 +78,9 @@ pub(crate) struct Unread {
     /// Jobs started by this thread, and pick-ups (not drawn as activity).
     #[serde(default)]
     pub(crate) activity: Vec<super::thread::Activity>,
+    /// Where each role taking part is to run and runs, for this thread.
+    #[serde(default)]
+    pub(crate) role_machines: Vec<super::machines::InThread>,
     /// The newest post's id.
     #[serde(default)]
     pub(crate) last_id: Option<u64>,

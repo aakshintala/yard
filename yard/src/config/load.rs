@@ -48,6 +48,8 @@ pub enum ConfigError {
     Template { path: PathBuf, message: String },
     #[error("config {path}: {message}")]
     Roles { path: PathBuf, message: String },
+    #[error("config {path}: {message}")]
+    Repos { path: PathBuf, message: String },
 }
 
 /// Names that are not roles: the owner, yardd's own uid and every
@@ -185,7 +187,7 @@ impl Config {
     pub fn remote(&self, host: &str) -> bool {
         self.hosts
             .get(host)
-            .is_some_and(|host| host.worker_token.is_some())
+            .is_some_and(|host| host.worker_token.is_some() || host.rented.is_some())
     }
 
     /// Whether `yardd` starts some job as its own child: the service host,
@@ -523,7 +525,7 @@ impl Config {
         let floor_gb = self
             .hosts
             .values()
-            .filter(|host| host.worker_token.is_none())
+            .filter(|host| host.worker_token.is_none() && host.rented.is_none())
             .flat_map(|host| &host.disks)
             .filter(|disk| dir.starts_with(&disk.path))
             .max_by_key(|disk| disk.path.components().count())
@@ -667,6 +669,7 @@ impl Config {
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
         let (text, role_files) = with_role_files(&text, path, &base.join(ROLES_DIR))?;
+        let text = repos_d::join(&text, path, &base.join("repos.d"))?;
         let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
@@ -783,6 +786,8 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            repo.check_policy()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.check_form()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.import.check().map_err(|error| {
@@ -961,6 +966,7 @@ impl Config {
             base,
         )
         .map_err(serde::de::Error::custom)?;
+        super::rentals::validate_lane_hosts(&mut config, base).map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -1759,7 +1765,7 @@ pub(super) fn check_reserve(
 /// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
 /// Read as key spans, so a comment on a header or any valid TOML spelling of
 /// the key does not change the order.
-fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+pub(super) fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
     type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
     struct Tables {
