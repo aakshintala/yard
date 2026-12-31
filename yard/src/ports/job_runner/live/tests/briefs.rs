@@ -88,7 +88,8 @@ fn every_author_brief_ends_through_the_tool_and_its_examples_pass_its_form() {
             .skip(1)
             .map(|rest| &rest[..rest.find("```").unwrap()])
             .collect();
-        assert!(examples.len() <= 2, "{name}");
+        // One per verdict in the diagnosis brief.
+        assert!(examples.len() <= 3, "{name}");
         for example in examples {
             let checked = crate::store::validate(node, "done", example.trim());
             assert!(checked.is_ok(), "{name}: {example}: {checked:?}");

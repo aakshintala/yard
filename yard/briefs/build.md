@@ -19,6 +19,7 @@ The entire JSON form, including field names and punctuation, must be at most 16,
 - `check`: at most 5 lines, each a command with the result to expect (`<test command> widget` passes 3 tests), or a thing to look at with what it should show. "Run the tests" is not one. It names each test you ran, with its command and result, and the test for any new behaviour that needs one, or why none is needed; a test that also fails on main is named with that said.
 - `left_out`: what the ticket asks for that you did not do, and why; `""` when nothing. When a refused command was not needed and you carried on without it, also say here what it left out of the branch, and why.
 - `weakened`: each test you deleted, skipped or made assert less, and why; `"none"` when none.
+- `failing_test` and `failure_line`, one line each: the test you saw fail before the fix, and the line it failed with. Required when the Diagnosis section says the bug was never reproduced; otherwise leave them out.
 - Optional, each one string, never a list: `approach` (how the change works, at most 20 lines), `rejected` (approaches you tried or weighed and dropped, and why), `traps` (what misled you, for the next job), `state` (anything left half done).
 
 `question`, when you cannot go on without an answer no doc gives: `question` (the question), `kind` (`design`, `process` or `tools`) and `checked` (what you read before asking).

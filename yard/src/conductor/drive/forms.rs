@@ -273,6 +273,26 @@ pub(super) fn with_diagnosis(
             }
             format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
         }
+        Some(Diagnosis::Unreproduced {
+            cause,
+            file,
+            line,
+            explains,
+            tried,
+        }) => format!(
+            "\n\n## Diagnosis\n\nThis bug was never reproduced: its cause was found by reading \
+             the code.\n\nCause: `{file}:{line}`: {cause}\n\nWhy that line gives the reported \
+             behaviour: {explains}\n\nTried, to reproduce it:\n{}\n\n{}",
+            tried
+                .iter()
+                .map(|entry| format!("- {entry}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            match ask_test {
+                true => ASK_UNREPRODUCED_TEST,
+                false => UNREPRODUCED_KEEP,
+            }
+        ),
         _ if ask_test => format!("\n\n## Diagnosis\n\n{}", ASK_TEST.replace("{seen}", "")),
         _ => String::new(),
     };
@@ -299,6 +319,26 @@ const ASK_TEST: &str = "The diagnosis wrote no test.{seen} Before any fix, write
     If no test can show the bug, make no test commit and say why, in one or two sentences, on \
     one line of your form's `left_out` that starts `Why no test:`. Never make an empty commit, \
     or one of a test that does not fail without the fix, to fill the place.";
+
+/// What an author with no failing test yet is told on a bug that was never
+/// reproduced (review-rounds.md, section 2e).
+const ASK_UNREPRODUCED_TEST: &str = "Before any fix, write a test that fails because of that \
+    cause, run it and see it fail, then commit it alone with `git commit`: this one commit is \
+    yours to make, and the rest of your change stays uncommitted. This overrides the build or \
+    fix brief's instruction to leave changes uncommitted for that one commit only. Include only \
+    the failing test and any seam it needs, never the fix. If the branch already holds that \
+    commit, or an existing test already fails because of the cause, make no test-only commit \
+    and make that test pass. A build's `done` form names the test in `failing_test` and the \
+    line it failed with before the fix in `failure_line`, one line each, and is refused without \
+    them; a fix job names both in `check`. A test that passes before the fix is no failing \
+    test. If no test can be made to fail, or it can fail only on another host, make no fix and \
+    end `blocked` with kind `other`, saying in `details` what you tried. A `Why no test:` line \
+    in `left_out` is refused on this ticket.";
+
+/// What an author whose branch has its failing test is told on such a bug.
+pub(super) const UNREPRODUCED_KEEP: &str = "This bug was never reproduced before its build: \
+    keep the test that failed before the fix, and do not weaken it. A `Why no test:` line in \
+    `left_out` is refused on this ticket.";
 
 /// The node of the author's job `spec` starts, whose form it ends with
 /// through `yard job end`: `repair` for a check repair and `merge` for a
@@ -360,6 +400,13 @@ pub(super) fn diagnosis_of(form: &serde_json::Value) -> Option<Diagnosis> {
                 test_patch: None,
             })
         }
+        "unreproduced" => Some(Diagnosis::Unreproduced {
+            cause: text(&form["cause"])?,
+            file: text(&form["file"])?,
+            line: form["line"].as_u64()?,
+            explains: text(&form["explains"])?,
+            tried: strings(&form["tried"]),
+        }),
         "not_found" => {
             let ruled_out = strings(&form["ruled_out"]);
             (!ruled_out.is_empty()).then_some(Diagnosis::NotFound { ruled_out })

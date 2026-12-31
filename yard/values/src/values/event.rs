@@ -88,12 +88,14 @@ pub enum Event {
     },
     /// The diagnosis ran. `report` is where the job's text is; it is not read.
     /// The rest is the verdict of the diagnosis's form (`yard job end`,
-    /// `docs/design/pipeline.md` section 3): `verdict` (`confirmed` or
-    /// `not_found`); for `confirmed`, `file`, `line`, `test` and `command` (at
-    /// least one of the two), `local` and `ci_job`, and `written` (`true`,
+    /// `docs/design/pipeline.md` section 3): `verdict` (`confirmed`,
+    /// `not_found` or `unreproduced`); for `confirmed`, `file`, `line`, `test`
+    /// and `command` (at least one of the two), `local` and `ci_job`, and `written` (`true`,
     /// absent otherwise) and `test_patch` when the diagnosis wrote its test;
-    /// for `not_found`, `ruled_out` (never empty). Each is absent where the
-    /// verdict has none. A record with no `verdict` (from before verdicts)
+    /// for `not_found`, `ruled_out` (never empty); for `unreproduced`, `cause`,
+    /// `file`, `line`, `explains` (why that line gives the reported behaviour)
+    /// and `tried` (each attempt to reproduce it, never empty). Each is absent
+    /// where the verdict has none. A record with no `verdict` (from before verdicts)
     /// reads as `confirmed` (`docs/design/review-rounds.md`, section 2a).
     ///
     /// `test_patch` is the worktree's diff against its head, untracked files
@@ -105,9 +107,13 @@ pub enum Event {
     /// `yard job end` refuses, naming the field, a confirmed verdict with no
     /// `cause`, `file`, `line`, `reproduce.local` or neither `reproduce.test`
     /// nor `reproduce.command`, a `reproduce.written` other than `true`, or a
-    /// `written` one with no `test` or a non-null `command`, and a not-found
-    /// one with an empty `ruled_out`. A build after a confirmed verdict is told
-    /// the file, line and reproduction and that the reproduction must pass
+    /// `written` one with no `test` or a non-null `command`, a not-found
+    /// one with an empty `ruled_out`, and an unreproduced one with no `cause`,
+    /// `file`, `line`, `explains` or `tried`, or with `reproduce` or
+    /// `ruled_out`; `explains` and `tried` are refused with the other two. A
+    /// build after an unreproduced verdict is told all five fields and that the
+    /// bug was never reproduced, with no park between. A build after a
+    /// confirmed verdict is told the file, line and reproduction and that the reproduction must pass
     /// (review-rounds.md, section 2a), and the `test_patch` with "The diagnosis
     /// wrote this test and saw it fail. Keep it and make it pass; do not weaken
     /// it." (section 2e), after the conductor commits that patch by itself, then
