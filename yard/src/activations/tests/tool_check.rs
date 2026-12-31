@@ -81,11 +81,7 @@ impl Tool {
     }
 
     pub(super) fn open(&self, key: &str) -> bool {
-        self.h
-            .store
-            .open_card_for(key, None, true)
-            .unwrap()
-            .is_some()
+        self.h.store.open_card_for(key, true).unwrap().is_some()
     }
 
     pub(super) fn runs(&self) -> usize {

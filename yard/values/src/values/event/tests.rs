@@ -35,6 +35,32 @@ fn an_event_is_stored_as_its_name_and_a_payload_object() {
         json!({"job": 7, "commit": "c2", "round": 1, "node": "fix", "outcome": "done"})
     );
     assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+
+    // The only current evidence note reports a finding not sent to the fix.
+    let note = |case: &str| {
+        row(
+            "fix.done",
+            json!({"job": 7, "commit": "c2", "round": 1,
+                   "evidence_notes": [{"finding": 3, "case": case}]}),
+        )
+    };
+    let Event::Fixed {
+        evidence_notes,
+        report,
+        ..
+    } = Event::from_row(&note("not_sent")).unwrap()
+    else {
+        panic!("not a fix event");
+    };
+    assert_eq!(report, None);
+    assert_eq!(evidence_notes[0].finding, FindingId(3));
+    assert_eq!(
+        evidence_notes[0].case,
+        super::super::evidence::Case::NotSent
+    );
+    for obsolete in ["repeated", "cut", "empty"] {
+        assert!(Event::from_row(&note(obsolete)).is_err(), "{obsolete}");
+    }
 }
 
 /// A CI failure and a suspected flake are stored and read back; a

@@ -502,8 +502,7 @@ pub enum Event {
     /// last commit the record pushed. `rewritten` is true when `commit` does
     /// not descend from `from` (taken with `yard adopt --rewritten`), false
     /// when it does, with or without the flag; `abandoned` is `from` when
-    /// `rewritten` is true, the commit the rewrite left behind, else null. A
-    /// record written before t-639 has neither, read as false and null. The
+    /// `rewritten` is true, the commit the rewrite left behind, else null. The
     /// console's Activity shows a rewritten adoption as `Adopted a rewritten
     /// branch at <commit>; <old> abandoned`.
     ///
@@ -519,7 +518,6 @@ pub enum Event {
         commit: CommitSha,
         by: String,
         note: String,
-        #[serde(default)]
         rewritten: bool,
         #[serde(default)]
         abandoned: Option<CommitSha>,
@@ -957,10 +955,8 @@ pub enum Event {
     /// first, each with its claim. Nothing parks on them. `evidence_notes` name
     /// each entry of the form's `evidence` not kept as given, as `finding` and
     /// `case`: `not_sent`, a finding the job was not sent, which is ignored.
-    /// Absent when empty. Records from before forms also hold `repeated`, `cut`
-    /// and `empty`, from the `EVIDENCE` blocks of the fix's text. The verify
-    /// brief shows each beside its finding, and under `## Evidence notes` when
-    /// the finding is not an open one.
+    /// Absent when empty. The verify brief shows each beside its finding, and
+    /// under `## Evidence notes` when the finding is not an open one.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -1487,9 +1483,8 @@ pub enum Event {
     /// `yard job stop --why` (or `job cancel`) stopped the job `job`, which had
     /// not ended. `head` and `uncommitted` are the worktree's head and the
     /// paths of its uncommitted files, read before the stop (absent and empty
-    /// when it has no worktree; records from before ticket 17 carry none of
-    /// these). Appended by yardd before the stop, not by the conductor, which
-    /// sends the role that takes the `stopped` park (flywheel unless a `parks`
+    /// when it has no worktree). Appended by yardd before the stop, not by the
+    /// conductor, which sends the role that takes the `stopped` park (flywheel unless a `parks`
     /// list holds `stopped`) a `report` with `why` unless that role stopped it.
     /// A close's own stop records `why` `ticket closed` and sends no report; it
     /// appends the event before it stops the job, and not again for a job that
@@ -1937,13 +1932,6 @@ impl Event {
         };
         let mut event: Event =
             serde_json::from_value(json!({ "name": row.name, "payload": payload }))?;
-        // An older `unparked` kept a bare unpark's reason as `why`; it reads
-        // as the `ruling` (console-api.md, "A ruling"), with no migration.
-        if let Event::Unparked { ruling, why, .. } = &mut event
-            && ruling.is_none()
-        {
-            *ruling = why.take();
-        }
         // The default pipeline's node is what a record with none reads as.
         match &mut event {
             Event::Reviewed { kind, node, .. }

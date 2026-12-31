@@ -56,6 +56,15 @@ fn a_recovered_build_keeps_the_node_it_was_sent_for_when_the_config_renamed_it()
     ] {
         append(&world, ticket, &event);
     }
+    // The original build had recorded its starting head before its job.
+    world
+        .store
+        .append_event(
+            ticket,
+            "build.baseline",
+            &serde_json::json!({"head": "base"}),
+        )
+        .unwrap();
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let asked = world
         .store
@@ -111,6 +120,15 @@ fn a_build_reattached_to_after_a_rename_keeps_the_node_it_was_sent_for() {
     ] {
         append(&world, ticket, &event);
     }
+    // The original build had recorded its starting head before its job.
+    world
+        .store
+        .append_event(
+            ticket,
+            "build.baseline",
+            &serde_json::json!({"head": "base"}),
+        )
+        .unwrap();
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let asked = world
         .store
