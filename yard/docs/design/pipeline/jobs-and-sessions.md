@@ -39,12 +39,12 @@ The outcomes of an author-side job:
 - `blocked`: the job cannot go on and no answer would help: a guard refused a command the job needs, the host failed, main is red.
   A refused command the job does not need (tidying, say) does not end `blocked`: the job carries on without it, names what it left out in `left_out` (build, fix, repair) or `traps` (diagnose, merge), and ends as it otherwise would.
   A skipped test or check is never "not needed": a job that cannot prove its change ends `denied`.
-  Exception: a build or fix records a refused final format, lint or scan in `left_out` and ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head (parks.md, `denied`).
+  Exception: a build or fix records a refused final format, lint or scan in `left_out` and ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head (parks.md, `denied`). A refused test whose only failure is the sandbox refusing a Unix socket also goes in `left_out`, when a dry run of the local check on the branch's files lists its suite (t-3445).
   The form's `blocked` field holds the kind (`denied`, `environment`, `flake`, `main_red`, `other`) and its details, which today are text after `STATUS: BLOCKED`.
   A `denied` also gives `command`, `cwd` and `refused`, each required, as today's `STATUS: BLOCKED denied:` line does.
   The park reasons are today's.
 - A merge repair likewise records a refused final format, lint or scan, including one refused in an earlier job of the session, in `traps`, commits the merge and ends as otherwise.
-  A refused test still ends `denied`, except one whose only failure is the sandbox refusing a Unix socket when the local check's dry run lists the suite that runs it: the merge names the test and its error line in `traps` and commits, and the local check runs it on the merged head (t-3445); the local check runs lint on the merged code before push (t-2954).
+  A refused test still ends `denied`, except one whose only failure is the sandbox refusing a Unix socket when a dry run of the local check, given the files the merged head changes against main, lists the suite that runs it: the merge names the test and its error line in `traps` and commits, and the local check runs it on the merged head (t-3445); the local check runs lint on the merged code before push (t-2954).
 - Both `question` and `blocked` also take `summary`, required: one line of at most 80 bytes saying what stopped the job, which leads the stop's notice (console-api.md, "A stop's notice").
   A blank one, one over 80 bytes and one holding a newline are refused with the rule.
 
