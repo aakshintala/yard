@@ -74,6 +74,24 @@ fn named_times(record: &[String], name: &str) -> usize {
 }
 
 #[test]
+fn a_fix_ci_brief_bounds_a_large_log_without_losing_its_assertion() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let log = format!(
+        "{}\nthread 'ui_tests::drawing' panicked: golden drawing differs\n{}\ntest ui_tests::drawing ... FAILED\n",
+        "ordinary output\n".repeat(34_000),
+        "ordinary output\n".repeat(34_000),
+    );
+    world.code_host.add_failed_log(&sha("c1"), "ci", &log);
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("golden drawing differs"));
+    assert!(brief.len() < 120_000, "brief has {} bytes", brief.len());
+}
+
+#[test]
 fn a_fix_ci_brief_keeps_an_early_nextest_assertion() {
     let world = World::new();
     let ticket = failed_after_rerun(&world);
