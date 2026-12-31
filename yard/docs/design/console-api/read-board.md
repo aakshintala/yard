@@ -259,6 +259,7 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `question.recommendation` | string | The recommendation and why | question body |
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
 | `posts[].revision`, `posts[].edited` | integer, bool | Revision starts at 1; `edited` is true after an edit. Text and other existing fields keep their shapes | posts.revision |
+| `posts[].page_text`, `posts[].page` | string or null, bool | The plain form of the post's page as it was added to `text` or the question's `context`, and whether the page itself can be fetched (board.md, A post's page) | post_pages |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |
 | `posts[].text` | string | The post. For a question's root, its title; for a standing topic's root, `""` (its note is hidden) | posts.body |
 | `posts[].repo` | string or null | The `<owner>/<name>` a repo decision names; `null` on every other post. The app reads a bare `PR #<n>` in a thread with no ticket against it (app.md, Links in a post) | posts.repo |

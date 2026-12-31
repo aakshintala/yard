@@ -95,6 +95,8 @@
       "detail": null,
       "card_rule": false,
       "card": null,
+      "page": false,
+      "page_text": null,
       "card_text": null,
       "card_answer": null,
       "headline": "Create the 22 eval repos now?",

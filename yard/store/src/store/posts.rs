@@ -1046,6 +1046,8 @@ mod nav;
 pub use nav::TopicNav;
 mod pages;
 pub use pages::TopicPage;
+mod post_page;
+pub use post_page::{FILLED_PAGE_BYTES, FilledPage};
 mod recent;
 mod rows;
 mod topics;

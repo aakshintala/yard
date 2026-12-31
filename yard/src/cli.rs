@@ -96,6 +96,7 @@ pub(crate) mod command_forms;
 mod outside;
 pub use outside::OutsideCommand;
 mod post_edits;
+mod post_page;
 mod post_refs;
 mod report;
 pub(crate) use post_edits::PostEditArgs;
@@ -1098,17 +1099,7 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
         command: PageCommand::Check { file } | PageCommand::Fill { file, .. },
     } = &mut command
     {
-        let mut bytes = Vec::new();
-        std::fs::File::open(&*file)
-            .map_err(CliError::Body)?
-            .take(512 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(CliError::Body)?;
-        if bytes.len() > 512 * 1024 {
-            return Err(CliError::Usage("$: file exceeds 512 KiB".into()));
-        }
-        stdin = String::from_utf8(bytes)
-            .map_err(|e| CliError::Usage(format!("$: invalid UTF-8: {e}")))?;
+        stdin = post_page::read(file)?;
         *file = PathBuf::from("-");
     }
     if let Command::Page {
@@ -1200,6 +1191,11 @@ fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request
             std::fs::read_to_string(&path)
                 .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
         );
+    }
+    if let Command::Post(PostArgs { page, .. }) = &mut command
+        && let Some(path) = page.file.take()
+    {
+        page.body = Some(post_page::read(&path)?);
     }
     let file = match &mut command {
         Command::Outside {

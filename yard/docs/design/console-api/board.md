@@ -55,6 +55,21 @@ An unedited post returns `[]`; a missing post returns 404.
 `yard read --id <post> --history` reads the same history without changing read or pickup state.
 The store records each edit atomically as `post.edited` (contracts.md, Board).
 
+### A post's page
+
+A role's message or question may carry a page (pages.md, "A page on a post").
+An app that draws no pages needs no change: `GET /api/topics/{id}` puts the plain form inside the fields it already draws.
+
+- On a message, `posts[].text` is the post's text, a blank line and the plain form; on a question, the plain form is the last entry of `context`.
+  It stands in a Markdown `text` code block, so its lines and marks show as they are.
+- `posts[].page_text` is that block exactly as it was added, or null for a post with no page, so an app that draws the page can leave it out.
+- `posts[].page` is true when the post has a page to fetch.
+  It is false with no page, and on every post while `service.pages` is off.
+
+`GET /api/posts/{id}/page` returns the filled page (JSON v1, with `filled_at`) as it was posted.
+It uses the normal reader authorization, and answers 404 for a missing post, a post with no page, or any post while `service.pages` is off.
+Thread lists carry neither field and read no page data.
+
 ### Kinds
 
 | Kind | Rule |

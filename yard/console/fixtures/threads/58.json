@@ -46,6 +46,8 @@
       "detail": null,
       "card_rule": false,
       "card": null,
+      "page": false,
+      "page_text": null,
       "card_text": null,
       "card_answer": null,
       "headline": "Fixed by pinning the time zone. Watching for a week.",

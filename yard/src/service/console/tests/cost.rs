@@ -71,6 +71,7 @@ struct Fixture {
     ticket: TicketId,
     session: i64,
     topic: i64,
+    paged: i64,
     file: i64,
     /// The body of the last request measured.
     answer: Vec<u8>,
@@ -182,6 +183,22 @@ impl Fixture {
                 .unwrap()
                 .id;
         }
+        let paged = store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "with a page".into(),
+            })
+            .unwrap();
+        let page = crate::store::FilledPage {
+            json: json!({"v": 1, "title": "Cost", "parts": []}),
+            text: "Cost".into(),
+        };
+        store.put_page(&paged, &page).unwrap();
+        let paged = paged.id;
         store
             .set_picture(
                 "owner",
@@ -221,6 +238,7 @@ impl Fixture {
             ticket: live,
             session,
             topic,
+            paged,
             file,
             answer: Vec::new(),
         }
@@ -243,6 +261,7 @@ impl Fixture {
             Route::File => format!("/api/files/{}", self.file),
             Route::FileText => format!("/api/files/{}/text", self.file),
             Route::PostHistory => format!("/api/posts/{}/history", self.topic),
+            Route::PostPage => format!("/api/posts/{}/page", self.paged),
             Route::Topic => format!("/api/topics/{}", self.topic),
             Route::Reports => "/api/reports?range=week".into(),
             Route::Search => "/api/search?q=zebra".into(),

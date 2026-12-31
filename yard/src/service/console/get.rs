@@ -57,6 +57,7 @@ routes! {
     Picture => "/api/pictures/{name}",
     Viewer => "/files/{id}",
     PostHistory => "/api/posts/{id}/history",
+    PostPage => "/api/posts/{id}/page",
     Topic => "/api/topics/{id}",
 }
 
@@ -301,6 +302,7 @@ impl Console {
             | Route::Picture
             | Route::Viewer
             | Route::PostHistory
+            | Route::PostPage
             | Route::Topic => {
                 if let Some(route) = sessions::Route::of(path) {
                     self.sessions(request, &route, query_of(target))
@@ -372,14 +374,24 @@ impl Console {
                     self.read("/api/posts/{id}/history", |store| {
                         post_edits::history(store, id)
                     })
+                } else if let Some(id) = post_page::page_id(path) {
+                    let config = self.config.get();
+                    self.read("/api/posts/{id}/page", |store| {
+                        let on = crate::settings::in_force(&config, store)?.service.pages;
+                        post_page::page(store, id, on)
+                    })
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let config = self.config.get();
                     let roles = config.role_names();
                     match id.parse::<i64>() {
                         Ok(id) => self.read("/api/topics/{id}", |store| {
                             let query = query_of(target);
+                            let pages = crate::settings::in_force(&config, store)?.service.pages;
                             let thread = topics::one(store, &roles, id)?
-                                .map(|value| super::picks::thread(store, &config, value))
+                                .map(|mut value| {
+                                    post_page::offer(&mut value, pages);
+                                    super::picks::thread(store, &config, value)
+                                })
                                 .transpose()?;
                             match thread {
                                 // With `q`, the posts that match it (console-api.md, Search).

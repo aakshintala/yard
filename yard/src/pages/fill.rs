@@ -1,19 +1,32 @@
 //! Fill checked pages with the results of their caller's queries.
 
 use super::Page;
-use crate::store::{QueryRows, Store};
+use crate::store::{QueryRows, Store, StoreError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 type Results = BTreeMap<String, Result<QueryRows, String>>;
 
 /// Evaluate each declared query once and fill its parts, retaining errors locally.
 pub fn fill(page: &Page, store: &Store) -> Result<Value, String> {
+    fill_with(page, store, |sql, time| store.query_within(sql, time))
+}
+
+/// [`fill`] with the rights of `role`, whoever the caller is.
+pub fn fill_as(page: &Page, store: &Store, role: &str) -> Result<Value, String> {
+    fill_with(page, store, |sql, time| store.query_as(role, sql, time))
+}
+
+fn fill_with(
+    page: &Page,
+    store: &Store,
+    run: impl Fn(&str, Duration) -> Result<QueryRows, StoreError>,
+) -> Result<Value, String> {
     let mut results = Results::new();
     let mut bytes = 0;
     for (name, sql) in &page.queries {
-        let result = store
-            .query_within(sql, std::time::Duration::from_secs(1))
+        let result = run(sql, Duration::from_secs(1))
             .map_err(|e| e.to_string())
             .and_then(|rows| {
                 if rows.more {

@@ -84,6 +84,8 @@
       },
       "card_answer": null,
       "card_rule": false,
+      "page": false,
+      "page_text": null,
       "card_text": "Day: 2026-12-10\nMachines to restart (any of: The box, The Mac): The box, The Mac\nAnything to keep running: (empty)\n[Schedule it] [Not this week]",
       "detail": null,
       "files": [],
@@ -138,6 +140,8 @@
         }
       },
       "card_rule": false,
+      "page": false,
+      "page_text": null,
       "card_text": null,
       "detail": null,
       "files": [],

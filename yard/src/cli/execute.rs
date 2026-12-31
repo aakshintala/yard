@@ -294,15 +294,7 @@ pub(crate) type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
 fn page_check(stdin: &mut dyn Read, store: &Store, fill: bool) -> Result<Output, CliError> {
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
-    let page = crate::pages::parse(text.as_bytes()).map_err(|errors| {
-        CliError::Usage(
-            errors
-                .iter()
-                .map(|e| format!("{}: {}", e.path, e.reason))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    })?;
+    let page = post_page::parse(text.as_bytes())?;
     if fill {
         let value = crate::pages::fill(&page, store).map_err(CliError::Service)?;
         let text = serde_json::to_string_pretty(&value)?;

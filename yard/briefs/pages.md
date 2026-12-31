@@ -1,6 +1,10 @@
 # Pages
 
-A page is a JSON file. Run `yard page check page.json` to validate it without running its queries; `yard page fill page.json --out filled.json` checks and fills it using your own query rights. Filling stores no page. A query or part that fails carries an error; other parts still fill. Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend. Count runs with no recorded cost separately; do not assume they cost nothing.
+A page is a JSON file. Run `yard page check page.json` to validate it without running its queries; `yard page fill page.json --out filled.json` checks and fills it using your own query rights. Filling stores no page. A query or part that fails carries an error; other parts still fill.
+
+`yard post --page page.json`, with the usual flags of a message or question, posts the page (the unfilled file) with it. It is checked and filled once with your role's rights, and its figures never change after. The post is refused, and nothing is written, if the page is invalid, any query or part fails, or the filled page is over 512 KiB: run `yard page fill` to see which part failed. Say the point in the post's text too: `yard read`, notifications and the app show the page as plain text after it. A lane cannot post a page.
+
+Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend. Count runs with no recorded cost separately; do not assume they cost nothing.
 
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECTs), and `parts`. Unknown properties are refused. Parts:
 

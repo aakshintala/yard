@@ -140,6 +140,23 @@ pub struct ReactArgs {
     pub(crate) remove: bool,
 }
 
+// `yard post`'s page. Boxed there, to keep `Command` small. A doc comment here
+// would replace the command's own help.
+#[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]
+pub(crate) struct PostPageArgs {
+    /// A page file, JSON v1, to go with a configured role's message or
+    /// question: filled once with that role's rights and never changed
+    /// after. See `yard page check`.
+    #[arg(long = "page", value_name = "PAGE")]
+    #[serde(default)]
+    pub(crate) file: Option<PathBuf>,
+    /// The page file's text: what `--page` becomes once the client has
+    /// read it.
+    #[arg(long = "page-body", hide = true)]
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+}
+
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PostArgs {
     /// Who writes it: a name.
@@ -272,6 +289,9 @@ pub struct PostArgs {
     #[arg(long = "card-body", hide = true)]
     #[serde(default)]
     pub(crate) card_body: Option<String>,
+    #[command(flatten)]
+    #[serde(default)]
+    pub(crate) page: Box<PostPageArgs>,
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.

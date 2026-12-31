@@ -1,7 +1,7 @@
 # Pages: charts, tables and screens a role describes
 
-Status: step 1 in build.
-Nothing here can be reached in the app.
+Status: step 1 in build; of step 2, a role can post a page and every reader gets its plain form.
+The app does not draw a posted page yet: it shows the plain form.
 
 A **page** is one JSON file of parts and figures.
 It holds no code and no formulas.
@@ -91,13 +91,32 @@ Query filling has not been tried yet, so step 1 tries it first.
 ## Filling a checked page
 
 `yard page fill <file> [--out <path>]` checks first, then evaluates named queries with the caller's query rights and views.
-It returns filled JSON without storing the page, with `filled_at` in epoch milliseconds and an `errors` map for failed queries.
+It returns filled JSON without storing the page (a post stores one: "A page on a post"), with `filled_at` in epoch milliseconds and an `errors` map for failed queries.
 Each part fed by a failed query, missing column, missing stat row, wrong type or excessive figure count carries an error instead of its figures; other parts still fill.
 Empty charts, tables and timelines are valid, and NULL is an empty table cell but an error in a chart.
 The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
 All results together are limited to 512 KiB.
 The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+
+## A page on a post
+
+`yard post --page <file>` sends a page with a configured role's message or question.
+`yardd` checks it, fills it with the rights of the role the post is from, and keeps the result with the post.
+
+- The filled page (JSON v1, with `filled_at`) and its plain form are one row of `post_pages`, not columns of `posts`, so a list of threads or posts never reads page data.
+  The row is written in the post's transaction and never changed: later figures, and an edit of the post's text, leave it as it was.
+  Every string in it passes the redactor first, as a post's text does.
+- Filling comes before that transaction and holds no write lock, so a slow query delays only its own post.
+- The post is refused, naming the reason, with nothing written, when the check fails, when any query or part fails to fill, when the filled page is over 512 KiB as JSON, when the writer is a lane or not a configured role, or when the post is neither a message nor a question.
+  `yard page fill` still returns a page whose parts failed, each with its error, so a role can see what to mend.
+- `yard read` shows the plain form after the post's text, under `Page:`, and as `page_text` in its JSON.
+  A notification has it after the post's words, inside the same size limit.
+  The thread read puts it in the message's text or the question's context, so an app that draws no pages needs no change (console-api.md, "A post's page").
+- `service.pages` (settings.md; default true) turns all pages off at once.
+  Off, the app is not offered the page itself; the post's text and the plain form stay everywhere, and a page posted meanwhile is checked, filled and kept as usual, so it shows once pages are back on.
+
+`yard query` does not read `post_pages`.
 
 ## HTML with live figures
 
@@ -211,6 +230,8 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 1. The format, the check and the guide, with queries filling parts, tried blind by our own models.
    Drawing on the Mac and iPhone, measured.
 2. Pages in messages, and the four card properties.
+   Built: storing a page with a post and its plain form for every reader.
+   Not built: drawing it in the app, and the card properties.
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
 

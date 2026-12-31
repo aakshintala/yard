@@ -121,6 +121,8 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Post(crate::cli::PostArgs { files, .. }) if !files.is_empty() => Some("file"),
         // The client reads a card file and sends its text as `card_body`.
         Command::Post(crate::cli::PostArgs { card: Some(_), .. }) => Some("card"),
+        // As a card's: the page's text travels as `page.body`.
+        Command::Post(crate::cli::PostArgs { page, .. }) if page.file.is_some() => Some("page"),
         // `card check` is local: the client opens the file, never yardd.
         Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Check { .. },

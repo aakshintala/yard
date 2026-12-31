@@ -551,6 +551,10 @@ deploy_drain_minutes = 45
 # yardd moves it to a host with a free one, in seconds. 0 turns the move off;
 # otherwise 300 to 86400. An operating setting (yard set). Default 1800.
 lane_wait_move_secs = 1800
+# Optional: whether the app is offered the pages on posts. false leaves each
+# post its text and the page's plain form. An operating setting (yard set).
+# Default true.
+pages = true
 # Optional: the group the socket is given (mode 0660), so its members reach
 # it. Absent, the socket keeps yardd's own group. The box sets yard-clients
 # (deploy/INSTALL.md).
