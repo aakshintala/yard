@@ -1018,24 +1018,28 @@ impl Conductor<'_> {
                 } if self.others.is_some() => {
                     // The check runs git on the worktree: a ticket just moved
                     // here has it made first, not the old host's path (t-1039).
+                    let mut host_checks_started = self.store.monotonic();
                     match self
                         .relocate(&mut located, Step::WaitCi, ticket, &facts)
                         .and_then(|moved| match moved {
                             true => Ok(true),
-                            false => self
-                                .host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
-                                .map(|()| false),
+                            false => {
+                                host_checks_started = self.store.monotonic();
+                                self.host_checks(ticket, run, &facts, Step::WaitCi, pr.as_ref())
+                                    .map(|()| false)
+                            }
                         }) {
                         Ok(true) => continue,
                         Ok(false) => {
-                            // A host check can take minutes. Queue tracking
-                            // must not act on the snapshot from before it.
-                            // A failed refresh says nothing about the checks.
-                            *last_read = if self.settings().access_only() {
-                                None
-                            } else {
-                                self.read_pr(ticket, &facts).ok().flatten()
-                            };
+                            // A long host check makes the snapshot too stale for
+                            // queue tracking; a failed refresh says nothing.
+                            if self.settings().access_only() {
+                                *last_read = None;
+                            } else if self.store.monotonic().saturating_sub(host_checks_started)
+                                >= Duration::from_secs(10)
+                            {
+                                *last_read = self.read_pr(ticket, &facts).ok().flatten();
+                            }
                             Outcome::Wait {
                                 step: Step::WaitCi,
                                 on: Wait::ChecksPending,

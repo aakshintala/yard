@@ -41,6 +41,12 @@ No adapter answers any of them.
 
 ## 1. The two weak points
 
+### GitHub Actions check reads
+
+For a pending Actions check on a PR, the GitHub adapter takes the run ID from its canonical details URL when it names that repo and job; a missing or malformed URL falls back to reading the job.
+It still reads the run to judge a pending job of a finished run.
+Failed checks and pending checks requested with run details still read the job for its attempt and platform (t-3296).
+
 ### The merge
 
 Yard's guarantee has three parts, and none needs GitHub's words: **only the head yard judged can merge, yard sends no merge once it has lost its claim, and yard adds no work to a branch while a merge it sent may still land.**

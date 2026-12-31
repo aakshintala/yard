@@ -10,6 +10,16 @@ struct Milestone {
     state: Option<String>,
 }
 
+/// Extract only the canonical URL for this repo and check's job.
+fn actions_run_id(url: &str, repo: &str, job: i64) -> Option<i64> {
+    let rest = url.strip_prefix(&format!("https://github.com/{repo}/actions/runs/"))?;
+    let (run, url_job) = rest.split_once("/job/")?;
+    if run.is_empty() || !run.bytes().all(|c| c.is_ascii_digit()) || url_job != job.to_string() {
+        return None;
+    }
+    run.parse::<i64>().ok().filter(|id| *id > 0)
+}
+
 impl LiveGitHub {
     pub(crate) fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
         let http = ureq::Agent::config_builder()
@@ -156,21 +166,30 @@ impl LiveGitHub {
             let mut state = run.state();
             let mut conclusion = run.conclusion.clone();
             let actions = run.app.as_ref().is_some_and(|app| app.slug == ACTIONS);
+            let url_run = (state == CheckState::Pending && actions && !pending)
+                .then(|| {
+                    run.details_url
+                        .as_deref()
+                        .and_then(|url| actions_run_id(url, repo, run.id))
+                })
+                .flatten();
             let (run_attempt, platform) = match state {
                 CheckState::Failed if actions => self.job_run(repo, run.id)?,
-                CheckState::Pending if actions => self.job_run(repo, run.id)?,
+                CheckState::Pending if actions && url_run.is_none() => {
+                    self.job_run(repo, run.id)?
+                }
                 _ => (None, None),
             };
             // A job of a finished run has finished, whatever its own status
             // says: it fails unless its run's conclusion passed it.
             if state == CheckState::Pending
-                && let Some(attempt) = &run_attempt
+                && let Some(run_id) = url_run.or_else(|| run_attempt.as_ref().map(|a| a.run))
             {
-                let conclusion_of_run = match finished_runs.get(&attempt.run) {
+                let conclusion_of_run = match finished_runs.get(&run_id) {
                     Some(known) => known.clone(),
                     None => {
-                        let read = self.run_conclusion(repo, attempt.run)?;
-                        finished_runs.insert(attempt.run, read.clone());
+                        let read = self.run_conclusion(repo, run_id)?;
+                        finished_runs.insert(run_id, read.clone());
                         read
                     }
                 };
