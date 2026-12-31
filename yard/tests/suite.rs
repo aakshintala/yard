@@ -69,6 +69,7 @@ mod unit_file;
 mod wait_reconnect;
 mod yardd_check_path;
 mod yardd_check_sweep;
+mod yardd_clones;
 mod yardd_fiber_end;
 mod yardd_memory;
 mod yardd_push;

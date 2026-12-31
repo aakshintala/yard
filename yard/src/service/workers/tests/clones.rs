@@ -67,24 +67,3 @@ fn a_connected_host_is_sent_the_order_with_no_token_and_a_bad_name_is_not_sent()
     stream.write_all(done.line().as_bytes()).unwrap();
     assert_eq!(asked.join().unwrap(), Ok(HostAnswer::Done));
 }
-
-#[test]
-fn a_start_and_a_reload_order_no_clone() {
-    let (dir, addr, shared, config) = issued_listener("clone-reload", true);
-    drop((shared, config));
-    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-    let listen = tcp.local_addr().unwrap().to_string();
-    assert_ne!(listen, addr);
-    let live = crate::config::Live::from(super::config(&dir, &listen, TOKEN));
-    let listener = serving(live.clone(), Arc::new(Shared::new(1)));
-    std::thread::spawn(move || listener.serve(tcp));
-    // The host reports no repo, so it lacks every one `yardd` has.
-    let (mut stream, mut reader, line) = link(&listen, TOKEN);
-    assert!(line.contains("registered"), "{line}");
-    for seq in 1..=2 {
-        stream.write_all(beat(seq).as_bytes()).unwrap();
-        let next = reply(&mut reader, "heartbeat_ack");
-        assert!(next.contains("heartbeat_ack"), "{next}");
-        live.replace(super::config(&dir, &listen, TOKEN), live.file());
-    }
-}
