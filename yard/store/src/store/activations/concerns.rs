@@ -9,6 +9,8 @@
 //! Edit it for: which subscribers a post in a thread starts, or what its
 //! sender is told.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, params};
 
 use crate::store::commitments::YARDD;
@@ -169,9 +171,8 @@ impl Store {
     }
 
     /// The roles the thread itself points at: a Direct thread's role; else
-    /// what the newest post before `before` that points at a role points at,
-    /// the root included and `yardd`'s posts skipped. `None` when no post
-    /// points at one.
+    /// the newest qualifying post before `before`, including the root.
+    /// Read the thread once, tracking roles the owner named before each post.
     pub(in crate::store) fn reply_pointed(
         &self,
         root: &Post,
@@ -180,44 +181,61 @@ impl Store {
         if let Some(role) = self.split_direct_role(root.id)? {
             return Ok(Some(vec![role]));
         }
-        let mut statement = self.conn.prepare_cached(
-            "SELECT p.id, p.sender, q.sender FROM posts p LEFT JOIN posts q ON q.id = p.quote
-             WHERE p.topic = ?1 AND p.id < ?2 AND p.sender <> ?3 AND p.kind <> 'closed'
-             ORDER BY p.id DESC",
-        )?;
-        let mut rows = statement.query(params![root.id, before, YARDD])?;
-        while let Some(row) = rows.next()? {
-            let sender: String = row.get(1)?;
-            if self.is_role(&sender) {
-                return Ok(Some(vec![sender]));
-            }
-            if sender != OWNER {
-                continue;
-            }
-            let mut to = self.tagged_roles(&self.post(row.get(0)?)?);
-            if to.is_empty() {
-                let quoted: Option<String> = row.get(2)?;
-                to.extend(quoted.filter(|name| self.is_role(name)));
-            }
-            if !to.is_empty() {
-                return Ok(Some(to));
-            }
-        }
+        let mut named = HashSet::new();
+        let mut pointed = None;
         if self.is_role(&root.sender) {
-            return Ok(Some(vec![root.sender.clone()]));
-        }
-        if root.sender == OWNER {
+            pointed = Some(vec![root.sender.clone()]);
+        } else if root.sender == OWNER {
             let mut to = self.tagged_roles(root);
+            named.extend(to.iter().cloned());
             if root.addressee == "all" {
                 to = self.routing.roles.clone();
             } else if self.is_role(&root.addressee) && !to.contains(&root.addressee) {
                 to.insert(0, root.addressee.clone());
             }
             if !to.is_empty() {
-                return Ok(Some(to));
+                pointed = Some(to);
             }
         }
-        Ok(None)
+        let mut statement = self.conn.prepare_cached(
+            "SELECT p.sender, p.tags, q.sender, r.sender FROM posts p
+             LEFT JOIN posts q ON q.id = p.quote
+             LEFT JOIN posts r ON r.id = p.reply_to
+             WHERE p.topic = ?1 AND p.id < ?2 AND p.sender <> ?3 AND p.kind <> 'closed'
+             ORDER BY p.id ASC",
+        )?;
+        let mut rows = statement.query(params![root.id, before, YARDD])?;
+        while let Some(row) = rows.next()? {
+            let sender: String = row.get(0)?;
+            let quoted: Option<String> = row.get(2)?;
+            if sender == OWNER {
+                let tags: String = row.get(1)?;
+                let mut to: Vec<String> = serde_json::from_str::<Vec<String>>(&tags)?
+                    .into_iter()
+                    .filter(|name| self.is_role(name))
+                    .collect();
+                named.extend(to.iter().cloned());
+                if let Some(role) = quoted.filter(|name| self.is_role(name)) {
+                    named.insert(role.clone());
+                    if to.is_empty() {
+                        to.push(role);
+                    }
+                }
+                if !to.is_empty() {
+                    pointed = Some(to);
+                }
+            } else if self.is_role(&sender) {
+                let replied_to: Option<String> = row.get(3)?;
+                if replied_to.as_deref() == Some(OWNER)
+                    || sender == root.sender
+                    || sender == root.addressee
+                    || named.contains(&sender)
+                {
+                    pointed = Some(vec![sender]);
+                }
+            }
+        }
+        Ok(pointed)
     }
 
     /// The thread's subscribers whose declared wait is on the owner.

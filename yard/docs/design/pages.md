@@ -87,7 +87,10 @@ A query is one read-only `yard query`, so a role can add a chart with no change 
 | New figures while reading | Search, filters and scroll position stay as they are |
 | Money | Labelled as list price, with the number of runs that recorded no cost |
 
-Query filling has not been tried yet, so step 1 tries it first.
+In a blind trial on 2026-12-30, Opus 5.6 low, Sonnet 5.6 low and Haiku 5.5 each wrote one page with written figures and one with queries, six pages in all.
+All three written pages passed first try; one of three query pages did, and the other two failed only on `WITH`.
+Every figure compared matched a separate `yard query`.
+The pages were not drawn.
 
 ## Filling a checked page
 
@@ -250,7 +253,7 @@ An `empty` part has a required `title` and optional `text`, takes no query, and 
 Charts, tables and timelines keep their own empty text.
 The title and text each share the 16 KiB string limit, and the part counts toward the page's part and nesting limits.
 A page has version `v: 1`, a title, an optional note, optional named queries, and parts.
-Each query is one SELECT.
+Each query is one statement beginning with SELECT or WITH after any leading SQL comments; filling still runs it through the read-only query path.
 SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed.
 Stats values may be strings, numbers or query-and-column references.
 Each stat may also have `trend`, either an array of finite numbers oldest first or a query-and-column reference taking all rows in order.
