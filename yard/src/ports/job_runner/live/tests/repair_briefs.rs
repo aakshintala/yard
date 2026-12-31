@@ -347,6 +347,28 @@ fn a_repair_sent_a_check_log_reads_it_at_the_path_its_brief_gives() {
     assert_eq!(fs::read_to_string(path).unwrap(), "why it failed\n");
 }
 
+/// t-3306: a `fix_ci` job's whole logs are written beside it, and its brief
+/// names the file.
+#[test]
+fn a_fix_ci_jobs_whole_logs_are_a_file_its_brief_names() {
+    let setup = Setup::new("ci-log");
+    let runner = setup.runner();
+    let mut spec = setup.spec(JobKind::Build);
+    spec.brief = UNSENT_CHECK_LOG.to_string();
+    spec.lane.ci_log = Some("the whole log\n".to_string());
+    let order = runner.prepare(&spec).unwrap();
+    runner.write_order("t-3-fix-2-2", &order).unwrap();
+
+    let dir = setup.root.join("state/t-3-fix-2-2");
+    let prompt = fs::read_to_string(dir.join("prompt.md")).unwrap();
+    let path = dir.join(CHECK_LOG);
+    assert!(
+        prompt.contains(&check_log_line(path.to_str().unwrap())),
+        "{prompt}"
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "the whole log\n");
+}
+
 #[test]
 fn a_repair_on_yardds_host_is_given_the_checks_own_log() {
     let setup = Setup::new("repair-own-log");
