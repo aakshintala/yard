@@ -230,6 +230,44 @@ fn delete_lists_tickets_and_commits_that_are_not_pushed() {
 }
 
 #[test]
+fn delete_warning_does_not_read_unrelated_ticket_history() {
+    let mut world = World::new();
+    let ticket = testing::ticket(&world.store, "placed", &[]).id;
+    world
+        .store
+        .append_event(
+            ticket,
+            WIP_SAVED,
+            &serde_json::json!({"commit": "abc", "after_job": 1, "kept": true}),
+        )
+        .unwrap();
+    for _ in 0..100 {
+        world
+            .store
+            .append_event(ticket, "unrelated", &serde_json::json!({}))
+            .unwrap();
+    }
+    let operation = testing::count_operation(&mut world.store);
+    let asks = Asks {
+        store: &world.store,
+        config: &world.config,
+        rental: &|_| Some(world.fake.clone()),
+        worktree: &|_| Ok(None),
+        now: world.now,
+        ready: world.ready,
+    };
+    assert!(
+        asks.lost_with(ticket, false)
+            .unwrap()
+            .contains("commit abc was not pushed")
+    );
+    assert!(
+        operation.taken().event_rows <= 2,
+        "deletion warning read unrelated history"
+    );
+}
+
+#[test]
 fn list_prints_every_rented_host() {
     let mut world = World::new();
     world.ready = false;

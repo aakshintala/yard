@@ -4,6 +4,7 @@
 //! sweep reads Fiber's hub once a tick, not twice a worktree.
 
 use crate::hermetic;
+use yard::store::testing::TicketEvents;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;

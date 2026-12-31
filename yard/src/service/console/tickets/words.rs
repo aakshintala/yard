@@ -435,6 +435,7 @@ mod tests {
     use super::*;
     use crate::ports::git::Worktree;
     use crate::store::TicketKind;
+    use crate::store::testing::FactsFold;
     use crate::types::CommitSha;
 
     #[test]

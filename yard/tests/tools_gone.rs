@@ -3,6 +3,7 @@
 //! job is a first start or a resume, and not as an anonymous `pass_failed`.
 
 use crate::hermetic;
+use yard::store::testing::TicketEvents;
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -235,17 +235,23 @@ fn a_failed_parks_restart_shows_an_unblock_from_another_session() {
 
 #[test]
 fn a_stopped_runs_restart_shows_a_ticket_event_newer_than_its_cursor() {
-    let h = harness("");
+    let mut h = harness("");
     h.jobs.resumable();
     let t1 = ticket(&h.store, "one", &[]).id;
     h.jobs
         .script(JobKind::Activation, JobState::Failed, JobOutput::None);
     h.park(t1);
+    for _ in 0..200 {
+        h.store.append_event(t1, "padding", &json!({})).unwrap();
+    }
     let [_] = h.tick().try_into().unwrap();
     h.store
         .append_event(t1, "note", &json!({"text": "marker-event-while-stopped"}))
         .unwrap();
+    let work = crate::store::testing::count_operation(&mut h.store);
     let [_] = h.tick().try_into().unwrap();
+    assert!(work.taken().event_rows < 100, "{:?}", work.taken());
+    drop(work);
     let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
     assert!(
         prompt.starts_with("Your last session stopped (the job failed)"),

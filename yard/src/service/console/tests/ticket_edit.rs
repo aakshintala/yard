@@ -689,8 +689,9 @@ fn ticket_writes_read_history_once_even_with_multiple_changes() {
         };
         assert_eq!(code, "200", "{value}");
         let rows = counted.taken().event_rows;
+        let limit = if part == "close" { 20 } else { 100 };
         assert!(
-            rows <= 100,
+            rows < limit,
             "{part} read {rows} event rows for 80 history events"
         );
     }

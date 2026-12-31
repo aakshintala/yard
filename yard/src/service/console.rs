@@ -804,7 +804,7 @@ impl Console {
                     by.run(&store, || {
                         if let Some((ticket, rows, _)) = &snapshot {
                             store
-                                .check_workflow_snapshot(*ticket, rows, &store.events(*ticket)?)
+                                .recheck_workflow_snapshot(*ticket, rows)
                                 .map_err(writes::not_parked)?;
                         }
                         writes::run(&store, &roles, triage, target, body, owner)

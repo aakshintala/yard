@@ -1171,18 +1171,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
     // Direct reads still work while another build owns the kept version.
-    // Preserve the former strict history read only until state is ready again.
-    let facts = match store.facts(id) {
-        Err(crate::store::StoreError::StateNotReady { .. }) => {
-            let rows = store.events(id)?;
-            let events = rows
-                .iter()
-                .map(Event::from_row)
-                .collect::<Result<Vec<_>, _>>()?;
-            conductor::Facts::fold(&events)
-        }
-        result => result?,
-    };
+    let facts = crate::store::event_read::strict_facts(store, id)?;
     let effective = facts.tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;

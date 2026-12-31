@@ -6,6 +6,7 @@ use super::*;
 use crate::brief::build;
 use crate::config::Role;
 use crate::ports::github::fake::FakeCodeHost;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::store;
 use crate::store::{NewTicket, Subject, TicketKind};
 use crate::types::{IssueNumber, Tier};
@@ -576,6 +577,34 @@ fn an_issue_closed_on_github_is_a_close_request_by_its_closer() {
         .filter(|event| event.name == "close.requested")
         .count();
     assert_eq!(requests, 1);
+}
+
+#[test]
+fn issue_close_reads_do_not_load_unrelated_ticket_history() {
+    let (mut store, _clock) = store();
+    let github = FakeCodeHost::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    store
+        .append_event(id, "merge.done", &json!({"pr": 7, "commit": "abc"}))
+        .unwrap();
+    for _ in 0..100 {
+        store.append_event(id, "unrelated", &json!({})).unwrap();
+    }
+
+    let operation = crate::store::testing::count_operation(&mut store);
+    assert!(merged(&store, id).unwrap());
+    assert_eq!(
+        resolution_note(&store, id, true).unwrap(),
+        "Resolved by #7, merged as abc."
+    );
+    assert!(!note_owed(&store, id).unwrap());
+    assert!(!returned(&store, id).unwrap());
+    assert!(!closed_issue(&store, id).unwrap());
+    assert!(
+        operation.taken().event_rows <= 2,
+        "issue sync read unrelated history"
+    );
 }
 
 #[test]

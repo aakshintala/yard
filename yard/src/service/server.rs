@@ -11,6 +11,8 @@
 
 use crate::StoreConfig;
 use crate::ports::github::reader::reading;
+#[cfg(test)]
+use crate::store::testing::TicketEvents;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;

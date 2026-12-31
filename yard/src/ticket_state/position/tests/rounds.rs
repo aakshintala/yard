@@ -1,6 +1,7 @@
 //! Fix rounds, stuck findings, spec gaps, environment findings and round limits.
 
 use super::*;
+use crate::store::testing::TicketEvents;
 
 #[test]
 fn an_older_verify_preserves_a_new_reviews_unsent_finding() {

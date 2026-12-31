@@ -926,10 +926,9 @@ pub(super) fn start(
                                 .map_err(|error| error.to_string())?
                             || match (row.ticket, session.shown_event) {
                                 (Some(ticket), Some(shown)) => store
-                                    .events(ticket)
+                                    .last_event_but(ticket, &[])
                                     .map_err(|error| error.to_string())?
-                                    .iter()
-                                    .any(|event| event.seq > shown),
+                                    .is_some_and(|event| event.seq > shown),
                                 _ => false,
                             }
                             || (row.ticket.is_some()

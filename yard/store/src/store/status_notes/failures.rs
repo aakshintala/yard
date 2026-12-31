@@ -12,10 +12,10 @@ use super::trim::{Kind, Line, Reason, Section, Why};
 use super::{LINE_MAX, REPEATS, one_line};
 use crate::store::flakes::TICKET_REOPENED;
 use crate::store::{EventRow, Store, StoreError, TicketState, last_record};
+use crate::values::Event;
 use crate::values::check_report::log_failures;
 use crate::values::ids::{TicketId, Timestamp};
 use crate::values::position_labels::{doing_of, step_of};
-use crate::values::{Event, Facts};
 
 const NO_REASON: &str = "no reason recorded";
 /// How many of a repeat's newest stops or failures carry their reason.
@@ -233,11 +233,16 @@ impl Store {
                 })
                 .collect();
             let shape = || self.shape(&ticket);
-            let facts = Facts::fold(&events);
+            let facts = crate::store::event_read::replay(&events);
             let step = step_of(shape(), &facts);
             // Back over the record to the event that moved it into the step.
             let mut first = events.len();
-            while first > 0 && step_of(shape(), &Facts::fold(&events[..first - 1])) == step {
+            while first > 0
+                && step_of(
+                    shape(),
+                    &crate::store::event_read::replay(&events[..first - 1]),
+                ) == step
+            {
                 first -= 1;
             }
             let since = rows

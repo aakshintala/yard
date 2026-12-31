@@ -300,8 +300,10 @@ impl Asks<'_> {
     /// One line on `ticket`'s work that deleting its machine would lose: read
     /// now when the machine answers, else from what yard last knew.
     fn lost_with(&self, ticket: TicketId, connected: bool) -> Result<String, StoreError> {
-        let events = self.store.events(ticket)?;
-        let last = |name: &str| events.iter().rev().find(|event| event.name == name);
+        let events = self
+            .store
+            .newest_named(ticket, &[WIP_SAVED, WIP_FAILED], i64::MAX)?;
+        let last = |name: &str| events.iter().find(|event| event.name == name);
         let (saved, failed) = (last(WIP_SAVED), last(WIP_FAILED));
         let save_failed = match (saved, failed) {
             (Some(saved), Some(failed)) => failed.seq > saved.seq,

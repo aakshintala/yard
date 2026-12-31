@@ -66,6 +66,7 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::JobOutput;
 use crate::ports::job_runner::Usage;
 use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::ticket;
 use crate::store::{
     ActivationState, EndReason, LessonKind, NewLesson, NewPost, PostFilter, PostKind, SessionDay,

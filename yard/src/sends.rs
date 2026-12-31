@@ -276,6 +276,7 @@ impl Deliverer {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::testing::TicketEvents;
     use std::cell::RefCell;
     use std::time::Duration;
 
