@@ -3,12 +3,10 @@
 
 use super::*;
 use crate::ports::job_runner::JobKind;
+use std::sync::mpsc;
 
 const TITLE_AND_TEXT: &str =
     r#"{"v":1,"title":"Report","parts":[{"type":"text","text":"All quiet"}]}"#;
-
-/// Takes far longer than the second a page's query may.
-const SLOW: &str = "SELECT sum(x) AS n FROM (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<100000000) SELECT x FROM n)";
 
 /// A page of one figure per query, after `texts` text parts of 16,000 bytes.
 fn figures(queries: &[&str], texts: usize) -> String {
@@ -97,21 +95,37 @@ fn a_posted_page_keeps_its_figure_and_reads_as_text() {
     assert!(line.contains("Page:\\nFigures"), "{line}");
 }
 
-/// The write lock is free while a page fills: were it held, a write would
-/// wait out the three seconds these queries take.
+/// The time [`HeldFill`] gives the call it holds, so the kept page shows
+/// that its fill was the one held.
+const HELD_AT: Timestamp = Timestamp(4_102_444_800_000);
+
+/// A clock whose first reading says it was reached and waits to be let go.
+/// A fill reads the clock once, for `filled_at`.
+struct HeldFill {
+    clock: Arc<FakeClock>,
+    hold: std::sync::Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl Clock for HeldFill {
+    fn now(&self) -> Timestamp {
+        let Some((reached, release)) = self.hold.lock().unwrap().take() else {
+            return self.clock.now();
+        };
+        reached.send(()).unwrap();
+        // An error is the test gone: carry on, so its thread ends too.
+        let _ = release.recv();
+        HELD_AT
+    }
+}
+
+/// The write lock is free while a page fills: were it held, the post here
+/// would be refused as busy, for the fill ends only after both writes.
 #[test]
 fn a_slow_page_blocks_neither_a_post_nor_a_job_start() {
     let world = World::new("page-slow");
     let ticket = crate::store::testing::ticket(&world.store, "one", &[]).id;
     let run = world.store.start_run(ticket, "lane-host").unwrap();
-    let page = figures(
-        &[
-            &format!("{SLOW} -- a"),
-            &format!("{SLOW} -- b"),
-            &format!("{SLOW} -- c"),
-        ],
-        0,
-    );
+    let page = figures(&["SELECT 1 AS n"], 0);
     let cli = Cli::try_parse_from([
         "yard",
         "post",
@@ -127,32 +141,33 @@ fn a_slow_page_blocks_neither_a_post_nor_a_job_start() {
         &page,
     ])
     .unwrap();
-    let (config, clock) = (world.config.clone(), world.clock.clone());
-    let filling = std::thread::spawn(move || {
-        let store = Store::open(&config.database, clock)
-            .unwrap()
-            .with_routing(config.park_routing())
-            .with_caller("flywheel");
-        let began = std::time::Instant::now();
-        let error = execute_store(&cli.command, &store, &config, &mut "".as_bytes())
-            .unwrap_err()
-            .to_string();
-        (began.elapsed(), error)
+    let (reached, filling) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let clock = Arc::new(HeldFill {
+        clock: world.clock.clone(),
+        hold: std::sync::Mutex::new(None),
     });
-    let mut longest = std::time::Duration::ZERO;
-    while !filling.is_finished() {
-        let began = std::time::Instant::now();
-        world
-            .yard(&[
-                "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "hi",
-            ])
-            .unwrap();
-        world.store.new_job(run, ticket, JobKind::Build).unwrap();
-        longest = longest.max(began.elapsed());
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let (filled, error) = filling.join().unwrap();
-    assert!(error.contains("query q2"), "{error}");
-    assert!(filled.as_millis() > 2_500, "{filled:?}");
-    assert!(longest < filled / 2, "{longest:?} of {filled:?}");
+    let store = Store::open(&world.config.database, clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing())
+        .with_caller("flywheel");
+    *clock.hold.lock().unwrap() = Some((reached, released));
+    let config = world.config.clone();
+    let posting = std::thread::spawn(move || {
+        execute_store(&cli.command, &store, &config, &mut "".as_bytes()).unwrap()
+    });
+    // The limit only ends a hang.
+    filling
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap();
+    world
+        .yard(&[
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "hi",
+        ])
+        .unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    release.send(()).unwrap();
+    let id = posting.join().unwrap().value["id"].as_i64().unwrap();
+    let kept: Value = serde_json::from_str(&world.store.post_page(id).unwrap().unwrap()).unwrap();
+    assert_eq!(kept["filled_at"], HELD_AT.0);
 }
