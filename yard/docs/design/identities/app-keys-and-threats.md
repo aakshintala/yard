@@ -541,7 +541,4 @@ Credentials and settings this design needs, all on the keep list: create `yard`,
 
 ## Old amendment numbers
 
-| Old amendment | Now in |
-|---|---|
-| Amendment 2026-12-06: review trust comes from the worker's receipt | Section 5, "Review trust comes from the worker's receipt", and section 5's lines on `gh-token` for `worker:review` and on posting `yard/review`; section 3, the review worker's split |
-| Amendment 2026-12-06: the link takes the worker's issued token | Section 2, "A worker's token on its link" and "Issue, scope, expiry, revocation" (`worker_token_days` of at least 14) |
+See [review trust comes from the worker's receipt](app-keys-and-threats.md#review-trust-comes-from-the-workers-receipt) and [a worker's token on its link](tokens.md#a-workers-token-on-its-link).

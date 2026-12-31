@@ -76,7 +76,7 @@ This table says who runs what, and where the two differ INSTALL.md holds.
 
 ### yardd's host (a Mac)
 
-Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), planned and partly built: the accounts and sleep advice are built, but a Mac home as a whole is not.
+A Mac with an Apple chip can be yard's only home in 1.0; this is planned and partly built: the accounts and sleep advice are built, but a Mac home as a whole is not.
 This part says "a Mac home" for one Mac that is yardd's host and its own lane host.
 Until the remaining tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
 
@@ -406,9 +406,8 @@ The rule holds for a wake and for a start, on a Mac and on Linux.
 1.0 does not support it.
 A backup restores onto the same home, or onto a new one of the same kind set up with the same accounts, paths and host names (INSTALL.md, "Restore").
 
-The store itself is one SQLite file that either system reads, and yard's own was moved from a Mac to Linux by hand (P-10565, P-10858).
+The store itself is one SQLite file that either system reads.
 What does not come with it: tokens are bound to account numbers, the config and the store hold host names and full paths, saved conversations and logins sit in the roles' homes, the keys are not in the backup, and passkeys belong to the console's address.
-Each was dealt with by hand.
 A command for it waits until somebody needs one.
 
 #### The tickets

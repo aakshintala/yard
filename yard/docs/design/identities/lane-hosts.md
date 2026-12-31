@@ -1,6 +1,6 @@
 ### A Unix user per role
 
-Decided (P-12472, ratified with conditions in P-12474; D-1727-1) and built on Linux (t-2000; the setting is `account` on `[roles.<name>]`, roles.md section 7).
+Built on Linux: the setting is `account` on `[roles.<name>]` (roles.md section 7).
 A role's sessions run as `yard` until its account is set.
 Each role that yard starts and whose account is set runs in its own account, through its own runner.
 This part is written for Linux.
@@ -133,7 +133,7 @@ Code already running as that account retains its permitted role authority until 
 
 ### Managed settings and the role rules (2026-12-24)
 
-The question (t-1733): can Claude Code's managed settings, in a file only root can write, hold the permission rules of role sessions once roles have their own accounts?
+Can Claude Code's managed settings, in a file only root can write, hold the permission rules of role sessions once roles have their own accounts?
 On Linux the file is `/etc/claude-code/managed-settings.json`, with fragments in `managed-settings.d/` ([managed settings](https://code.claude.com/docs/en/managed-settings)).
 
 **Answer: deny, ask and hooks, yes.
@@ -143,7 +143,6 @@ The file is one policy for every account on the host.
 **Evidence.**
 "Docs" is the published documentation read on 2026-12-24, which describes releases newer than the one tried.
 "Trial" is Claude Code 2.1.337, the version the harness contract tests were recorded on (yard pins none: harness.md), run with `-p` in a throwaway `bwrap` sandbox with its own `/etc` and home, against a local fake model API.
-No real host's settings were read or changed.
 
 | yard's rule | Can the file hold it? |
 |---|---|

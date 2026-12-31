@@ -31,8 +31,6 @@ It also has SSH to the hosts as itself, which is how it looks at a yard that doe
 It has no admin rights on any of them: for a repair that needs them it writes the command and the person runs it (setup.md section 6).
 Yard does not grant that access and does not check it: it is set up on each host by the owner, outside yard, and nothing in the store records it.
 
-Amended: owner 2026-12-19, one role per repo (the chief of staff's identity).
-
 The owner token is the owner's sessions' way to run ad hoc jobs through yard, so their spend shows in yard's figures (D-1211-1, t-1211).
 It is not a role token: it holds no role authority and no role's caps.
 It may run `yard job run`, `yard job wait`, `yard job kill` and `yard job output` on its own jobs, `yard job log`, `yard token rotate` on itself, and the reads listed under "Reads by identity" below, which are a subset of a role token's reads (`owner_token_may`, `yard/src/service/authz.rs`; it writes nothing, not even a role's status line); every other command is refused under every `enforce` value.
