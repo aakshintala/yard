@@ -155,7 +155,10 @@ CLI ticket summaries and guards use kept facts, kept stops and indexed evidence;
 the guards still run inside their write transactions. Brief step and reminder
 summaries use kept facts or stops, and brief excerpts read only the requested
 sequence range or newest capped events. A malformed or not-yet-rebuilt state
-retains the prior lenient fallback for summaries and settling. The service's
+retains the prior lenient fallback for summaries and settling. `yard ticket
+show` falls back to its former strict history fold only when kept state is not
+ready, so a direct command beside another version can still show the ticket;
+a malformed history remains an error. The service's
 `hold.rs` and `tools.rs` history calls are test assertions, not readers.
 
 The answer command's transaction still passes history to its store-level
