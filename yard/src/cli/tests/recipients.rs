@@ -529,6 +529,30 @@ fn role_post_fyi_owner_stores_what_to_owner_stores() {
         assert_eq!(same.tags, to_owner.tags);
         assert!(same.fyi.is_empty(), "{:?}", same.fyi);
     }
+    // Beside another asked role, `--fyi owner` is `--to owner` again.
+    let asked_to_owner = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--ask", "flywheel",
+                "--to", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    let asked_by_fyi = stored(
+        &post(
+            &world,
+            &[
+                "--from", "surveyor", "--kind", "post", "--text", "hi", "--ask", "flywheel",
+                "--fyi", "owner",
+            ],
+        )
+        .unwrap(),
+    );
+    assert_eq!(asked_by_fyi.addressee, asked_to_owner.addressee);
+    assert_eq!(asked_by_fyi.tags, asked_to_owner.tags);
+    assert!(asked_by_fyi.fyi.is_empty(), "{:?}", asked_by_fyi.fyi);
 }
 
 #[test]
@@ -542,8 +566,6 @@ fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
     };
     let both = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "flywheel"]);
     assert!(both.contains("both --ask (or --to) and --fyi"), "{both}");
-    let owner = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "owner"]);
-    assert!(owner.contains("--to owner"), "{owner}");
     let unknown = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "nobody"]);
     assert!(unknown.contains("not a configured role"), "{unknown}");
     assert!(

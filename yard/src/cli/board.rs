@@ -98,9 +98,9 @@ pub(super) fn post_command(
         )));
     }
     // On a role's plain post `--fyi owner` is `--to owner` (console-api.md,
-    // Informing a role): named alone it takes the owner's place as the
-    // recipient, named with `--to owner` it is the same name once, and with
-    // any other name it is refused. The writer keeps `owner` out of `fyi`.
+    // Informing a role): it joins the recipients as `--to owner` would, once
+    // however often the owner is named, alongside any `--ask` or `--to` names.
+    // The writer keeps `owner` out of `fyi`.
     let owner_fyi =
         fyi.iter().any(|name| name == OWNER) && *kind == PostKind::Post && roles.contains(from);
     let fyi_roles: Vec<String> = fyi
@@ -108,19 +108,13 @@ pub(super) fn post_command(
         .filter(|name| *name != OWNER || !owner_fyi)
         .cloned()
         .collect();
-    let mut named: Vec<String> = to.iter().chain(ask).cloned().collect();
-    if owner_fyi {
-        if named.is_empty() {
-            named.push(OWNER.to_string());
-        } else if named.iter().any(|name| name != OWNER) {
-            store.discard_uploads(&file_ids[..], from)?;
-            return Err(CliError::Usage(
-                "--fyi owner goes with no other name: write --to owner alone, or --fyi <role> \
-                 for a role"
-                    .into(),
-            ));
-        }
+    // The owner sits where `--to owner` would: after the `--to` names, before
+    // the `--ask` ones, since the first name is the addressee.
+    let mut named: Vec<String> = to.to_vec();
+    if owner_fyi && !to.iter().chain(ask).any(|name| name == OWNER) {
+        named.push(OWNER.to_string());
     }
+    named.extend(ask.iter().cloned());
     let asked = (reach.is_some()
         || *major
         || repo.is_some()
