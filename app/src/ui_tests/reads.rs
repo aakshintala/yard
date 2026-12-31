@@ -99,7 +99,7 @@ fn a_list_shorter_than_its_view_can_be_pulled_to_read_again() {
 /// Reads Home again and waits for its answer to land.
 fn reread(rt: &mut Runtime<State>) {
     rt.update(|st, _| ui::home::refresh(st));
-    until(rt, |st| !ui::home::reading(st));
+    until(rt, home_settled);
 }
 
 #[test]
