@@ -54,6 +54,7 @@ fn cli_frames_cross_only_the_installed_account_relay() {
             .strip_prefix("unix://")
             .unwrap(),
     );
+    let reopened = route.clone();
     let replying = peer.clone();
     let worker = std::thread::spawn(move || {
         // Held until the join: once it drops, the relay sees its link closed
@@ -85,8 +86,27 @@ fn cli_frames_cross_only_the_installed_account_relay() {
     let answer = crate::service::server::ask(&socket, &request).unwrap();
     assert_eq!(answer.text, "accepted");
     assert_eq!(answer.value, serde_json::json!(42));
-    drop(worker.join().unwrap());
+    let link = worker.join().unwrap();
+
+    // Opened again on a new link before the runner sees the old one gone:
+    // the session's `YARD_URL` still answers after the old relay ends.
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let newer = Arc::new(Peer {
+        fd: ours.as_raw_fd(),
+        writer: Mutex::new(ours),
+        open: AtomicBool::new(true),
+        relay: Pending::default(),
+    });
+    let Answer::Value(again) = runner.open_role_relay(&newer, reopened).unwrap() else {
+        panic!("relay URL")
+    };
+    assert_eq!(again, value);
     peer.open.store(false, Ordering::SeqCst);
+    // The old relay hangs up its own connection once it has cleaned up.
+    let mut link = link;
+    assert!(read(&mut link).unwrap().is_none());
+    assert!(UnixStream::connect(&socket).is_ok());
+    newer.open.store(false, Ordering::SeqCst);
     // The socket is closed when the authenticated route connection ends.
     let end = Instant::now() + Duration::from_secs(5);
     while socket.exists() && Instant::now() < end {

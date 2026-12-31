@@ -35,8 +35,7 @@ land. No fallback host or additional account access is granted.
   when the service host, account or runner configuration changes.
   Route account/socket fields
   are internal, never public labels. Existing local shared-account roles remain
-  supported. The inactive lifecycle transport foundation is described below;
-  scheduling remote placements remains later work.
+  supported. "Starting a placed role" below has another host's routes.
 
 ### Role machine reads
 
@@ -143,8 +142,8 @@ refused until the remaining role-machine tickets and chosen harness support land
 - `role_launch` carries `id`, `key`, stable `role`, `policy_digest`, `order` and
   optional activation `token`. Only activation/plain-helper keys under `t-0`
   are accepted. Ordinary `launch`, lane/git/cache and unscoped calls are refused
-  by a target runner. Remote lifecycle routing remains later work; the CLI
-  relay transport foundation is described below.
+  by a target runner. The lifecycle routing and the CLI relay are described
+  below.
 - A target runner answers `tool` for its route's key.
   `JobRunner::target_tool(key, harness, program)` returns none for a local job;
   for a placed one it returns the route's host, account and policy digest with
@@ -168,10 +167,10 @@ refused until the remaining role-machine tickets and chosen harness support land
 
 ## Route-bound role CLI relay
 
-Ticket t-2834 adds the inactive transport/grant foundation for
-`design/role-machines.md` section 3. Remote placement stays refused. The later
-lifecycle ticket installs and reconciles these relays before remote launch;
-legacy local and shared-account launches do not use them.
+Ticket t-2834 adds the transport and grant for `design/role-machines.md`
+section 3; t-3254 opens these relays before a remote launch and again after a
+lost link. Remote placement stays refused. Legacy local and shared-account
+launches do not use them.
 
 - A relay token uses the existing token table with `scope.relay` containing the
   immutable role, activation, job key, host, placement generation, account uid,
@@ -197,8 +196,10 @@ legacy local and shared-account launches do not use them.
   notifications until the matching reply/error; these are not lane completions.
   The runner accepts only its provisioned role/account and creates a 0600
   job-specific socket inside its private state directory. The kernel peer uid
-  must match before any CLI bytes are read. Launches with an installed relay
-  receive its URL instead of yardd's local socket URL.
+  must match before any CLI bytes are read. Every launch by a target runner
+  receives its relay's URL instead of yardd's local socket URL. The socket's path
+  depends only on the job key: opening a relay again on a newer link replaces
+  the old one at the same URL.
 - A placed role session's slot hold names no repo. Its runner sets
   `YARD_SLOT_GUARDS` on the session to the runner's own state folder, and
   `yard slot run` records its guard in `.guards` there, whatever folder it is
@@ -226,12 +227,38 @@ legacy local and shared-account launches do not use them.
   commands, not proof of process death. Neither socket is a shell or a general
   proxy, and no session receives the worker credential.
 
+## Starting a placed role
+
+Ticket t-3254 joins the relay and the lifecycle transport to the ordinary start
+path (`design/role-machines.md`, section 2, "As built").
+
+- `[roles.<name>.machines.<host>]` in `yard.toml` holds `account`, `uid`, `runner`
+  and `policy_digest`, all required, for each other host. Only the administrator
+  writes it. Config is refused for a uid of 0, a runner path that is not absolute
+  or a digest that is not 64 lowercase hex digits. A role without a mapping for
+  its placement's host is held there. The service's own host still takes `account`
+  and `runner` of `[roles.<name>]`.
+- `RoleRouter.remote` answers for one key when asked: the saved route, else the
+  mapping for the placement's host, else an error. `None` means a job of yardd's
+  own machine. A launch mark on disk is read first, so a started job's route
+  never changes.
+- `JobRunner::open_relay(key)` opens the relay of a job on another machine and
+  does nothing for a local one. Activation start calls it after the tool check
+  and before the route is saved, the token is issued and the job is launched; a
+  failure holds the run with the reason. While the session runs, each tick calls
+  it again, so a lost link or a restart is repaired at the next tick.
+- The session's token is issued by `issue_relay_token` against the saved route,
+  in place of the local uid-bound token.
+- `RemoteRoles` in the store is the one gate that config load, placement and
+  route binding ask. Real config always loads it off; only a test build can make
+  the value that is on. t-2838 removes it.
+
 ## Route-bound role lifecycle transport
 
 Ticket t-3024 adds slice 1 of the lifecycle work in `design/role-machines.md`
 sections 2 and 5. Remote placement is still disabled. The role router accepts
-explicit saved remote routes internally; the service does not populate these
-until the remaining recovery and rollout gates land. Local marks without a
+saved remote routes, which the service supplies as "Starting a placed role" above
+says. Local marks without a
 remote route retain their existing direct socket/shared-account behaviour.
 
 - `role_call {id, route, call}` is a separate worker namespace. `route` uses

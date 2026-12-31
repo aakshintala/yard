@@ -48,6 +48,7 @@ fn selected_and_bound_routes_are_not_running_and_history_never_follows_a_default
             &RoleMapping {
                 account: Some("private-account".into()),
                 runner: Some("private/socket".into()),
+                remote: None,
                 granted: true,
             },
             "lane-host",
@@ -188,6 +189,7 @@ fn helpers_keep_their_own_host_and_starting_is_not_running() {
             &RoleMapping {
                 account: None,
                 runner: None,
+                remote: None,
                 granted: true,
             },
             "lane-host",

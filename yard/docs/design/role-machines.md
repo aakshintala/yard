@@ -2,7 +2,8 @@
 
 Status: placement-record foundation built and tested by t-2832; opt-in target
 account/runner provisioning and protected-policy boundary built by t-2833;
-remote execution not built
+the normal start path reaches another machine since t-3254, behind a gate that
+only tests open, so remote execution is not enabled
 (t-2809). Ticket 1 adds configured role defaults, durable thread-root placements
 and queued snapshots, owner/admin-only storage gates and immutable local job
 route records. A reload does not move queued or returning work; a changed
@@ -27,8 +28,8 @@ cover intended commands, wrong host/uid/generation, expiry/revocation, stop and
 kept-helper lifetime; persisted placement moves fence both role and helper
 grants. Service/worker bridge tests cover registered versus stale connections,
 frame forwarding, interleaved runner notifications, mapping checks and overload.
-Local and legacy shared-account roles remain unchanged. Relay installation and
-reconnection in the remote lifecycle await ticket 4. Ticket t-3024 builds
+Local and legacy shared-account roles remain unchanged. Ticket t-3254 opens
+the relay in the remote lifecycle, below. Ticket t-3024 builds
 slice 1 of ticket 4: a separate route-bound worker lifecycle namespace and an
 internal remote account-runner client. Saved launch marks retain the original
 route and policy digest; worker mapping/peer checks and durable runner route
@@ -39,8 +40,7 @@ restart and refusals, including same-route resume and both directions of refused
 local/remote conversation transfer. Worker route fences bind only after runner
 acceptance. Remote sends validate at the runner but post as the trusted worker
 uid; supervisor acknowledgement waits have no turn-length deadline and close
-on link loss. The activation service still supplies no remote routes:
-remote placement remains disabled. Ticket t-3025 adds slice 2: route-scoped
+on link loss. Ticket t-3025 adds slice 2: route-scoped
 reconnect inventory recovers each saved job independently of lane inventory;
 missing links remain unknown rather than authorizing a second launch. Results,
 usage and bounded logs use the original saved route. Activation recovery retains
@@ -51,7 +51,7 @@ are per execution host; existing resume/reload/restart still clear all holds,
 and `yard activation resume --host` (t-3058) one. Fake-link recovery tests lose
 the launch reply, reconnect without a configured route and recover one job with
 its usage and log; activation tests cover unknown and stop-pending recovery.
-Relay installation remains outstanding. Ticket t-3026 adds slice 3's durable
+Ticket t-3026 adds slice 3's durable
 message identifiers and acknowledgement reconciliation: the trusted worker
 journals each store delivery ID with its immutable route and exact message
 before posting, retains the supervisor acknowledgement across link loss and
@@ -60,8 +60,7 @@ A claim without an acknowledgement stays pending/uncertain, including after
 job completion; it cannot silently rearm a message or authorize a second post.
 Fake-link tests disconnect after delivery and recover one message and its
 acknowledgement after recreating the worker. Tests also cover changed message
-or generation bindings and missing acknowledgements. Relay installation,
-tickets 5–7 and the selected tool's role support remain prerequisites; no
+or generation bindings and missing acknowledgements. Tickets 5–7 and the selected tool's role support remain prerequisites; no
 target placement is enabled. The chief's outside-yard repair session
 remains outside this mechanism.
 
@@ -84,8 +83,18 @@ the guards recorded in the runner's state folder (`contracts.md`); the worker's
 heartbeat listing does not decide it. Fake-runner,
 fake-link, relay and slot tests cover these. Not built: running the activation check
 on a target (until something records a pass there, a placed role is held unless
-the check is `[]`). The activation service still supplies no
-remote routes, so remote placement remains disabled.
+the check is `[]`).
+
+Ticket t-3254 finishes ticket 4: it joins the parts above into the ordinary
+start path. `[roles.<name>.machines.<host>]` holds the role's account on each
+other host. The service supplies the router's remote routes from saved routes,
+or before one is saved from that mapping, for new starts and for jobs found
+after a restart. The relay is opened before launch and again on later ticks
+after a lost link or a restart. Section 2, "As built", has the rules. One gate
+value refuses remote placement in config, in placement and in route binding;
+real config always loads it off, and no key, environment variable or command
+turns it on. Fake-link service tests open it. Remote placement therefore
+remains disabled until ticket 7 (t-2838) lifts the gate.
 
 Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls:
 `yard role host`, `yard role move` and `yard activation resume --host`, and the
@@ -163,6 +172,24 @@ provisioner before launch, and identified by digest in the order. A mismatch or
 unwritable protected policy location refuses launch; the role cannot supply its
 own policy. The worker does not execute code in a role's account itself.
 
+As built (t-3254):
+
+- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner`
+  and `policy_digest` under `[roles.<name>.machines.<host>]`, copied from what
+  `deploy/provision-role.py` printed on that host. A role never sets it.
+- A start is held, with the reason, when the host has no mapping, identity
+  enforcement is off, the mapping changed after the run's route was saved, the
+  host has no live link, or the relay cannot be opened, which includes a runner
+  socket owned by another uid. It is tried again at later ticks. It never runs
+  on yardd's own machine instead.
+- A started job keeps its saved route whatever the mapping says later. After a
+  change it can still be found, read and stopped there, but its relay's commands
+  are refused, as section 3 requires.
+- The policy digest is not part of the saved route: the target's runner checks
+  it at launch. So a new bundle alone does not cut off a running session.
+- Prompt-cache warm-ups run on yardd's machine, so a role whose default host is
+  another one gets none.
+
 ## 3. Remote yard commands and credentials
 
 A uid-bound token continues to be local-socket-only. Do not make it a network
@@ -181,6 +208,8 @@ the same live route, and are revoked at stop, move or account remapping. Helpers
 have their own job-bound tokens and route, including kept helpers whose lifetime
 already outlasts the activation. The runner sets `YARD_URL` to its relay socket;
 no session receives a worker token, SSH key to yardd's host or database access.
+The socket's path depends only on the job key, so a session keeps the same
+`YARD_URL` when its relay is opened again.
 Original caller identity and activation remain in the audit record. The existing
 slot-guard cleanup exception survives retirement: only through the same attested
 relay with enforcement on and an unchanged placement/account mapping, a helper's
@@ -362,8 +391,8 @@ No account uid, socket path, key or token is exposed in these public labels.
 
 ## Ordered build tickets (for the repo's role to file)
 
-Paths below are relative to `yard/` unless prefixed `app/`. These are planned
-tickets, not claims that interfaces already exist. Each ticket updates its
+Paths below are relative to `yard/` unless prefixed `app/`. The status above says
+what is built; a row is not a claim that its interfaces exist. Each ticket updates its
 owning contracts and this design's implementation status in the same PR.
 
 | Order / ticket | Files and scope | Blockers | Smallest proof and harm prevented |
@@ -372,10 +401,14 @@ owning contracts and this design's implementation status in the same PR.
 | 2. Provision target role runners | `deploy/systemd/`, `deploy/macos/`, `deploy/INSTALL.md`, `src/worker/runner/`, `src/accounts.rs`: mappings, protected policy installer, account/peer checks | 1; existing role-account runner | Runner protocol tests reject wrong uid/role/policy; installer account checks on Linux and Mac prove owner files/login are not inherited; prevents credential exposure |
 | 3. Route-bound CLI relay | `src/worker/protocol/`, `src/worker/calls/`, `src/service/`, `src/cli/`, `src/store/`, `docs/design/identities.md`: relay grants, revocation and audit | 1, 2; identity enforcement on | In-memory authorization matrix rejects direct network token use, wrong host/uid/generation and revoked grants, accepts intended role command; prevents impersonation |
 | 4. Remote lifecycle and recovery | `src/worker/`, `src/ports/job_runner/`, `src/activations/`, `src/session_log.rs`, `src/sends.rs`: role namespace, inventory, lifecycle, logs, message acknowledgements and per-host holds | 2, 3 | Fake-link runner/activation tests disconnect after launch and delivery, reconnect and find exactly one job/message; stale generation cannot complete replacement; prevents duplicate work and false delivery |
+| 4, last part (t-3254). Start a placed role on its machine | `src/config/`, `src/store/`, `src/activations/`, `src/service/`, `src/worker/`, `yard.example.toml`: per-host account mapping, routes and relay in the ordinary start path, one gate value | 3 and the rest of 4 | Fake-link service tests start one job on the target, accept its `yard` command, and find the same job with a working relay after a link loss and a restart; a start without an agreed route is held; prevents a role running on the wrong machine or cut off from yardd |
 | 5. Target preflight and limits | `src/cli/doctor.rs`, `src/config/`, `src/activations/`, `src/worker/tools.rs`, `src/service/`, `src/ports/job_runner/`: target checks and host-local slots | 4; t-1818 config/doctor work and the chosen tool's role support (t-1820, t-1822, t-1825 or t-1831 as applicable), plus harness activation-check work | Fake-account readiness tests refuse missing login/version pass on another host; aggregate-limit and host-slot tests prevent excess spend and builds on the wrong machine |
+| 5, last part. Target activation check | `src/activations/`, `src/ports/job_runner/`, `src/worker/runner/`, `docs/design/harness.md`: run the activation check in the role's account on the target and record its pass for that host, account, policy digest, tool and version | t-3254 | Fake-link tests: a pass recorded on one host does not start a role on another, and a failed check holds the start; prevents a session running where its tool was never checked |
 | 6. Placement controls and visible states | `src/cli/`, `src/pages/`, `src/service/`, `app/` existing role/thread/System views, `docs/design/console-api.md`, `docs/design/app.md`, `docs/contracts.md`: commands, API and Mac/iPhone displays | 4, 5; read app instructions before implementation | In-memory API/command tests enforce owner/admin move, pending stop and lost-host fencing; app fixture tests show intended versus actual host and pending message; prevents false running/delivery claims |
-| 7. Opt-in integration and operator guide | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures | 6; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
+| 6, last part. App controls | `app/` role and thread views, `docs/design/app.md`: set a default or an override and move a role from the Mac and iPhone app | the rest of 6; read app instructions before implementation | App fixture tests show a move as pending until its stop is confirmed; prevents a false claim that a role moved |
+| 7. Opt-in integration and operator guide (t-2838); lifts the gate | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures; removes the gate value t-3254 added | 6, t-3254, the target activation check and the app controls; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
 
-Enable remote placement only when tickets 1–7 and the selected harness's role
+Ticket 7 lifts the gate, and nothing before it does. Enable remote placement only
+when tickets 1–7, with the rows between them, and the selected harness's role
 support have landed. The owner's machine/account provisioning and login remain
 manual; this design authorizes no production rollout by itself.

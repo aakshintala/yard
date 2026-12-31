@@ -224,6 +224,17 @@ fn worker_refuses_wrong_host_and_runner_refuses_wrong_peer_assertion() {
         read(&mut reader).unwrap(),
         Some(Message::Error { id: 8, .. })
     ));
+    // The socket's owner is not the uid the route names.
+    let socket = dir.join("other-uid.sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let mut other = route(&socket);
+    other.uid += 1;
+    worker.relay_from_mapping(1, 10, other, |_| Ok(socket.clone()));
+    assert!(matches!(
+        read(&mut reader).unwrap(),
+        Some(Message::Error { id: 10, error })
+            if error.message == "role runner peer uid differs from the mapping"
+    ));
     // Correct runner peer, but a mismatched route or uid assertion must not
     // be forwarded to yardd. EOF on its runner connection proves refusal.
     for wrong_uid in [false, true] {

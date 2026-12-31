@@ -320,6 +320,7 @@ impl Config {
         }
         crate::store::ParkRouting {
             outside_posts: self.github.as_ref().is_some_and(|g| g.outside.is_some()),
+            remote_roles: self.remote_roles,
             role_host: self.service.host.clone(),
             role_hosts: roles
                 .iter()
@@ -1091,13 +1092,25 @@ impl Config {
                 resolve(path);
             }
             role.authority_max_bytes = config.authority.max_bytes;
+            for host in role.machines.keys() {
+                if !config.hosts.contains_key(host) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}.machines.{host}] names no configured host"
+                    )));
+                }
+                if host == &config.service.host {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}.machines.{host}] is [service] host: set the role's own account and runner"
+                    )));
+                }
+            }
             if let Some(host) = &role.host {
                 if !config.hosts.contains_key(host) {
                     return Err(serde::de::Error::custom(format!(
                         "[roles.{name}] host {host:?} names no configured host"
                     )));
                 }
-                if host != &config.service.host {
+                if host != &config.service.host && !config.remote_roles.is_on() {
                     return Err(serde::de::Error::custom(format!(
                         "[roles.{name}] remote placement is not enabled; keep host at [service] host"
                     )));

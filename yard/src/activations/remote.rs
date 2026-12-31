@@ -1,0 +1,186 @@
+//! The route of a role's job on another machine (`docs/design/
+//! role-machines.md`, sections 2 and 3): one answer for the runner, the
+//! relay and the token.
+//!
+//! Edit for: where a placed role's job is sent, what holds its start before
+//! any call to that machine, and when its relay is opened again.
+
+use crate::config::{Config, Enforce};
+use crate::ports::PortError;
+use crate::ports::job_runner::JobRunner;
+use crate::ports::job_runner::role::RemoteRole;
+use crate::store::{Activation, RoleMapping, RoleRoute, Store, StoreError};
+use crate::types::Timestamp;
+use crate::values::relay::RelayRoute;
+
+/// `saved` as the relay of the job `key` carries it; `None` for a route on
+/// `yardd`'s own machine.
+fn relay_of(row: &Activation, key: &str, saved: RoleRoute) -> Option<RelayRoute> {
+    Some(RelayRoute {
+        uid: saved.remote_uid()?,
+        role: row.role.clone(),
+        activation: row.id,
+        key: key.to_string(),
+        host: saved.placement.host,
+        generation: saved.placement.generation,
+        account: saved.account?,
+        runner: saved.runner?,
+        mapping_revision: saved.mapping_revision,
+    })
+}
+
+/// The relay route of `row`'s own session, from its saved route.
+fn saved_relay(store: &Store, row: &Activation) -> Result<Option<RelayRoute>, StoreError> {
+    Ok(store
+        .role_route(row.id)?
+        .and_then(|saved| relay_of(row, &row.job_key(), saved)))
+}
+
+/// The route a start was bound to.
+pub(super) struct Bound {
+    mapping: RoleMapping,
+    /// `None` on `yardd`'s own machine.
+    pub(super) relay: Option<RelayRoute>,
+}
+
+/// Save the route of `row`, about to start, by its placement and mapping.
+pub(super) fn bind(store: &Store, config: &Config, row: &Activation) -> Result<Bound, String> {
+    let read = |error: StoreError| error.to_string();
+    let placement = store.activation_placement(row.id).map_err(read)?;
+    let mapping = config.role_mapping(&row.role, &placement.host)?;
+    store
+        .bind_role_route(row, &mapping, &config.service.host)
+        .map_err(read)?;
+    let relay = saved_relay(store, row).map_err(read)?;
+    Ok(Bound { mapping, relay })
+}
+
+/// Record `token` as the session's: good through its relay alone on another
+/// machine, else from the uid of `account`, when the role has one here.
+pub(super) fn issue_token(
+    store: &Store,
+    config: &Config,
+    row: &Activation,
+    bound: &Bound,
+    token: &str,
+    expires: Timestamp,
+    account: Option<u32>,
+) -> Result<(), String> {
+    let hash = crate::service::actor::hash(token);
+    match &bound.relay {
+        Some(route) => store.issue_relay_token(
+            config.identity.enforce == Enforce::On,
+            &bound.mapping,
+            route,
+            &hash,
+            expires,
+        ),
+        None => store.issue_activation_token_for(row.id, &row.role, &hash, expires, account),
+    }
+    .map(drop)
+    .map_err(|error| error.to_string())
+}
+
+/// Where the job keyed `key` runs when that is another machine: by its
+/// activation's saved route, whatever the config says since, or before one
+/// is saved by the mapping for the placement's host. A job placed elsewhere
+/// with no mapping is an error, so it never runs here instead.
+pub(crate) fn remote_role(
+    store: &Store,
+    config: &Config,
+    key: &str,
+) -> Result<Option<RemoteRole>, PortError> {
+    let failed = |message: String| PortError::Failed {
+        port: "job_runner",
+        message,
+    };
+    let read = |error: StoreError| failed(error.to_string());
+    let Some(row) = store.routed_activation(key).map_err(read)? else {
+        return Ok(None);
+    };
+    let route = match store.role_route(row.id).map_err(read)? {
+        Some(saved) => saved,
+        None => {
+            let placement = store.activation_placement(row.id).map_err(read)?;
+            if placement.host == config.service.host || !config.remote_roles.is_on() {
+                return Ok(None);
+            }
+            let mapping = config
+                .role_mapping(&row.role, &placement.host)
+                .map_err(failed)?;
+            RoleRoute {
+                key: row.job_key(),
+                placement,
+                mapping_revision: mapping.revision().map_err(read)?,
+                account: mapping.account,
+                runner: mapping.runner,
+            }
+        }
+    };
+    // The target refuses a launch under any digest but its own, so a mapping
+    // that is gone launches nothing; a job already there needs none.
+    let policy_digest = config
+        .role_mapping(&row.role, &route.placement.host)
+        .ok()
+        .and_then(|mapping| mapping.remote)
+        .map(|remote| remote.policy_digest)
+        .unwrap_or_default();
+    Ok(relay_of(&row, key, route).map(|route| RemoteRole {
+        route,
+        policy_digest,
+    }))
+}
+
+/// Why the start of `row` on another machine is held, by what `yardd` itself
+/// knows; `None` for one it may ask that machine about, or on this one.
+pub(super) fn refused(
+    store: &Store,
+    config: &Config,
+    row: &Activation,
+) -> Result<Option<String>, StoreError> {
+    let host = store.activation_placement(row.id)?.host;
+    if host == config.service.host {
+        return Ok(None);
+    }
+    let mapping = match config.role_mapping(&row.role, &host) {
+        Ok(mapping) => mapping,
+        Err(reason) => return Ok(Some(reason)),
+    };
+    if config.identity.enforce != Enforce::On {
+        return Ok(Some(format!(
+            "role {} cannot run on host {host} while identity enforcement is off",
+            row.role
+        )));
+    }
+    let changed = match store.role_route(row.id)? {
+        Some(saved) => saved.mapping_revision != mapping.revision()?,
+        None => false,
+    };
+    Ok(changed.then(|| {
+        format!(
+            "the account mapping of role {} for host {host} changed after this run's route was saved",
+            row.role
+        )
+    }))
+}
+
+/// Make sure the relay of `row`, a running session on another machine, is
+/// open: a lost link, and a restart of `yardd`, its worker or the account's
+/// runner, each closed it. One that cannot be opened is tried again at the
+/// next tick; the session runs on.
+pub(super) fn reopen(store: &Store, jobs: &dyn JobRunner, row: &Activation) {
+    if row.stop_requested_at.is_some() {
+        return;
+    }
+    let opened = saved_relay(store, row)
+        .map_err(|error| error.to_string())
+        .and_then(|relay| match relay {
+            Some(route) => jobs
+                .open_relay(&route.key)
+                .map_err(|error| error.to_string()),
+            None => Ok(()),
+        });
+    if let Err(error) = opened {
+        eprintln!("yardd: relay of activation A-{}: {error}", row.id);
+    }
+}

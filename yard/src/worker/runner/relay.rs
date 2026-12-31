@@ -11,10 +11,19 @@ use std::sync::mpsc::{self, Sender};
 #[cfg(test)]
 mod tests;
 
+/// How long a job's relay outlives it, for the slot clean-up that still
+/// calls `yardd` after the session ended.
+const AFTER_END: Duration = Duration::from_secs(600);
+
 #[derive(Default)]
 pub(super) struct Pending {
     next: AtomicU64,
     calls: Mutex<HashMap<u64, Sender<String>>>,
+}
+
+/// A job's open CLI socket, by the connection it forwards to.
+pub(super) struct Open {
+    peer: Arc<Peer>,
 }
 
 impl Pending {
@@ -31,6 +40,18 @@ impl Pending {
 }
 
 impl Runner {
+    /// The CLI socket of the job `key`: a short private name, whatever the
+    /// key's length, and the same each time its relay is opened.
+    fn relay_path(&self, key: &str) -> PathBuf {
+        let name = crate::service::actor::hash(key);
+        self.config.state.join(format!("cli-{}.sock", &name[..16]))
+    }
+
+    /// The `YARD_URL` of the job `key`, on a machine reached by relay.
+    pub(super) fn relay_url(&self, key: &str) -> String {
+        format!("unix://{}", self.relay_path(key).display())
+    }
+
     pub(super) fn open_role_relay(
         self: &Arc<Self>,
         peer: &Arc<Peer>,
@@ -55,9 +76,17 @@ impl Runner {
             ));
         }
         check_key(&route.key)?;
-        // A short private socket name, independent of the length of the job key.
-        let name = crate::service::actor::hash(&route.key);
-        let path = self.config.state.join(format!("cli-{}.sock", &name[..16]));
+        let path = self.relay_path(&route.key);
+        // Held while the socket file is replaced, so the end of a relay on a
+        // lost connection never removes the one that took its place.
+        let mut relays = self.relays.lock().unwrap_or_else(PoisonError::into_inner);
+        // What an earlier relay left, or one a killed runner never removed.
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(format!("replacing CLI relay: {e}")));
+            }
+            _ => {}
+        }
         let listener =
             UnixListener::bind(&path).map_err(|e| failed(format!("binding CLI relay: {e}")))?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
@@ -65,14 +94,14 @@ impl Runner {
         listener
             .set_nonblocking(true)
             .map_err(|e| failed(e.to_string()))?;
-        self.relays
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(route.key.clone(), path.clone());
-        let url = format!("unix://{}", path.display());
+        let open = Open { peer: peer.clone() };
+        relays.insert(route.key.clone(), open);
+        drop(relays);
+        let url = self.relay_url(&route.key);
         let runner = self.clone();
         let peer = peer.clone();
         std::thread::spawn(move || {
+            let exit = runner.config.state.join(&route.key).join("exit");
             while peer.open() && !runner.stopping.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -85,20 +114,36 @@ impl Runner {
                         std::thread::spawn(move || serve_cli(&peer, stream, route));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if ended_long_ago(&exit) {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(20))
                     }
                     Err(_) => break,
                 }
             }
-            runner
-                .relays
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&route.key);
-            let _ = fs::remove_file(path);
+            let mut relays = runner.relays.lock().unwrap_or_else(PoisonError::into_inner);
+            if relays
+                .get(&route.key)
+                .is_some_and(|open| Arc::ptr_eq(&open.peer, &peer))
+            {
+                relays.remove(&route.key);
+                let _ = fs::remove_file(path);
+            }
+            drop(relays);
+            // The connection was this relay's alone; its worker sees it end.
+            let writer = peer.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = writer.shutdown(std::net::Shutdown::Both);
         });
         Ok(Answer::Value(serde_json::json!({"url": url})))
     }
+}
+
+/// Whether the job whose exit record is `exit` ended over [`AFTER_END`] ago.
+fn ended_long_ago(exit: &Path) -> bool {
+    fs::metadata(exit)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > AFTER_END))
 }
 
 fn serve_cli(peer: &Peer, mut stream: UnixStream, route: RelayRoute) {

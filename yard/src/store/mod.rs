@@ -30,7 +30,7 @@ pub(crate) use board_search::{
 pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub(crate) use role_moves::{MoveAnswer, MoveAsk, RoleMove};
-pub(crate) use role_placements::RoleMapping;
+pub(crate) use role_placements::{RemoteMapping, RoleMapping, RoleRoute};
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -343,8 +343,8 @@ pub(crate) use park_until::Until;
 pub(crate) use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, FormInputs, LaneMove, MoveWhy, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED,
-    Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip,
-    last_record, open_stop,
+    Park, ParkMoves, ParkRouting, RemoteRoles, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
+    is_wip, last_record, open_stop,
 };
 pub(crate) use pause::Pause;
 pub(crate) use pickups::Pickup;

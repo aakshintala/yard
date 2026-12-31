@@ -485,7 +485,9 @@ impl Shared {
     ) -> Option<RwLockReadGuard<'_, ()>> {
         use crate::ports::job_runner::role::accounts;
         let held = self.hold_accounts();
-        (accounts(config) == accounts(&live.get())).then_some(held)
+        let now = live.get();
+        (accounts(config) == accounts(&now) && config.role_machines() == now.role_machines())
+            .then_some(held)
     }
 
     /// The reload's side of [`Shared::hold_accounts`].

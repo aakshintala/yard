@@ -940,15 +940,25 @@ fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
         "[hosts.lane-host]",
         "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
     );
-    let refused = Config::parse(
-        &format!("{remote}\n[roles.flywheel]\nhost = \"remote\"\n"),
-        Path::new(""),
-    )
-    .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("remote placement is not enabled"),
-        "{refused}"
+    // An account mapping for the host does not enable placement on it.
+    let mapping = format!(
+        "\n[roles.flywheel.machines.remote]\naccount = \"yard-role-flywheel\"\nuid = 12001\n\
+         runner = \"/run/yard-role-flywheel/runner.sock\"\npolicy_digest = \"{}\"\n",
+        "a".repeat(64)
     );
+    for mapping in ["", &mapping] {
+        let role = format!("{remote}\n[roles.flywheel]\n");
+        Config::parse(&format!("{role}{mapping}"), Path::new("")).unwrap();
+        let refused = Config::parse(
+            &format!("{role}host = \"remote\"\n{mapping}"),
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("remote placement is not enabled"),
+            "{refused}"
+        );
+    }
 }
