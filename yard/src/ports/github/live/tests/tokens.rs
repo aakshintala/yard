@@ -304,6 +304,22 @@ fn no_token_is_asked_for_when_the_installation_grants_nothing_yard_needs() {
     assert_eq!(stub.sent().len(), 1, "{:?}", stub.lines());
 }
 
+/// An answer that lists no permissions does not show that the App holds none.
+#[test]
+fn an_installation_answered_without_permissions_is_an_unreadable_grant() {
+    let bare = reply(
+        "GET /repos/example/widgets/installation",
+        200,
+        r#"{"id": 42, "app_slug": "agents"}"#,
+    );
+    let stub = Stub::start(vec![bare, granted("{}")]);
+    let h = harness(&stub, "no-permissions");
+    let read = || h.code_host.installation_permissions(App::Agents, REPO);
+    let error = read().unwrap_err().to_string();
+    assert!(error.contains("lists no permissions"), "{error}");
+    assert!(read().unwrap().is_empty());
+}
+
 #[test]
 fn a_handed_out_token_never_writes_a_result_or_a_rule() {
     let stub = Stub::start(vec![]);

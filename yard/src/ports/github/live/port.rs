@@ -41,13 +41,19 @@ impl LiveGitHub {
 
     /// The permissions `app`'s installation on `repo` was granted,
     /// as GitHub names them (`pull_requests` → `write`). Read with the App's
-    /// JWT, so it needs no installation token.
+    /// JWT, so it needs no installation token. An answer that lists none is
+    /// an error: it does not show that the App holds nothing.
     pub(crate) fn installation_permissions(
         &self,
         app: App,
         repo: &str,
     ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
-        self.find_installation(app, repo)
+        self.find_installation(app, repo)?.ok_or_else(|| {
+            failed(format!(
+                "GitHub's answer for the {} App's installation on {repo} lists no permissions",
+                self.app_name(app)
+            ))
+        })
     }
 }
 

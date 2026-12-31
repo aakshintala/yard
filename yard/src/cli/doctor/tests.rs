@@ -1753,6 +1753,67 @@ fn doctor_fails_an_app_granted_checks_write_or_administration() {
     assert_eq!(unread.note.as_deref(), Some("cannot check: no answer"));
 }
 
+/// The same through `yard doctor`'s whole list, against a `yardd` answering
+/// on its socket.
+#[test]
+fn doctor_reports_a_forbidden_grant_from_yardds_answer() {
+    use crate::conductor::ConductorError;
+
+    /// Lanes that read each App's grant and nothing else.
+    struct Granted;
+    impl crate::service::Lanes for Granted {
+        fn pass(
+            &self,
+            _: crate::types::TicketId,
+            _: &crate::service::Shared,
+        ) -> Result<crate::conductor::Report, ConductorError> {
+            unreachable!("no pass")
+        }
+        fn main_ci(&self, _: &str) -> Result<crate::ports::github::BaseCi, ConductorError> {
+            unreachable!("no main")
+        }
+        fn adopt(
+            &self,
+            _: crate::types::TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption")
+        }
+        fn installation_grants(&self, _: &str) -> Result<crate::service::Grants, ConductorError> {
+            let one = |name: &str| Ok(BTreeMap::from([(name.to_string(), "write".to_string())]));
+            Ok(BTreeMap::from([
+                ("agents".to_string(), one("checks")),
+                ("reviewer".to_string(), one("administration")),
+            ]))
+        }
+    }
+
+    let dir = temp_dir("grants");
+    let mut config = Config::load(&install(&dir)).unwrap();
+    config.service.socket = dir.join("yardd.sock");
+    let live: crate::config::Live = config.clone().into();
+    let mut server = crate::service::reload::tests::server(&live);
+    server.lanes = std::sync::Arc::new(Granted);
+    server.request_timeout = Duration::from_secs(30);
+    server.response_timeout = Duration::from_secs(30);
+    let listener = std::os::unix::net::UnixListener::bind(&config.service.socket).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+
+    let checks = all_checks(&config);
+    for (app, held) in [
+        ("agents", "checks write"),
+        ("reviewer", "administration write"),
+    ] {
+        let name = format!("example/widgets {app} App's grant");
+        let check = checks.iter().find(|check| check.name == name).unwrap();
+        let problem = check.problem.as_deref().unwrap_or_default();
+        assert!(problem.contains(held), "{check:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn doctor_fails_one_app_with_a_repo_until_review_trust_is_on() {
     let dir = temp_dir("one-app");

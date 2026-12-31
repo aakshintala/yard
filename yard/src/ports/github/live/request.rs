@@ -95,7 +95,7 @@ impl LiveGitHub {
 
     /// The name `app` goes by in the call log and in errors: with one App
     /// both are `agents` (identities.md, section 5).
-    fn app_name(&self, app: App) -> &'static str {
+    pub(super) fn app_name(&self, app: App) -> &'static str {
         match &self.config.agents {
             TokenSource::Key(agents) if agents.app_id == self.config.reviewer.app_id => {
                 App::Agents.name()
@@ -200,7 +200,7 @@ impl LiveGitHub {
         }
         let now = self.clock.now();
         let permissions = match app {
-            App::Agents => working_permissions(&self.find_installation(app, repo)?),
+            App::Agents => working_permissions(&self.installation_permissions(app, repo)?),
             App::Reviewer => json!({ "statuses": "write" }),
         };
         let value = self.access_token(app, repo, &permissions)?.token;
@@ -296,18 +296,17 @@ impl LiveGitHub {
     }
 
     /// Ask GitHub for the App's installation on `repo`, keep it, and give the
-    /// permissions it was granted now.
+    /// permissions it was granted now: `None` when the answer lists none.
     pub(super) fn find_installation(
         &self,
         app: App,
         repo: &str,
-    ) -> Result<BTreeMap<String, String>, PortError> {
+    ) -> Result<Option<BTreeMap<String, String>>, PortError> {
         #[derive(Deserialize)]
         struct Found {
             id: i64,
             app_slug: String,
-            #[serde(default)]
-            permissions: BTreeMap<String, String>,
+            permissions: Option<BTreeMap<String, String>>,
         }
         let what = format!(
             "find the {} App's installation on {repo}",

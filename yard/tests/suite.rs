@@ -72,6 +72,7 @@ mod yardd_check_path;
 mod yardd_check_sweep;
 mod yardd_fiber_end;
 mod yardd_memory;
+mod yardd_one_app;
 mod yardd_push;
 mod yardd_standup_chair;
 mod yardd_start;

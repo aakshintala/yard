@@ -138,7 +138,7 @@ Alerts and brakes:
 - Merging is gated by GitHub. The ruleset on `main` requires CI and a review status on the exact commit.
 - Two GitHub Apps, `switchyard-agents` and `switchyard-reviewer-agent`; an install may run with one App once review trust is on (identities.md section 5, "One App in place of two"). With two, agents act through the agents App. The review status is posted by a reviewer App whose key only `yardd` holds, and the ruleset pins the required check to that App, so a lane cannot approve itself. `yardd` issues 1-hour tokens; no agent holds a long-lived credential or admin rights. The owner's account stays the only admin.
 - In yard: the owner signs in with a passkey; each role and each lane gets its own token; lanes run as their own Unix user, so file permissions protect role tokens and the store.
-- Owner's steps (credentials and settings): create the two Apps and store their keys (one App is designed and not built: identities.md section 5); log the lane user in to each harness; add the review status to the rulesets; update the keep list.
+- Owner's steps (credentials and settings): create the two Apps and store their keys (the config also takes one App, but the setup steps that make one are not built: identities.md section 5); log the lane user in to each harness; add the review status to the rulesets; update the keep list.
 
 ### 4.7 Board
 
