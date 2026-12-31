@@ -120,7 +120,10 @@ impl Conductor<'_> {
                  pack does not hold.\nJobs start without it. `yard skill list` shows what the \
                  pack holds."
             );
-            self.store.alert_once(role, Some(ticket.id), &key, &body)?;
+            // Quoted as the body holds it, so no longer name's alert matches.
+            let quoted = format!("`{key}`");
+            self.store
+                .alert_once(role, Some(ticket.id), &quoted, &body)?;
         }
         Ok(())
     }

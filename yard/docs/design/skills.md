@@ -18,6 +18,7 @@ Fetch uses a GitHub App token scoped to that repository with `contents: read` al
 Other hosts ask yardd; they do not need access to the repository.
 A version is a commit, and a read uses the newest version yardd has read.
 The version is printed, and a job is pinned to it (below).
+The clone keeps every version yardd has read under a ref of its own, so a pinned one still reads after the pack's branch is rewritten and git prunes.
 
 Each root folder is a skill.
 Its `SKILL.md` has front matter with `name` and `description`, and its name must equal the folder name.

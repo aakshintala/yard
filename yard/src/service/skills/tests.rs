@@ -368,9 +368,14 @@ fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
     };
     review("yard_reviewer", &job.key);
 
+    // The branch is rewritten past the pinned version, and the clone pruned.
     world.file("tables/SKILL.md", &skill("tables", "Changed"));
-    world.push();
+    let work = world.dir.join("work");
+    git(&work, &["commit", "-q", "-a", "--amend", "-m", "rewritten"]);
+    git(&work, &["push", "-q", "-f", "../pack.git", "trunk"]);
     world.refresher.round();
+    let clone = config.jobs.state.join("skills/example/skills/pack.git");
+    git(&clone, &["gc", "-q", "--prune=now"]);
 
     for token in ["yard_pinned", "yard_reviewer"] {
         let ask = |command| {

@@ -279,12 +279,12 @@ fn a_verify_gets_the_skills_of_the_review_that_owns_the_finding() {
         &dir,
         &first.repo,
         "[pipeline.default.code_review]\nskills = { code = \"useful\" }\n\
-         [pipeline.default.behaviour_review]\nskills = { behaviour = \"useful\" }\n",
+         [pipeline.default.behaviour_review]\nskills = { \"run it's\" = \"useful\" }\n",
     );
     publish(
         &dir,
         &config,
-        &[("code", "Read it."), ("behaviour", "Run it.")],
+        &[("code", "Read it."), ("run it's", "Run it.")],
     );
     let jobs = FakeJobRunner::new();
     let (git, code_host) = (FakeGit::new(), FakeCodeHost::new());
@@ -331,11 +331,17 @@ fn a_verify_gets_the_skills_of_the_review_that_owns_the_finding() {
         .unwrap();
 
     let spec = world.spec(&first, JobKind::Verify);
-    let verify = world
-        .start(&first, Step::Verify, spec, Some(&head))
-        .lane
-        .skills;
-    assert_eq!(given(&verify), vec![("behaviour", SkillUse::Useful)]);
+    let verify = world.start(&first, Step::Verify, spec, Some(&head));
+    assert_eq!(
+        given(&verify.lane.skills),
+        vec![("run it's", SkillUse::Useful)]
+    );
+    // The command in the brief takes the name as one argument.
+    let prompt = prompt_of(&verify);
+    assert!(
+        prompt.contains(r"`yard skill show 'run it'\''s'`: Run it."),
+        "{prompt}"
+    );
 }
 
 #[test]
@@ -429,6 +435,23 @@ fn a_resumed_job_keeps_its_version_and_a_missing_name_alerts_once() {
     };
 
     keep(&config, "v1", "first reading");
+    // An earlier alert for a longer name is not one for `absent`.
+    let longer = configured(
+        &dir,
+        &first.repo,
+        "[pipeline.default.code_review]\nskills = { absent-extra = \"useful\" }\n",
+    );
+    let world = World {
+        store: &store,
+        config: &longer,
+        dir: &dir,
+        jobs: &jobs,
+        git: &git,
+        code_host: &code_host,
+    };
+    let zeroth = ticket(&store, "zeroth", &[]);
+    let spec = world.spec(&zeroth, JobKind::Review);
+    world.start(&zeroth, Step::Review, spec, Some(&head));
     assert_eq!(review(&first, None).skills, useful("first reading"));
     let key: String = store.jobs(first.id).unwrap()[0].key.clone();
 
@@ -445,7 +468,7 @@ fn a_resumed_job_keeps_its_version_and_a_missing_name_alerts_once() {
         .unwrap()
         .into_iter()
         .map(|post| post.body)
-        .filter(|body| body.contains("pipeline.default.code_review.skills.absent"))
+        .filter(|body| body.contains("`pipeline.default.code_review.skills.absent`"))
         .collect();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
 }

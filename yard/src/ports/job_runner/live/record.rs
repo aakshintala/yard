@@ -47,17 +47,28 @@ pub(super) fn skills_section(
                 // as a part of the skill's text before.
                 let ahead = briefs.read(USEFUL_SKILLS_BRIEF).map_err(failed)?;
                 section.push_str(&format!("{}\n", ahead.trim_end()));
-                section.push_str(&format!("\n- `yard skill show {name}`: {said}"));
+                section.push_str(&useful_line(name, said));
                 while let Some((name, _, said)) =
                     skills.next_if(|(_, how, _)| *how == SkillUse::Useful)
                 {
-                    section.push_str(&format!("\n- `yard skill show {name}`: {said}"));
+                    section.push_str(&useful_line(name, said));
                 }
                 section.push_str("\n\n");
             }
         }
     }
     Ok(section)
+}
+
+/// A `useful` skill's line. A folder's name may hold what a shell would
+/// split or expand, so such a name is quoted in the command.
+fn useful_line(name: &str, said: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let word = match name.chars().all(plain) {
+        true => name.to_string(),
+        false => format!("'{}'", name.replace('\'', r"'\''")),
+    };
+    format!("\n- `yard skill show {word}`: {said}")
 }
 
 /// The heading a brief's ending lines start under.
