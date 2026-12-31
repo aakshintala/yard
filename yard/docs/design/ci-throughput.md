@@ -86,15 +86,18 @@ What each test job uploads, and how yardd finds it (D-858-1):
 
 ### The split
 
-One Linux machine took about 26 minutes over a pull request, 22 of them in the tests. So on a pull request yard.yml runs these jobs at once (t-2306), each on a standard `ubuntu-latest` runner:
+One Linux machine took about 26 minutes over a pull request, 22 of them in the tests. On pull requests and main pushes yard.yml runs these jobs at once, each on a standard `ubuntu-latest` runner (t-2306, t-3165):
 
 | Job | What it runs | Waits for |
 |---|---|---|
 | `build` | `cargo nextest archive`, once, and the full test list | |
-| `tests (1)` to `tests (4)` | one part of the suite each, `--partition hash:<n>/4`, from the archive | `build` |
+| `tests (1)` to `tests (8)` | one part of the suite each, `--partition hash:<n>/8`, from the archive | `build` |
 | `root` | the two reruns as root and with a lane user, from the archive | `build` |
 | `lint` | clippy, fmt, repo-checks, the quarantine check, the console's checks and contract, eval | |
 | `check` | no check of its own: joins the parts' reports, holds the quarantine entries against the full list, and passes only if every job above ended `success` | all of them |
+| `arm-build` | on main only, build the ARM archive and test list without a cache | |
+| `arm-tests (1)` to `arm-tests (8)` | on main only, run one ARM part each without browser setup | `arm-build` |
+| `check-linux-arm64` | on main only, join ARM reports and fail for any missing, failed, skipped or cancelled part, or missing or duplicate result | `arm-build`, `arm-tests` |
 
 On pull requests **and main**, app.yml runs the app's suite in four parts (t-3167):
 
@@ -112,14 +115,16 @@ The live filter is read from the group's nextest override, so group membership a
 - A docs-only change runs every job with its Rust steps skipped, and `check` uploads the empty report. No job is skipped, so `check` needs no exception for one.
 - The app job (app.yml) skips its steps the same way when a pull request changes only documentation: the `docs` pattern of yard.yml's scope step. Documentation that the app's tests or the yardd build read is never skipped: `yard/docs/design/app.md` (`app/tests/design_lines.rs`), `yard/docs/design/settings.md` (`yard/src/settings.rs`), and anything under `yard/briefs/` or `yard/console/`. A pull request that mixes documentation with another file, or whose changed files cannot be listed or are none, runs every step. A change to nothing under `app/`, `yard/` or app.yml still skips, as before.
 - The app's macOS `platform` job runs only on main pushes, when the app or its workflow changes or the scope cannot be determined. Its Rust cache uses a separate `v1-rust` prefix and attempts a save on failure too. The 50-minute job limit leaves time for a cold build and cache save; the nextest step, which also compiles, has a 35-minute limit so an overlong test step fails rather than leaving the job cancelled at its limit (t-2823). After a lock-file change, check that a main run saves the cache and a subsequent run restores an exact match and passes in under 20 minutes. If the new prefix also cannot be saved, investigate cache space.
-- On main yard.yml is not split: `check` runs every step itself. The steps are written once, in `check`, and the split's jobs name them by YAML alias. The build cache is saved on main only, and the split's jobs read it.
+- On main `build` alone saves the `check` Rust cache and `lint` alone saves the separate `lint` cache; pull requests restore them without saving. ARM has no cache. The 10 GB cache limit is shared with the app's caches; the role checks cache sizes after the merge. The first two main runs are checked by the Yard role, which reverts if either is wrong.
+- Main's `check` and `check-linux-arm64` logs print failed test names from the joined reports in libtest format, so yardd can identify main failures from counted jobs. The `root` job uploads its test output under an attempt-specific name, and `check` forwards its failed-test lines when root fails on a main push; an earlier attempt's log is never reused.
+- Steps shared by split jobs are written once in `check` and named by YAML alias.
 - The tests read files by the path they were built at, so a part unpacks the archive over its own checkout, at the same path.
 
 How the verdict reads it:
 
-- yardd reads one report, `yard-junit-linux` from `check`, so a test keeps the identity it has on main (`yard`/`check`/binary/test) and a failure main has is still forgiven. `scripts/merge-parts.py` joins the parts' `junit.xml` files and holds them against the list. Each part uploads beside its report an `outcome` file: its `job.status` after its last step that can fail it, and the run attempt. `check` uploads nothing, fails and names the part when any of the four parts left no readable report and outcome, or ended other than `success` without a failed test in its own report: else another part's known failure would forgive the broken part. With every report there, a test with no result or two and a result not on the list each fail `check`, and each is written into `binaries.json` as a binary with no result, so rule 3 fails the head by name even where every failed test is forgiven. With no list (`build` failed) nothing is uploaded, which fails too.
+- yardd reads one report, `yard-junit-linux` from `check`, so a test keeps the identity it has on main (`yard`/`check`/binary/test) and a failure main has is still forgiven. `scripts/merge-parts.py` joins the parts' `junit.xml` files and holds them against the list. Each part uploads beside its report an `outcome` file: its `job.status` after its last step that can fail it, and the run attempt. `check` uploads nothing, fails and names the part when any of the eight parts left no readable report and outcome, or ended other than `success` without a failed test in its own report: else another part's known failure would forgive the broken part. With every report there, a test with no result or two and a result not on the list each fail `check`, and each is written into `binaries.json` as a binary with no result, so rule 3 fails the head by name even where every failed test is forgiven. With no list (`build` failed) nothing is uploaded, which fails too.
 - A part whose test fails is itself red, so a rerun of the failed jobs runs its tests again and then `check`. A part that ended green with only `check` red would run no test again.
-- A red part is therefore a failed job the verdict has to judge by the report of `check`, not as a job outside `ci_test_jobs`. The entry for `check` names them: `parts = ["tests (1)", "tests (2)", "tests (3)", "tests (4)"]` (t-2333). A pull request that changes the number of parts needs that list changed first; a name on it that no run has does no harm.
+- A red part is therefore a failed job the verdict has to judge by the report of `check`, not as a job outside `ci_test_jobs`. The entry for `check` names them: `parts = ["tests (1)", "tests (2)", "tests (3)", "tests (4)", "tests (5)", "tests (6)", "tests (7)", "tests (8)"]` (t-2333). A pull request that changes the number of parts needs that list changed first; a name on it that no run has does no harm.
 - A rerun's uploads replace the same-named artifacts of the earlier attempt (`overwrite: true`); a part that passed keeps its report. A failed part's report from an earlier attempt is stale, since a rerun of the failed jobs runs that part again, and counts as none. Known gap: in a rerun of all jobs, a part that dies before its upload leaves its earlier successful report in the join. The part is red, so `check` is too.
 
 The parts are cut by a hash of each test's name, so a test stays in its part when others are added. The longest test sets the floor: more parts help only until one test is as long as a part.

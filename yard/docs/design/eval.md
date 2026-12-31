@@ -283,7 +283,7 @@ No one model runs in all four drivers on the subscriptions. So each driver keeps
 | A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all three on the subscriptions |
 | Three fixed bench tasks: JSON unescape, float printing, UTF-16 transcoding | Changed: three equivalent small tasks of the same names, written for this eval with their own cases; the old tasks and grading live outside this repo |
 | One task a day by date; `--full` all three | Carried over |
-| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity; codex and pi dropped (owner, 2026-12-20). Codex and Pi join with their drivers (harness.md, "The tickets", t-1780) |
+| Harnesses codex, fiber, pi | Changed: claude, fiber, grok and antigravity; codex and pi dropped (owner, 2026-12-20). Pi's lane driver is tested offline; its live canary is t-2085. Codex joins with its driver (harness.md, "The tickets", t-1780) |
 | A turn cap, default 10, 1 to 60 | Carried over, with a turn counted per tool call; a token cap and a deadline added |
 | A run lock | Carried over |
 | A series row: date, host, harness and version, task, model, score, input, output and cache tokens, cost, wall time, failed attempts, exit code | Carried over |
