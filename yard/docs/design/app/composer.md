@@ -119,7 +119,10 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
   A pill and a `@role` pasted as text are the same Markdown, so the draft also keeps where its pills stand; read back, only those are pills, with or without the nav, and any other `@role` is text.
 - What the box shows is what the thread draws: a post just sent renders with the same marks it had in the box.
   A case where they differ is a bug, and the app's tests hold one round trip (box to Markdown to box, and box to Markdown to the thread's drawing) for every row of the formatting row and for a pill.
-- Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
+- Underline, colour, headings, tables, images inline and yard's slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
+  A typed `/` picks a skill from the pack as in console-api.md, The box; the list shares the `@` list's keys, pointer and accessibility behaviour.
+  On the Mac a picked or fully typed skill is a `/name` pill, removed whole by Delete and kept in the draft; on iPhone it stays text with the pick kept alongside the draft.
+  Pasted names stay text and editing a sent post changes no skills.
 - Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field.
   Dictation and the system's text input work in the field as in any Mac text field.
 - Files attach as in Files on a post in the app: by +, paste and drop.

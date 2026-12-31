@@ -569,7 +569,11 @@ pub(super) fn changed(st: &mut State) {
     rename(st);
     if let Some(c) = find(st) {
         let names = c.names.clone();
+        let open = c.draft.lists_skills();
         c.draft.changed(&names, true);
+        if c.draft.lists_skills() && !open {
+            super::skills::opened(st);
+        }
     }
     keep(st);
 }
@@ -596,6 +600,9 @@ fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let names = c.names.clone();
     let taken = c.draft.key(&names, ev);
     if taken {
+        if let Some(row) = c.draft.marked_skill(&names) {
+            tx.scroll_into_view(row);
+        }
         keep(st);
         return true;
     }

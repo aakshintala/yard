@@ -3,24 +3,27 @@
 //! or a display name are typed. Up and Down move the mark, Return or Tab picks it, Escape closes.
 //! A pick is a pill, and the pills in the box are the tags the reply is sent with. The iPhone's
 //! box holds plain text, so it remembers the names picked or typed there, which are its tags.
+//! `/` opens the skills pack in the same list, with the same keys and picks: those are the skills
+//! the reply is sent with (`skills.rs`).
 
-use rune::{Key, KeyEvent, TextEdit, el, row, text};
+use rune::{Key, KeyEvent, TextEdit, Tx, el};
 use rune_kit::Kit;
 
 use super::{Read, Thread, edit, find, keep_draft};
 use crate::ui::compose::{self, ALL, Mark, Names};
 use crate::ui::display_names::{self, Display, Typed};
-use crate::ui::{State, home, links, rich};
+use crate::ui::{State, home, links, rich, skills};
 
-/// An open list: where the `@` that opened it stands, and the row marked.
+/// An open list: the `@` or `/` that opened it, where that stands, and the row marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mention {
+    sign: char,
     at: usize,
     marked: Mark,
 }
 
-/// The names picked or typed in the plain box: each in lower case with its `@`, and where that
-/// `@` stands in `of`, the reply as last read. Its pills, which it has as plain text.
+/// The names picked or typed in the plain box: each in lower case with its `@` or `/`, and where
+/// that stands in `of`, the reply as last read. Its pills, which it has as plain text.
 #[derive(Default)]
 pub(super) struct Picks {
     held: Vec<(usize, String)>,
@@ -65,14 +68,19 @@ impl Picks {
         }
         self.held.retain(|(at, name)| {
             // A name the matcher settles, a word of a display name included, is a name here too.
-            let named = display_names::is_named(name.strip_prefix('@').unwrap_or(name), ids, names);
+            let skill = name.starts_with('/');
+            let named = !skill
+                && display_names::is_named(name.strip_prefix('@').unwrap_or(name), ids, names);
             let end = at + name.len();
             text.get(*at..end)
                 .is_some_and(|s| s.eq_ignore_ascii_case(name))
-                && !text[end..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| display_names::runs_on(c, named))
+                && match skill {
+                    true => skills::ends(&text[end..]),
+                    false => !text[end..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| display_names::runs_on(c, named)),
+                }
         });
     }
 
@@ -88,7 +96,7 @@ pub(super) fn direct_read(t: &mut Thread, role: &str) {
     let marks: Vec<_> = t
         .draft
         .pills()
-        .filter(|(_, id)| *id != role)
+        .filter(|(_, id)| *id != role && !id.starts_with('/'))
         .map(|(range, id)| (range, id.to_owned()))
         .collect();
     let (anchor, focus) = (t.draft.anchor, t.draft.focus);
@@ -128,65 +136,117 @@ fn names(t: &Thread) -> Display {
         .unwrap_or_default()
 }
 
-/// What is typed after the list's `@`, up to the caret; `None` once the caret has left the name.
+/// What is typed after the list's `@` or `/`, up to the caret; `None` once the caret has left the name.
 fn query<'a>(t: &'a Thread, m: &Mention) -> Option<&'a str> {
     let edit = &t.draft;
-    if !edit.text.get(m.at..)?.starts_with('@') {
+    if !edit.text.get(m.at..)?.starts_with(m.sign) {
         return None;
     }
     let q = edit.text.get(m.at + 1..edit.focus)?;
-    display_names::open(q, &roles(t), &names(t)).then_some(q)
+    match m.sign {
+        '/' => skills::open(q),
+        _ => display_names::open(q, &roles(t), &names(t)),
+    }
+    .then_some(q)
 }
 
-/// The roles whose id or display name starts with `q`, whatever its case.
-fn choices(t: &Thread, q: &str) -> Vec<String> {
+/// A row of the list: the id its pill holds (a role's, or a skill's `/<name>`), what it reads,
+/// and what a skill is for.
+struct Choice {
+    id: String,
+    shown: String,
+    detail: Option<String>,
+}
+
+/// The roles whose id or display name starts with `q`, whatever its case; for `/`, the skills it
+/// narrows the pack to.
+fn choices(t: &Thread, m: &Mention, q: &str) -> Vec<Choice> {
+    if m.sign == '/' {
+        return skills::choices(q)
+            .into_iter()
+            .map(|s| Choice {
+                id: format!("/{}", s.name),
+                shown: s.name,
+                detail: Some(s.description),
+            })
+            .collect();
+    }
     let names = names(t);
     roles(t)
         .into_iter()
         .filter(|r| display_names::listed(r, &names, q))
+        .map(|r| Choice {
+            shown: home::name(&r),
+            id: r,
+            detail: None,
+        })
         .collect()
 }
 
-/// Where the `@` of the open list stands.
+/// Where the `@` of the open list of roles stands.
 pub(super) fn opened_at(t: &Thread) -> Option<usize> {
-    t.mention.map(|m| m.at)
+    t.mention.filter(|m| m.sign == '@').map(|m| m.at)
 }
 
-/// Follows a change of the draft: a typed `@` that starts a name opens the list, and the list
-/// closes once the caret is out of the name.
+/// Whether the list open is the skills'.
+pub(super) fn of_skills(t: &Thread) -> bool {
+    t.mention.is_some_and(|m| m.sign == '/')
+}
+
+/// Follows a change of the draft: a typed `@` or `/` that starts a name opens the list, and the
+/// list closes once the caret is out of the name.
 pub(super) fn follow(t: &mut Thread, before: &str) {
     let edit = &t.draft;
-    // A typed `@` is the one character just before the caret that the text gained: the rest is
-    // what `before` held outside a selection the `@` replaced, or all of it.
+    let sign = edit.text[..edit.focus]
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '@' | '/'));
+    // A typed `@` or `/` is the one character just before the caret that the text gained: the rest is
+    // what `before` held outside a selection it replaced, or all of it.
     let typed = before != edit.text
         && edit.range().0 == edit.range().1
-        && edit.text[..edit.focus].ends_with('@')
+        && sign.is_some()
         && before.starts_with(&edit.text[..edit.focus - 1])
         && before.ends_with(&edit.text[edit.focus..])
         && before.len() >= edit.text.len() - 1
-        && !edit.text[..edit.focus - 1]
-            .chars()
-            .next_back()
-            .is_some_and(rich::joins_name);
+        && match sign {
+            // An edit of a sent post changes no skills.
+            Some('/') => t.editing.is_none() && skills::opens(edit, edit.focus - 1),
+            _ => !edit.text[..edit.focus - 1]
+                .chars()
+                .next_back()
+                .is_some_and(rich::joins_name),
+        };
     // A paste into the name is not a name typed: the list closes, and no pill follows.
     let pasted = edit.text.chars().count().abs_diff(before.chars().count()) > 1;
+    // A skill's name is whole at a space, not at a letter that no skill goes on with.
+    let runs_on =
+        edit.text.len() > before.len() && !edit.text[..edit.focus].ends_with(char::is_whitespace);
     let at = edit.focus;
     t.mention = match (t.mention, typed) {
         (None, true) => Some(Mention {
+            sign: sign.unwrap_or('@'),
             at: at - 1,
             marked: Mark::default(),
         }),
         (Some(m), _) if !pasted && query(t, &m).is_some() => Some(m),
         // The caret has left the name: a role whose name is whole there is picked.
         (Some(m), _) if !pasted => {
-            settle(t, m.at);
+            if m.sign == '@' || !runs_on {
+                settle(t, m);
+            }
             None
         }
         _ => None,
     };
 }
 
-fn settle(t: &mut Thread, at: usize) {
+/// Picks the role or skill named whole at the list's `@` or `/`.
+fn settle(t: &mut Thread, m: Mention) {
+    let at = m.at;
+    if m.sign == '/' {
+        return settle_skill(t, at);
+    }
     let (roles, names) = (roles(t), names(t));
     if t.draft.is_rich() {
         rich::settle(&mut t.draft, at, &roles, &names);
@@ -205,6 +265,22 @@ fn settle(t: &mut Thread, at: usize) {
     }
 }
 
+fn settle_skill(t: &mut Thread, at: usize) {
+    let Some(rest) = t.draft.text.get(at..).and_then(|w| w.strip_prefix('/')) else {
+        return;
+    };
+    let Some(name) = skills::named(rest).filter(|_| skills::counts(&t.draft, at)) else {
+        return;
+    };
+    if t.draft.is_rich() {
+        rich::skill_pill(&mut t.draft, at, &name);
+    } else {
+        let (roles, names) = (roles(t), names(t));
+        t.picked
+            .add(&t.draft, at, &format!("/{name}"), &roles, &names);
+    }
+}
+
 /// The unfinished typed name kept beside a reply draft.
 pub(super) fn unfinished_key(draft: &str) -> String {
     format!("{draft}:unfinished")
@@ -212,17 +288,15 @@ pub(super) fn unfinished_key(draft: &str) -> String {
 
 pub(super) fn unfinished(t: &Thread) -> Option<(usize, String)> {
     let m = t.mention?;
-    (t.draft.focus == t.draft.text.len() && t.draft.text.get(m.at..)?.starts_with('@'))
+    (t.draft.focus == t.draft.text.len() && t.draft.text.get(m.at..)?.starts_with(m.sign))
         .then(|| (m.at, t.draft.text.clone()))
 }
 
 pub(super) fn restored(st: &State, key: &str, draft: &TextEdit) -> Option<Mention> {
     let (at, text): (usize, String) = crate::prefs::get(&st.prefs, &unfinished_key(key))?;
-    (text == draft.text
-        && text
-            .get(at..)
-            .is_some_and(|s| s.starts_with('@') && !s.contains('\n')))
-    .then_some(Mention {
+    let sign = compose::unfinished_sign(&text, at)?;
+    (text == draft.text).then_some(Mention {
+        sign,
         at,
         marked: Mark::default(),
     })
@@ -254,6 +328,33 @@ pub(super) fn tags(t: &mut Thread) -> Vec<String> {
     };
     let draft = edit::reply_draft(t);
     draft_tags(draft, &roles, &names, &picked, allowed.as_deref())
+}
+
+/// The skills the reply is sent with, each once: the Mac box's pills, or each `/name` picked in
+/// the plain box that the reply still holds outside code and links.
+pub(super) fn sent_skills(t: &mut Thread) -> Vec<String> {
+    let picked = t.picked.held.clone();
+    let draft = edit::reply_draft(t);
+    if draft.is_rich() {
+        return rich::skills(draft);
+    }
+    let places = links::skills(&draft.text);
+    let mut out: Vec<String> = Vec::new();
+    for (at, name) in picked.iter().filter(|(at, _)| places.contains(at)) {
+        let Some(typed) = draft
+            .text
+            .get(at + 1..at + name.len())
+            .filter(|s| name.starts_with('/') && s.eq_ignore_ascii_case(&name[1..]))
+        else {
+            continue;
+        };
+        // As the pack writes it; a skill gone from it is the server's to refuse.
+        let name = skills::named(typed).unwrap_or_else(|| typed.to_owned());
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// Tags in the visible reply draft, without changing it while drawing.
@@ -291,11 +392,11 @@ fn draft_tags(
     tags
 }
 
-/// Picks the role named whole at the open list's `@`, and closes the list: the draft is being
+/// Picks the name whole at the open list's `@` or `/`, and closes the list: the draft is being
 /// sent.
 pub(super) fn finish(t: &mut Thread) {
     if let Some(m) = t.mention.take() {
-        settle(t, m.at);
+        settle(t, m);
     }
 }
 
@@ -345,21 +446,25 @@ pub(in crate::ui) fn open(st: &mut State, id: u64) {
     }
     t.draft.insert_user("@");
     t.mention = Some(Mention {
+        sign: '@',
         at: t.draft.focus - 1,
         marked: Mark::default(),
     });
     keep_draft(st, id);
 }
 
-/// Writes `role` over the `@` and what follows it, as a pill and a space.
-fn pick(st: &mut State, id: u64, role: &str) {
+/// Writes `picked`, a row's id, over the `@` or `/` and what follows it, as a pill and a space.
+fn pick(st: &mut State, id: u64, picked: &str) {
     let Some(t) = find(st, id) else {
         return;
     };
     let Some(m) = t.mention.take() else {
         return;
     };
-    let token = display_names::mention(role, &names(t));
+    let token = match m.sign {
+        '/' => picked.to_owned(),
+        _ => display_names::mention(picked, &names(t)),
+    };
     // The name the caret is in is replaced whole, not only up to the caret.
     let tail = t.draft.text[t.draft.focus.max(m.at + 1)..]
         .chars()
@@ -369,7 +474,7 @@ fn pick(st: &mut State, id: u64, role: &str) {
     let end = t.draft.focus.max(m.at + 1) + tail;
     if !t.draft.is_rich() {
         // The iPhone's box holds plain text: the role goes in as `@<name> `, and the send
-        // writes its id (D-1448-1).
+        // writes its id (D-1448-1); a skill as `/<name> `.
         t.draft.set_selection(m.at, end);
         t.draft.insert(&format!("{token} "));
         if t.editing.is_none() {
@@ -382,15 +487,15 @@ fn pick(st: &mut State, id: u64, role: &str) {
     t.draft.undo_group(|e| {
         e.set_selection(m.at, end);
         e.insert(&format!("{token} "));
-        e.replace_with_pill(m.at..m.at + token.len(), role, &token);
+        e.replace_with_pill(m.at..m.at + token.len(), picked, &token);
         e.set_caret(m.at + token.len() + 1);
     });
     keep_draft(st, id);
 }
 
 /// A key while the list is open: Escape closes it, Up and Down move the mark, Return and Tab pick
-/// the marked role. Returns whether the key was the list's.
-pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
+/// the marked row. Returns whether the key was the list's.
+pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(t) = find(st, id) else {
         return false;
     };
@@ -402,20 +507,25 @@ pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
         return false;
     }
     let q = query(t, &m).unwrap_or_default().to_owned();
-    let rows = query(t, &m).map(|q| choices(t, q)).unwrap_or_default();
+    let rows = query(t, &m).map(|q| choices(t, &m, q)).unwrap_or_default();
     let n = rows.len();
-    let all = rows.iter().position(|r| r == ALL);
+    // The pack read since has no skill by this name: the list is closed.
+    if m.sign == '/' && n == 0 && !skills::loading() {
+        t.mention = None;
+        return false;
+    }
+    let all = rows.iter().position(|r| r.id == ALL);
     match ev.key {
         Key::Escape => t.mention = None,
         Key::Down | Key::Up if n > 0 => {
             m.marked = m.marked.step(ev.key == Key::Down, &q, all, n);
             t.mention = Some(m);
+            if m.sign == '/' {
+                tx.scroll_into_view(row_key(&rows[m.marked.row(&q, all, n)].id));
+            }
         }
         Key::Enter | Key::Tab if !mods.shift => match rows.get(m.marked.row(&q, all, n)) {
-            Some(role) => {
-                let role = role.clone();
-                pick(st, id, &role);
-            }
+            Some(row) => pick(st, id, &row.id),
             None => t.mention = None,
         },
         _ => return false,
@@ -434,50 +544,41 @@ fn draft_key_for_mention(st: &mut State, id: u64) -> Option<String> {
     find(st, id).map(|t| unfinished_key(&super::draft_key(&t.origin, id)))
 }
 
-/// The list above the box: one row per role, the marked one shaded.
+fn row_key(id: &str) -> String {
+    format!("reply-choice-{}", id.trim_start_matches('/'))
+}
+
+/// The list above the box: one row per role or skill, the marked one shaded.
 pub(super) fn panel(t: &Thread, k: &Kit) -> Option<rune::El> {
     let m = t.mention?;
     let q = query(t, &m)?;
-    let rows = choices(t, q);
+    let rows = choices(t, &m, q);
     let id = t.id;
-    let mut out = rune::col()
-        .key("reply-panel")
-        // A pick leaves the caret in the box, so typing goes on after it.
-        .preserve_focus_on_press(true)
-        .w_full()
-        .py(4.0)
-        .radius(10.0)
-        .fill(k.c.bg_deep)
-        .border(1.0, k.c.border_muted);
+    let list = compose::list("reply-panel", k);
     if rows.is_empty() {
-        return Some(
-            out.child(
-                text("No role by that name")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .px(12.0)
-                    .py(6.0),
-            ),
-        );
+        let none = match m.sign {
+            '/' if skills::loading() => compose::LOADING_SKILLS,
+            '/' => return None,
+            _ => "No role by that name",
+        };
+        return Some(list.child(compose::list_note(none, k)));
     }
-    let all = rows.iter().position(|r| r == ALL);
+    let mut out = match m.sign {
+        '/' => compose::scrolled(list),
+        _ => list,
+    };
+    let all = rows.iter().position(|r| r.id == ALL);
     let marked = m.marked.row(q, all, rows.len());
-    for (i, role) in rows.into_iter().enumerate() {
-        let shown = home::name(&role);
-        let mut line = row()
-            .key(format!("reply-choice-{role}"))
-            .w_full()
-            .px(12.0)
-            .py(6.0)
-            .center_y()
-            .role("button")
-            .label(shown.clone())
-            .on_press(move |st: &mut State| pick(st, id, &role))
-            .child(text(shown).font(k.ty.ui).color(k.c.text_base).grow(1.0));
-        if i == marked {
-            line = line.fill(k.c.bg_base);
-        }
-        out = out.child(line);
+    for (i, c) in rows.into_iter().enumerate() {
+        let Choice {
+            id: of,
+            shown,
+            detail,
+        } = c;
+        out = out.child(
+            compose::list_row(row_key(&of), &shown, detail.as_deref(), i == marked, k)
+                .on_press(move |st: &mut State| pick(st, id, &of)),
+        );
     }
     Some(out.child(el().h(0.0)))
 }

@@ -119,6 +119,8 @@ pub struct State {
     /// What the owner is doing with Needs you's confirm cards, kept here so a write out outlives
     /// the screen that sent it.
     pub(super) confirms: answers::Cards,
+    /// The skills pack as last read, which a `/` in a message box lists.
+    pub(super) skills: super::skills::Kept,
     /// Where files attached to drafts are copied between launches.
     pub(super) attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -260,6 +262,7 @@ impl State {
             spare_swipe: Default::default(),
             dismissals: Default::default(),
             confirms: Default::default(),
+            skills: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,

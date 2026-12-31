@@ -108,7 +108,7 @@ pub(crate) fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> boo
         return true;
     }
     if let Target::Reply(id) = to
-        && thread::mention::key(st, id, ev)
+        && thread::mention::key(st, id, ev, tx)
     {
         return true;
     }
