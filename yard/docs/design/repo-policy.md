@@ -152,6 +152,8 @@ States of the repo do not delay the question: a red main or a failing host check
 | The changes | A link: "See the changes on GitHub", to the pull request's list of files |
 | Button | One: "Merge" (id `merge`), whose recorded sentence is "Merge <id> at <7-char sha>" |
 
+**Built** (`src/store/merge_card.rs`, called by nothing yet): the builder of the question's text and the card. Its caller says what the repo's rules are (`no_ci`, yard's own check, the required check names, `review`), and it is refused when the records do not show what the card would claim: no pull request, yard's own check or the checks not passed on that head, or a review or author with no recorded model family. With no required check named, the line is "Tests passed: every check on GitHub". "A different model" means no newest review of any kind ran in a family that wrote the change. The link is made from the repo and the pull request's number. **Not built**: posting the card, its `merge_approval` mark, and everything a press does.
+
 There is no review screen: the changes are read on GitHub. There is no Reject and no Later. A question nobody answers waits, which is what Later would do.
 
 `changed` is a lane's text. The note opens with "What the author says changed", so it cannot pass for yard's own words about tests or review.
@@ -200,7 +202,9 @@ A table `merge_approvals`: `ticket`, `pr`, `question`, `head`, `asked_at`, `stat
 | `approval.declined` | `question`, `head`, `how` (`closed` or `dismissed`), `note`: the post's id, or null |
 | `approval.withdrawn` | `question`, `head`, `why`: `head_changed`, `rules_changed`, `closed`, `merged_elsewhere` |
 
-The merge step reads the rules, the yes and any carry in the transaction that records its merge call, beside the merge hold. No yes for the head, no call. GitHub is still sent the expected head, so a push after that read stops the merge there.
+**Built** (`src/store/merge_approval.rs`, called by nothing yet): the table, the five events, and the functions that ask, give, carry, decline and withdraw, each one transaction. A yes is stored only on an open card and its head; the caller of a carry or a withdrawal judges that it applies. Withdrawing also takes a waiting question out of Needs you. A card withdrawn before an answer because the head changed gives "The change was edited before you answered" as its reason.
+
+**Not built**: the merge step's read. The merge step reads the rules, the yes and any carry in the transaction that records its merge call, beside the merge hold. No yes for the head, no call. GitHub is still sent the expected head, so a push after that read stops the merge there.
 
 ### The route
 
@@ -249,7 +253,7 @@ The code host rename (t-1846) is deferred. These rows build on today's GitHub na
 | 2 | **Not built.** `no_ci`: the CI wait, merge and load refusals | `src/conductor/drive/checks.rs`, `src/conductor/drive/wait_ci.rs`, `src/conductor/drive/merging.rs`, `src/config/repo_policy.rs`+, `tests/end_to_end/` | 1 |
 | 3 | **Not built.** A bug's proof with `no_ci`: refuse `ci_job`, and run the reproduction once where there is no check | `src/cli/job_end.rs`, `src/cli/park.rs`, `src/conductor/drive/proof.rs`+, `src/ticket_state/event.rs`, `src/conductor/drive/steps.rs`, `briefs/diagnose.md` | 1, 2 |
 | 4 | **Not built.** `review` per repo: which models a review may take, and `off` | `src/conductor/review_gate.rs`, `src/ticket_state/pipeline.rs`, `src/ticket_state/position.rs`, `src/conductor/drive/pick.rs`, `src/config/repo_policy.rs`+; the call that posts `yard/review` | 1 |
-| 5 | **Not built.** The yes as data: table, card, press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
+| 5 | **Part built**: the table, its events and the card's content. **Not built**: press, close, dismiss, refusals, `yard ticket ask-merge` | `src/store/merge_approval.rs`+, `src/store/merge_card.rs`+, a migration, `src/store/close_note.rs`, `src/store/typed_answer.rs`, `src/store/owner_said.rs`, `src/store/question_card.rs`, `src/service/console/writes.rs`, `src/service/authz.rs`, `src/cli/merge_approval.rs`+, `src/cli.rs`, `src/service/server/commands.rs` | 1 |
 | 6 | **Not built.** The wait: ask, hold no lane, carry or withdraw, merge | `src/conductor/drive/merging.rs`, `src/conductor/drive/pr.rs`, `src/conductor/drive/steps/check.rs`, `src/ticket_state/event.rs`, `src/ticket_state/position.rs`, `values/src/values/position/facts.rs`, `src/dispatcher.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/watch.rs`, `src/store/waits.rs`, `src/service/server/status.rs`, `tests/end_to_end/` | 5 |
 | 7 | **Not built.** The card on the page and in the app: one button, the link, the states after a press | `console/`, `console/fixtures/`, `app/src/ui/`, `app/src/client/` tests (app paths are relative to the repo root) | 5 |
 | 8 | **Not built.** Change the rules: `yard repo rules`, `yard repo checks`, the proposal, its card, writing `repos.d`, the record | `src/cli/repo.rs`+, `src/service/repos_d.rs`+, `src/service/repo_rules.rs`+, `src/store/rule_proposals.rs`+, a migration, `src/service/authz.rs`, `src/service/console/writes.rs`, `src/cli.rs`, `src/service/server/commands.rs`, `deploy/INSTALL.md` | 1; t-1746 for `yard repo checks` |

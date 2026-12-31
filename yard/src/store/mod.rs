@@ -111,6 +111,12 @@ mod lessons;
 mod local_time;
 pub(crate) mod major;
 mod marks;
+// Nothing calls these yet: the merge card's route and the merge step are not
+// built (repo-policy.md section 4).
+#[cfg_attr(not(test), allow(dead_code))]
+mod merge_approval;
+#[cfg_attr(not(test), allow(dead_code))]
+mod merge_card;
 mod merge_holds;
 mod migrate;
 pub(crate) mod render;
