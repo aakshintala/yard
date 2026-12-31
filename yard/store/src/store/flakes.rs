@@ -86,7 +86,8 @@ impl Store {
         if self.filed_as_host(ticket, test)? {
             return Ok(None);
         }
-        let events = self.events(ticket)?;
+        let events =
+            self.events_named(ticket, &[TICKET_REOPENED, "close.requested", "merge.done"])?;
         let start = events
             .iter()
             .rposition(|event| event.name == TICKET_REOPENED)
@@ -123,13 +124,16 @@ impl Store {
         on: TicketId,
         commit: &CommitSha,
     ) -> Result<(), StoreError> {
-        let seen = self.events(ticket)?.iter().any(|event| {
-            event.name == FLAKE_SIGHTED
-                && event.payload["test"] == test
-                && event.payload["on"] == on.to_string()
-                && event.payload["commit"] == commit.0
-                && event.payload["lacks_fix"] == true
-        });
+        let seen = self
+            .events_named(ticket, &[FLAKE_SIGHTED])?
+            .iter()
+            .any(|event| {
+                event.name == FLAKE_SIGHTED
+                    && event.payload["test"] == test
+                    && event.payload["on"] == on.to_string()
+                    && event.payload["commit"] == commit.0
+                    && event.payload["lacks_fix"] == true
+            });
         if !seen {
             self.append_event(
                 ticket,
@@ -269,10 +273,8 @@ impl Store {
             return Ok(None);
         }
         Ok(self
-            .events(ticket)?
-            .iter()
-            .rev()
-            .find(|event| event.name == "close.requested")
+            .newest_named(ticket, &["close.requested"], i64::MAX)?
+            .first()
             .map(|event| event.at))
     }
 
@@ -281,7 +283,10 @@ impl Store {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
-        Ok(last_close_reason(&self.events(ticket)?).as_deref() == Some(QUIET))
+        Ok(
+            last_close_reason(&self.events_named(ticket, &["close.requested"])?).as_deref()
+                == Some(QUIET),
+        )
     }
 
     /// Open again a ticket closed [`QUIET`]: state `open`, no hold of any
@@ -310,7 +315,15 @@ impl Store {
             if self.ticket(ticket)?.state != TicketState::Closed {
                 return Ok(false);
             }
-            let events = self.events(ticket)?;
+            let events = self.events_named(
+                ticket,
+                &[
+                    TICKET_REOPENED,
+                    "after_merge.issue_closed",
+                    "merge.done",
+                    "close.requested",
+                ],
+            )?;
             let run = events
                 .rsplit(|event| event.name == TICKET_REOPENED)
                 .next()
@@ -385,7 +398,8 @@ impl Store {
             if row.state != TicketState::Closed {
                 return Ok(false);
             }
-            let events = self.events(ticket)?;
+            let events =
+                self.events_named(ticket, &[TICKET_REOPENED, "close.requested", "merge.done"])?;
             // A hand close of a reopened ticket retains its earlier fix.
             let current = events
                 .iter()
@@ -549,7 +563,7 @@ impl Store {
     /// The `(test, on)` of each excepted sighting on `ticket` since its last
     /// reopening, oldest first.
     fn excepted_since_close(&self, ticket: TicketId) -> Result<Vec<(String, String)>, StoreError> {
-        let events = self.events(ticket)?;
+        let events = self.events_named(ticket, &[TICKET_REOPENED, FLAKE_SIGHTED])?;
         let start = events
             .iter()
             .rposition(|event| event.name == TICKET_REOPENED)
@@ -780,4 +794,26 @@ fn last_close_reason(events: &[EventRow]) -> Option<String> {
         .find(|event| event.name == "close.requested")
         .and_then(|event| event.payload.get("reason").and_then(Value::as_str))
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::testing::{count_operation, store, ticket};
+    use serde_json::json;
+
+    #[test]
+    fn quiet_close_time_does_not_load_unrelated_history() {
+        let (mut store, _) = store();
+        let id = ticket(&store, "flake", &[]).id;
+        let close = store
+            .append_event(id, "close.requested", &json!({"reason": "quiet"}))
+            .unwrap();
+        store.close_ticket(id).unwrap();
+        for _ in 0..100 {
+            store.append_event(id, "padding", &json!({})).unwrap();
+        }
+        let operation = count_operation(&mut store);
+        assert_eq!(store.quiet_closed_at(id).unwrap(), Some(close.at));
+        assert!(operation.taken().event_rows < 20);
+    }
 }

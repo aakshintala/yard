@@ -13,7 +13,10 @@ pub(super) fn post_command(
     config: &Config,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
-    let Command::Post(PostArgs {
+    let Command::Post(post) = command else {
+        return Err(not_this_command(command));
+    };
+    let PostArgs {
         from,
         to,
         ask,
@@ -35,13 +38,11 @@ pub(super) fn post_command(
         seen,
         files,
         file_ids,
+        skills,
         card,
         card_body,
         quote,
-    }) = command
-    else {
-        return Err(not_this_command(command));
-    };
+    } = &**post;
     // An answer to a post that answers no question is stored as a plain reply
     // to it, which the output says (t-3268). Every other answer is unchanged.
     let plain_reply = *kind == PostKind::Answer
@@ -94,6 +95,13 @@ pub(super) fn post_command(
         store.discard_uploads(&file_ids[..], from)?;
         return Err(error);
     }
+    let skills = match crate::skills::attach(config, skills) {
+        Ok(skills) => skills,
+        Err(reason) => {
+            store.discard_uploads(&file_ids[..], from)?;
+            return Err(CliError::Usage(reason));
+        }
+    };
     // A role says whether a role it names must act or only know (t-1466).
     let roles = config.park_routing().roles;
     // A converted answer names its recipient as an answer does (t-3268).
@@ -183,45 +191,48 @@ pub(super) fn post_command(
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
     store.take_masks();
-    let written = store.joined(|| {
-        let post = store.with_quote(*quote, || {
-            if plain_reply {
-                store.write_converted_answer(
-                    &new,
-                    tags,
-                    &fyi_roles,
-                    (work.as_deref(), key.as_deref()),
-                    asked.as_ref(),
-                    *seen,
-                    &[],
-                )
-            } else {
-                store.write_post_fyi(
-                    &new,
-                    tags,
-                    &fyi_roles,
-                    (work.as_deref(), key.as_deref()),
-                    asked.as_ref(),
-                    *seen,
-                    &[],
-                )
-            }
-        })?;
-        let post = match &card {
-            Some(card) => store.put_card(post, card)?,
-            None => post,
-        };
-        store.attach_files(post.id, &ids, from)?;
-        // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
-        // `yard ticket place` names (t-1231, pipeline.md). It records only.
-        let minted = match (post.kind, post.ticket) {
-            (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
-            _ => None,
-        };
-        // Read with the write, so no run that ends after it changes the answer.
-        let reach = store.post_reach(&post)?;
-        Ok::<_, StoreError>((post, minted, reach))
-    });
+    let write = || {
+        store.joined(|| {
+            let post = store.with_quote(*quote, || {
+                if plain_reply {
+                    store.write_converted_answer(
+                        &new,
+                        tags,
+                        &fyi_roles,
+                        (work.as_deref(), key.as_deref()),
+                        asked.as_ref(),
+                        *seen,
+                        &[],
+                    )
+                } else {
+                    store.write_post_fyi(
+                        &new,
+                        tags,
+                        &fyi_roles,
+                        (work.as_deref(), key.as_deref()),
+                        asked.as_ref(),
+                        *seen,
+                        &[],
+                    )
+                }
+            })?;
+            let post = match &card {
+                Some(card) => store.put_card(post, card)?,
+                None => post,
+            };
+            store.attach_files(post.id, &ids, from)?;
+            // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
+            // `yard ticket place` names (t-1231, pipeline.md). It records only.
+            let minted = match (post.kind, post.ticket) {
+                (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
+                _ => None,
+            };
+            // Read with the write, so no run that ends after it changes the answer.
+            let reach = store.post_reach(&post)?;
+            Ok::<_, StoreError>((post, minted, reach))
+        })
+    };
+    let written = store.with_skills(from, skills, write);
     // A refused `--seen` stores nothing: not even the post's files (t-606).
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;

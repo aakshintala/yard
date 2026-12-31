@@ -319,6 +319,10 @@ impl Config {
             }
         }
         crate::store::ParkRouting {
+            skills: self.skills.is_some().then(|| crate::store::SkillPacks {
+                dir: self.jobs.state.join("skills"),
+                read: crate::skills::read_post_skill,
+            }),
             outside_posts: self.github.as_ref().is_some_and(|g| g.outside.is_some()),
             remote_roles: self.remote_roles,
             role_host: self.service.host.clone(),

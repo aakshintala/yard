@@ -79,9 +79,8 @@ impl Store {
                 continue;
             }
             let masked = self
-                .events(ticket)?
+                .events_named(ticket, &[VERDICT_MASKED])?
                 .into_iter()
-                .filter(|event| event.name == VERDICT_MASKED)
                 .filter_map(|event| event.payload["test"].as_str().map(str::to_string))
                 .collect();
             found.push(Forgave {

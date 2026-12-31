@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use yaml_rust2::YamlLoader;
@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::ports::git::live::{LiveGit, TreeEntry};
 use crate::ports::job_runner::SkillText;
 use crate::ports::job_runner::supervise::write_atomic;
+use crate::store::PostSkill;
 use crate::types::Timestamp;
 use crate::values::pipeline::SkillUse;
 pub(crate) use crate::values::skills::{Index, Pin, Problem, Skill, SkillFile};
@@ -221,6 +222,56 @@ impl Pack {
         }
         Ok(Some(index))
     }
+}
+
+/// The most skills one post brings.
+const POST_SKILLS_MAX: usize = 5;
+
+/// What a post asking for `names` stores of each, at the version last read;
+/// why it is refused otherwise.
+pub(crate) fn attach(config: &Config, names: &[String]) -> Result<Vec<PostSkill>, String> {
+    let names: std::collections::BTreeSet<&String> = names.iter().collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pack = Pack::of(config).ok_or("no [skills] is set up, so a post takes no skill")?;
+    if names.len() > POST_SKILLS_MAX {
+        return Err(format!("a post takes at most {POST_SKILLS_MAX} skills"));
+    }
+    let index = pack.state().index.unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            let skill = index.skill(name).ok_or_else(|| {
+                let near = index.nearest(name);
+                match near.is_empty() {
+                    true => format!("no skill is named {name}: the pack holds none"),
+                    false => format!("no skill is named {name}; nearest: {}", near.join(", ")),
+                }
+            })?;
+            let file = skill
+                .files
+                .iter()
+                .find(|file| file.path == SKILL_FILE)
+                .ok_or_else(|| format!("skill {name} has no {SKILL_FILE}"))?;
+            Ok(PostSkill {
+                name: skill.name.clone(),
+                repo: pack.repo.clone(),
+                version: index.version.clone(),
+                blob: file.blob.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The `SKILL.md` of `skill` from the pack kept under `packs`; `None` when
+/// that version cannot be read.
+pub(crate) fn read_post_skill(packs: &Path, skill: &PostSkill) -> Option<String> {
+    let reader = packs.join(".read");
+    let bytes = LiveGit::new(&reader, &reader)
+        .pack_blob(&packs.join(&skill.repo).join("pack.git"), &skill.blob)
+        .ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// The names in the pack as last read, for a brief; `None` with no

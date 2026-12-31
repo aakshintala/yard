@@ -1,0 +1,17 @@
+{
+  "configured": true,
+  "version": "4f2a9c1d7b6e8035a1c4d9e2f7b0a6c3d5e8f104",
+  "read_at": 1796200000000,
+  "skills": [
+    {
+      "name": "code-review",
+      "description": "Review a change against the repo's standards and its ticket.",
+      "bytes": 4210
+    },
+    {
+      "name": "diagnose",
+      "description": "Find a bug's cause before changing code.",
+      "bytes": 2875
+    }
+  ]
+}

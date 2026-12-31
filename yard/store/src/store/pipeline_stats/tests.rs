@@ -83,6 +83,25 @@ fn at_day_forty() -> (Store, std::sync::Arc<FakeClock>, Timestamp) {
 }
 
 #[test]
+fn pipeline_figures_page_selected_history_without_loading_unrelated_events() {
+    let (mut store, clock) = store();
+    let since = store.now();
+    clock.advance(DAY);
+    let id = ticket_in(&store, "example/widgets");
+    for _ in 0..130 {
+        event(&store, id, "fix.done", json!({}));
+    }
+    for _ in 0..200 {
+        event(&store, id, "padding", json!({}));
+    }
+    event(&store, id, "merge.done", json!({"pr": 1}));
+    let operation = crate::store::testing::count_operation(&mut store);
+    let figures = store.pipeline_stats(None, since).unwrap();
+    assert_eq!(figures.trial.all.fix_rounds, 130.0);
+    assert!(operation.taken().event_rows < 160);
+}
+
+#[test]
 fn the_split_follows_the_fix_jobs_sessions_and_repeated_findings_are_fixed_claims_left_open() {
     let (store, clock) = store();
     // The baseline: a ticket from before sessions, with two rounds.

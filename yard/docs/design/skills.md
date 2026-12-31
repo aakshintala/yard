@@ -1,11 +1,11 @@
 # Design: skills pack
 
-Status: built (t-3263; skills on pipeline jobs and reviews, t-3315).
+Status: built (t-3263; skills on posts, server and command side, t-3264; skills on pipeline jobs and reviews, t-3315).
 
 A role can discover a method when it needs one, without loading the pack into its session at startup.
 Yard, not a harness's own skills mechanism, serves the text.
 Harnesses continue to start with their own skills disabled.
-Skills on posts, the composer's `/`, `[roles.<name>] skills`, setting skills with `yard set` and an app Skills page are separate work.
+The composer's `/`, `[roles.<name>] skills`, setting skills with `yard set` and an app Skills page are separate work.
 
 ## Pack and refresh
 
@@ -93,3 +93,27 @@ When the pack contains `grilling` or `codebase-design`, the corresponding method
 `splitting-work.md` stays as it is.
 This is resolved when the brief is built, and its shared fixed part remains the same bytes for every role.
 Without `[skills]` the brief remains byte-identical to today's.
+
+## Skills on posts
+
+A post can bring skills from the pack, and whoever it reaches reads them in full and follows them for the rest of its thread.
+`POST /api/topics`, `POST /api/topics/{id}/reply` and a ticket comment take `skills`, a list of names; a role uses `yard post --skill <name>`, repeated for more.
+An unknown name, more than 5 names in one post, or no `[skills]` refuses the post with the cause, and nothing is written.
+
+Each skill is stored with the post that brought it: its name, the pack's version then and the id of its `SKILL.md`.
+A thread's skills are those of its posts.
+They add up, and the same name again moves the thread to the newer version.
+A thread that continues another has what that one had when it was opened.
+Editing a post changes none, and no command removes one: saying so in the thread is enough.
+
+Every run started for a post in the thread, for any role, gets the text of each, installed for the role or not.
+A new session gets all of them.
+A resumed session, or a message sent into a running one, gets only those it has not had at that version.
+A post that only informs a role starts nothing, so it gives nothing.
+A lane's job is given none.
+
+Each comes under a heading with its name and `yard skill show <name> --file <path>` for its other files, after the brief's shared fixed part.
+The run is told that the owner, or the role, asked for it in this thread, that its charter, the authority file and yard's posting rules win where they differ, and to stop following it when the thread says to.
+The text is read from the stored version.
+When that cannot be read, the run starts without it and is told which skill is missing, so it can say so.
+`yard skill show` reads the newest version yardd has read, so an other file it prints may be newer than the text given.
