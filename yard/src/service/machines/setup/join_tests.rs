@@ -1,0 +1,388 @@
+//! Setup steps 3 to 9 on a machine that remembers what was done to it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use super::join::{Tool, worker_toml};
+use super::steps::{Inputs, Outcome, Step, prepare, wake};
+use super::tests::{LABEL, exited, inputs, made, ops};
+use super::*;
+use crate::ports::network::{Device, fake::Fake as Network};
+use crate::ports::redact::Redactor;
+use crate::ports::rental::CommandStatus;
+use crate::ports::rental::fake::{Fake, Sent};
+use crate::service::actor;
+use crate::worker::WorkerConfig;
+
+const HOUR: u64 = 60 * 60;
+
+/// What the scripts would have done, by step.
+#[derive(Default)]
+struct Machine {
+    done: Vec<String>,
+    /// How many times each step's action ran.
+    acted: BTreeMap<String, u32>,
+    /// The secrets' files, by path.
+    files: BTreeMap<String, String>,
+    worker_token: String,
+    probe: String,
+    signed_in: bool,
+    /// The answer to the command this many from now is lost.
+    lose: Option<usize>,
+}
+
+impl Machine {
+    /// The step and words a command carries, which its script's text ends
+    /// with.
+    fn answer(&mut self, sent: &Sent) -> Result<CommandStatus, Failure> {
+        let (_, words) = sent
+            .command
+            .rsplit_once("' 'yard-setup' '")
+            .or_else(|| sent.command.rsplit_once("' '"))
+            .unwrap();
+        let words: Vec<&str> = words.trim_end_matches('\'').split("' '").collect();
+        let text = &sent.command;
+        let of = |step: &str| text.contains(&format!("Setup step `{step}`"));
+        let steps = [
+            "users",
+            "binary",
+            "network",
+            "token",
+            "services",
+            "clones",
+            "toolchain",
+            "logins",
+            "check",
+        ];
+        let status = if text.contains("Write standard input to a file") {
+            self.files.insert(words[0].into(), sent.stdin.clone());
+            exited(0, "")
+        } else if text.contains("Run a setup step that can outlast") {
+            if words[0] == "start" {
+                self.act(words[1]);
+            }
+            exited(if words[0] == "poll" { 3 } else { 0 }, "")
+        } else if text.contains("Try TCP connections") {
+            exited(0, &self.probe)
+        } else if of("token") && words[0] == "check" {
+            let held = actor::hash(&self.worker_token);
+            exited(i64::from(!sent.stdin.contains(&held)), "")
+        } else if of("logins") {
+            exited(i64::from(!self.signed_in), "not signed in")
+        } else if let Some(step) = steps.into_iter().find(|step| of(step)) {
+            if words[0] == "act" {
+                if step == "token" {
+                    self.worker_token = self.files.remove(words[1]).unwrap();
+                }
+                self.act(step);
+            }
+            let done = step == "check" || self.done.iter().any(|done| done == step);
+            exited(i64::from(!done), "it is missing")
+        } else {
+            exited(0, "") // unpack.py
+        };
+        match &mut self.lose {
+            Some(0) => {
+                self.lose = None;
+                return Err(Failure::NoAnswer);
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        Ok(status)
+    }
+
+    fn act(&mut self, step: &str) {
+        self.done.push(step.into());
+        *self.acted.entry(step.into()).or_default() += 1;
+    }
+}
+
+struct Rig {
+    store: Store,
+    rental: Fake,
+    id: i64,
+    machine: String,
+    network: Network,
+    on: Arc<Mutex<Machine>>,
+    /// The GitHub tokens minted so far.
+    minted: Cell<u32>,
+    said: RefCell<String>,
+}
+
+type Pass =
+    fn(&Store, &dyn Rental, i64, u64, &Inputs<'_>, &Redactor<'_>) -> Result<Outcome, SetupError>;
+
+impl Rig {
+    fn new() -> Rig {
+        let (store, rental, id, machine) = made();
+        let on = Arc::new(Mutex::new(Machine {
+            probe: "connected connected timed-out".into(),
+            signed_in: true,
+            ..Machine::default()
+        }));
+        let told = on.clone();
+        rental.answer_runs(move |sent| told.lock().unwrap().answer(sent));
+        Rig {
+            store,
+            rental,
+            id,
+            machine,
+            network: Network::default(),
+            on,
+            minted: Cell::new(0),
+            said: RefCell::default(),
+        }
+    }
+
+    /// One pass, as a `yardd` that has just started makes it: it knows only
+    /// what the store holds.
+    fn pass(&self, pass: Pass, now: u64) -> Result<Outcome, SetupError> {
+        let mint = || {
+            self.minted.set(self.minted.get() + 1);
+            Ok(format!("ghs_notarealtoken{}", self.minted.get()))
+        };
+        let repos = ["owner/name".to_string()];
+        let tool = |name: &str, status: Option<&str>| Tool {
+            name: name.into(),
+            status: status.map(String::from),
+        };
+        let tools = [tool("claude", Some("claude auth status")), tool("pi", None)];
+        let inputs = Inputs {
+            repos: &repos,
+            toolchain: Some("#!/bin/sh\nexit 0\n"),
+            tools: &tools,
+            ..inputs(&self.network, &mint)
+        };
+        let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+        let ended = pass(&self.store, &self.rental, self.id, now, &inputs, &redactor);
+        self.said.borrow_mut().push_str(&format!("{ended:?}\n"));
+        ended
+    }
+
+    fn row(&self) -> RentedMachine {
+        self.store.rented_machine(self.id).unwrap().unwrap()
+    }
+
+    /// The machine has stopped, and the person has it started again.
+    fn start_again(&self, now: u64) {
+        self.rental.set_state(&self.machine, State::Stopped);
+        let ended = self.pass(prepare, now).unwrap();
+        assert!(matches!(ended, Outcome::Stopped { stopped: true, .. }));
+        let mut row = self.row();
+        row.wanted = "up".into();
+        self.store.update_rented_machine(&row).unwrap();
+        self.rental.set_state(&self.machine, State::Up);
+    }
+
+    /// The value of every secret the machine was sent, by its file's name.
+    fn secrets(&self) -> BTreeMap<String, Vec<String>> {
+        let mut found = BTreeMap::<String, Vec<String>>::new();
+        for sent in self.rental.commands() {
+            if sent.command.contains("Write standard input to a file") {
+                let name = sent.command.trim_end_matches('\'').rsplit('/').next();
+                found
+                    .entry(name.unwrap().into())
+                    .or_default()
+                    .push(sent.stdin);
+            }
+        }
+        found
+    }
+}
+
+#[test]
+fn a_stop_of_yardd_at_any_command_repeats_no_finished_step_and_shows_no_secret() {
+    let mut lost = 0;
+    loop {
+        let rig = Rig::new();
+        rig.on.lock().unwrap().lose = Some(lost);
+        let mut passes = 0;
+        while !matches!(rig.pass(prepare, 1100), Ok(Outcome::Prepared)) {
+            passes += 1;
+            assert!(passes < 6, "command {lost}: {}", rig.said.borrow());
+        }
+        let on = rig.on.lock().unwrap();
+        let once = [
+            "binary",
+            "clones",
+            "network",
+            "services",
+            "token",
+            "toolchain",
+            "users",
+        ];
+        let acted: Vec<_> = on
+            .acted
+            .iter()
+            .map(|(step, n)| (step.as_str(), *n))
+            .collect();
+        assert_eq!(acted, once.map(|step| (step, 1)), "command {lost}");
+        assert_eq!(rig.row().setup_step.as_deref(), Some("check"));
+        // Each step was one attempt, however often it was looked at.
+        let steps: Vec<_> = ops(&rig.store, rig.id)[1..].to_vec();
+        assert_eq!(steps.len(), once.len(), "command {lost}: {steps:?}");
+        assert!(
+            steps
+                .iter()
+                .all(|(_, end)| end.as_deref() == Some("passed"))
+        );
+
+        let secrets = rig.secrets();
+        let names: Vec<_> = secrets.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["clone-token", "github-token", "join-key", "worker-token"]
+        );
+        let commands: String = rig
+            .rental
+            .commands()
+            .into_iter()
+            .map(|s| s.command)
+            .collect();
+        let kept = format!(
+            "{commands}{:?}{:?}{:?}{:?}{}",
+            rig.row(),
+            rig.store.machine_ops(rig.id).unwrap(),
+            rig.store.audit_rows().unwrap(),
+            rig.rental.find(LABEL).unwrap(),
+            rig.said.borrow(),
+        );
+        for secret in secrets.values().flatten() {
+            assert!(!secret.is_empty() && !kept.contains(secret), "{secret}");
+        }
+        // The lost answer was past the last command: every one has been tried.
+        if on.lose.is_some() {
+            assert_eq!(passes, 2, "one for each step that runs in a unit");
+            break;
+        }
+        lost += 1;
+        assert!(lost < 60, "{}", rig.said.borrow());
+    }
+    assert!(lost > 20, "{lost}");
+}
+
+#[test]
+fn open_network_rules_stop_setup_at_once_with_the_text_to_add() {
+    let rig = Rig::new();
+    rig.on.lock().unwrap().probe = "connected connected refused".into();
+    let Outcome::Stopped { why, .. } = rig.pass(prepare, 1100).unwrap() else {
+        panic!("{}", rig.said.borrow());
+    };
+    assert!(why.starts_with("setup stopped at step network: the network's rules are open"));
+    for text in [
+        "\"tag:yard-rented\"",
+        "100.64.0.1:7879",
+        "100.64.0.1:22",
+        "100.64.0.2:22",
+    ] {
+        assert!(why.contains(text), "{text}: {why}");
+    }
+    assert!(rig.store.tokens_of("worker:rented").unwrap().is_empty());
+    // The person mends the rules and starts it again: no second key.
+    rig.on.lock().unwrap().probe = "connected connected timed-out".into();
+    rig.start_again(1150);
+    assert_eq!(
+        rig.pass(prepare, 1200).unwrap(),
+        Outcome::Running(Step::Clones)
+    );
+    assert_eq!(rig.secrets()["join-key"].len(), 1);
+}
+
+#[test]
+fn an_hour_without_a_sign_in_stops_the_machine_and_a_start_gives_another() {
+    let rig = Rig::new();
+    rig.on.lock().unwrap().signed_in = false;
+    for step in [Step::Clones, Step::Toolchain] {
+        assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Running(step));
+    }
+    for now in [1100, 1100 + HOUR - 1] {
+        let Outcome::SignIn { words } = rig.pass(prepare, now).unwrap() else {
+            panic!("{}", rig.said.borrow());
+        };
+        assert!(words.contains("`rental ssh machine`"), "{words}");
+        assert!(words.contains("claude, pi (yard cannot check this one)"));
+    }
+    let Outcome::Stopped { why, .. } = rig.pass(prepare, 1100 + HOUR).unwrap() else {
+        panic!("{}", rig.said.borrow());
+    };
+    assert!(why.starts_with("setup stopped at step logins: nobody signed in within an hour"));
+    assert_eq!(rig.row().wanted, "asleep");
+
+    // Started again it waits at that step. The service's own deadline stops
+    // it this time, and the hour is new after that start too.
+    rig.start_again(8_000);
+    let acted = rig.on.lock().unwrap().acted.clone();
+    for now in [9_000, 9_000 + 2 * HOUR] {
+        let waits = rig.pass(wake, now).unwrap();
+        assert!(matches!(waits, Outcome::SignIn { .. }), "{waits:?}");
+    }
+    rig.on.lock().unwrap().signed_in = true;
+    assert_eq!(rig.pass(prepare, 16_300).unwrap(), Outcome::Prepared);
+    assert_eq!(rig.on.lock().unwrap().acted, acted);
+}
+
+#[test]
+fn a_start_renews_a_token_near_its_end_and_a_lost_network_identity() {
+    let rig = Rig::new();
+    // One pass for each step that runs in a unit, then the rest.
+    for step in [Step::Clones, Step::Toolchain] {
+        assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Running(step));
+    }
+    assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Prepared);
+    let first = rig.on.lock().unwrap().worker_token.clone();
+    // A start with nothing wrong changes nothing.
+    assert_eq!(rig.pass(wake, 2000).unwrap(), Outcome::Prepared);
+    assert_eq!(rig.on.lock().unwrap().worker_token, first);
+
+    let held = rig.store.tokens_of("worker:rented").unwrap();
+    assert_eq!(held.len(), 1);
+    // An hour is left: still good, but not for long enough.
+    crate::store::testing::connection(&rig.store)
+        .execute(
+            "UPDATE tokens SET expires_at = ?1",
+            [rig.store.now().0 + 3_600_000],
+        )
+        .unwrap();
+    rig.on.lock().unwrap().done.retain(|done| done != "network");
+    rig.network.insert(Device {
+        id: "old".into(),
+        name: LABEL.into(),
+    });
+    // `yardd` stops while the key is on its way, and `prepare` goes on.
+    rig.on.lock().unwrap().lose = Some(3);
+    assert!(rig.pass(wake, 3000).is_err());
+    assert_eq!(rig.pass(wake, 3000).unwrap(), Outcome::Prepared);
+    use crate::ports::network::PrivateNetwork;
+    assert!(rig.network.find(LABEL).unwrap().is_empty());
+
+    let on = rig.on.lock().unwrap();
+    assert_ne!(on.worker_token, first);
+    assert_eq!((on.acted["network"], on.acted["token"]), (2, 2));
+    assert_eq!(on.acted["services"], 1);
+    assert_eq!(rig.row().setup_step.as_deref(), Some("check"));
+    let held = rig.store.tokens_of("worker:rented").unwrap();
+    assert_eq!(held.len(), 2);
+    assert!(held[0].revoked_at.is_some() && held[1].revoked_at.is_none());
+    // Both were issued under the yes to `P-1`, and the audit says so.
+    let audit = rig.store.audit_rows().unwrap();
+    let issued = audit
+        .iter()
+        .filter(|(actor, action, _)| actor == "yardd (yes P-1)" && action.contains("issue"));
+    assert_eq!(issued.count(), 2, "{audit:?}");
+}
+
+#[test]
+fn the_worker_can_read_the_config_it_is_given() {
+    let network = Network::default();
+    let token = || Err(Failure::Gone);
+    let text = worker_toml("rented", &inputs(&network, &token));
+    let config = WorkerConfig::parse(&text, std::path::Path::new("/etc/yard")).unwrap();
+    assert_eq!(config.host, "rented");
+    assert_eq!(
+        config.token_file.to_str(),
+        Some("/var/lib/yard-worker/worker.token")
+    );
+    assert!(text.contains("yardd = \"100.64.0.1:7879\"\n"), "{text}");
+}

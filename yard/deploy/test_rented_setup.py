@@ -5,9 +5,11 @@ the update helper and the wait for it are fakes on PATH; the helper's installer
 is the real one. No user, service or network is touched.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -42,8 +44,43 @@ for last; do :; done
 echo "${owner#* } $(/usr/bin/stat -c %a "$3")\"""",
     "id": '[ $# = 1 ] && echo 0 || echo 1002',
     "uname": 'case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac',
-    "chown": ":",
-    "systemctl": '[ "$1" != show ] || echo "${FAKE_ACTIVE:-inactive}"',
+    "chown": 'echo "$2 $1" >>"$FAKE/owners"',
+    "systemctl": """case $1 in
+  show)
+    if [ -e "$FAKE/unit" ]; then
+      case $2 in *Active*) cut -d/ -f1 "$FAKE/unit" ;; *) cut -d/ -f2 "$FAKE/unit" ;; esac
+    else echo "${FAKE_ACTIVE:-inactive}"; fi ;;
+  stop | reset-failed) rm "$FAKE/unit" ;;
+  is-enabled | is-active) [ -e "$FAKE/started" ] ;;
+  enable) touch "$FAKE/started"; echo "enable $*" >>"$FAKE/made" ;;
+  restart) echo "$*" >>"$FAKE/made" ;;
+esac""",
+    "systemd-run": 'echo "$*" >>"$FAKE/made"; echo activating/start >"$FAKE/unit"',
+    "journalctl": 'echo "the last line"',
+    "loginctl": """/bin/mkdir -p "$ROOT/var/lib/systemd/linger"
+touch "$ROOT/var/lib/systemd/linger/$2\"""",
+    "tailscale": """case $1 in
+  status) cat "$FAKE/tailscale" ;;
+  up)
+    key=${2#--auth-key=file:}
+    [ -s "$key" ] && [ "$3" = --shields-up ] || exit 1
+    echo "tailscale up" >>"$FAKE/made"
+    [ -z "${FAKE_REFUSED:-}" ] || { echo "the key was refused" >&2; exit 1; }
+    name=${4#--hostname=}
+    echo "{\\"BackendState\\":\\"Running\\",\\"Self\\":{\\"HostName\\":\\"$name\\"}}" >"$FAKE/tailscale" ;;
+esac""",
+    # A clone is a folder with its address in it, and needs the token.
+    "git": """case $* in
+  *--global*) exec /usr/bin/git "$@" ;;
+  *config*) cat "$2/url" ;;
+  *rev-parse*) [ -e "$2/url" ] ;;
+  *clone*)
+    for last; do from=${to:-}; to=$last; done
+    echo "clone $from" >>"$FAKE/made"
+    [ "$YARD_GIT_TOKEN" = "$FAKE_TOKEN" ] || exit 1
+    /bin/mkdir -p "$to"; echo "$from" >"$to/url" ;;
+esac""",
+    "model-tool": '[ "$* $FAKE_USER" = "auth status yard-lane" ] && [ -e "$FAKE/signed-in" ]',
     # The helper takes the request while the script waits.
     "sleep": """state=$ROOT/var/lib/yard-update
 [ -e "$state/request/request.json" ] || exit 0
@@ -89,7 +126,7 @@ class RentedSetupTests(unittest.TestCase):
              *(["yard-setup"] if name.endswith(".sh") else []), *arguments[1:]],
             capture_output=True, text=True, input=stdin, env={
                 "PATH": f"{self.temp / 'bin'}:/usr/bin:/bin", "ROOT": str(self.root),
-                "FAKE": str(self.fake), "FAKE_COMMIT": COMMIT,
+                "FAKE": str(self.fake), "FAKE_COMMIT": COMMIT, "FAKE_TOKEN": TOKEN,
                 "YARD_SETUP_TEST_ROOT": str(self.root), "YARD_SETUP_TEST_WAIT": "4",
                 "YARD_UPDATE_TEST_ROOT": str(self.root),
                 "YARD_UPDATE_TEST_UID": str(os.getuid()), **environment})
@@ -164,6 +201,129 @@ class RentedSetupTests(unittest.TestCase):
         self.assertIn("no build: the token was refused",
                       self.act(code=1, FAKE_REASON="the token was refused"))
         self.assertEqual(list((self.root / "usr/local/bin").iterdir()), [])
+        self.assertNotIn(TOKEN, self.said)
+
+    def put(self, name):
+        path = f"/run/yard-setup/{name}"
+        self.shell("put-secret.sh", str(self.root) + path, stdin=TOKEN)
+        return path
+
+    def made(self):
+        return (self.fake / "made").read_text().splitlines()
+
+    def test_the_network_is_joined_with_a_key_that_does_not_stay(self):
+        (self.fake / "tailscale").write_text('{"BackendState": "NeedsLogin"}')
+        self.assertIn("NeedsLogin", self.shell("network.sh", "check", "yard-rented", code=1))
+        self.shell("network.sh", "act", "yard-rented", self.put("join-key"), code=1,
+                   FAKE_REFUSED="1")
+        self.assertFalse((self.root / "run/yard-setup/join-key").exists())
+        self.shell("network.sh", "act", "yard-rented", self.put("join-key"))
+        self.assertFalse((self.root / "run/yard-setup/join-key").exists())
+        self.shell("network.sh", "check", "yard-rented")
+        self.shell("network.sh", "check", "another-name", code=1)
+        self.assertNotIn(TOKEN, self.said)
+
+    def test_the_probe_tells_an_open_port_from_a_refused_one(self):
+        with socket.create_server(("127.0.0.1", 0)) as there, socket.socket() as gone:
+            gone.bind(("127.0.0.1", 0))  # Bound and not listening: refused.
+            ports = [str(each.getsockname()[1]) for each in (there, gone)]
+            told = self.run_it(["/usr/bin/python3", "-I", "-c"], "probe.py", "127.0.0.1", *ports)
+        self.assertEqual(told, "connected refused\n")
+
+    def test_the_worker_token_is_the_workers_alone_and_a_dead_one_does_not_pass(self):
+        self.shell("users.sh", "act", EMAIL)
+        live = hashlib.sha256(TOKEN.encode()).hexdigest()
+        self.shell("token.sh", "check", stdin=live, code=1)
+        file = self.root / "var/lib/yard-worker/worker.token"
+        for _ in range(2):
+            self.shell("token.sh", "act", self.put("worker-token"))
+            self.assertFalse((self.root / "run/yard-setup/worker-token").exists())
+            self.assertEqual((file.read_text(), file.stat().st_mode & 0o777), (TOKEN, 0o400))
+            self.assertEqual(list(file.parent.glob("worker.token?*")), [])
+            with (self.fake / "owners").open("a") as owners:
+                owners.write(f"{file} yard-worker:yard-worker\n")
+        self.shell("token.sh", "check", stdin=f"{'0' * 64}\n{live}")
+        self.shell("token.sh", "check", stdin="0" * 64, code=1)
+        self.shell("token.sh", "check", stdin="", code=1)
+        # The worker rotated it and stopped before the rename.
+        (file.parent / "worker.token.next").write_text("newer")
+        self.shell("token.sh", "check", stdin=hashlib.sha256(b"newer").hexdigest())
+        self.assertNotIn(TOKEN, self.said)
+
+    def test_the_services_are_written_and_started_once(self):
+        self.shell("users.sh", "act", EMAIL)
+        files = [["/etc/yard/worker.toml", "host = 'rented'\n", "root:yard-worker", "640"],
+                 ["/etc/systemd/system/yard-worker.service", "[Unit]\n", "root:root", "644"]]
+
+        def run(mode, code=0):
+            return self.run_it(["/usr/bin/python3", "-I", "-c"], "services.py", mode, code=code,
+                               stdin=json.dumps({"files": files, "profile": "export PATH\n"}))
+
+        self.assertIn("there is no /etc/yard/worker.toml", run("check", 1))
+        run("act")
+        run("check")
+        before = self.tree()
+        restarts = [line for line in self.made() if line.startswith("restart")]
+        run("act")
+        self.assertEqual(self.tree(), before)
+        self.assertEqual([line for line in self.made() if line.startswith("restart")], restarts)
+        files[0][1] = "host = 'other'\n"
+        self.assertIn("other text", run("check", 1))
+
+    def test_a_unit_is_started_waited_for_and_cleared(self):
+        unit = self.fake / "unit"
+        self.shell("unit.sh", "poll", "clones", code=3)
+        self.shell("unit.sh", "start", "clones", "/run/yard-setup/clones/clones.sh", "run")
+        self.assertIn("--unit=yard-setup-clones.service", self.made()[-1])
+        self.shell("unit.sh", "poll", "clones", code=75)
+        unit.write_text("active/exited\n")
+        self.shell("unit.sh", "poll", "clones")
+        self.shell("unit.sh", "poll", "clones", code=3)
+        unit.write_text("failed/failed\n")
+        self.assertIn("the last line", self.shell("unit.sh", "poll", "clones", code=1))
+        self.shell("unit.sh", "poll", "clones", code=3)
+
+    def test_each_repo_is_cloned_once_and_the_token_does_not_stay(self):
+        self.shell("users.sh", "act", EMAIL)
+        self.shell("clones.sh", "check", "owner/one", code=1)
+        for repos in (["owner/one"], ["owner/one", "owner/two"]):
+            self.shell("clones.sh", "run", self.put("clone-token"), *repos)
+            self.assertFalse((self.root / "run/yard-setup/clone-token").exists())
+            self.shell("clones.sh", "check", *repos)
+        self.assertEqual([line for line in self.made() if line.startswith("clone")],
+                         ["clone https://github.com/owner/one.git",
+                          "clone https://github.com/owner/two.git"])
+        self.shell("clones.sh", "run", self.put("clone-token"), "owner/three", code=1,
+                   FAKE_TOKEN="another")
+        self.assertFalse((self.root / "run/yard-setup/clone-token").exists())
+        self.assertNotIn(TOKEN, "".join(self.made()) + self.said)
+        for path, (_, text) in self.tree().items():
+            self.assertNotIn(TOKEN.encode(), text or b"", path)
+
+    def test_the_persons_script_runs_until_it_passes_and_then_not_again(self):
+        theirs = self.root / "run/theirs"
+        theirs.write_text('#!/bin/sh\necho ran >>"$FAKE/made"\n[ -e "$FAKE/ready" ]\n')
+        self.shell("toolchain.sh", "run", "sum", "/run/theirs", code=1)
+        self.shell("toolchain.sh", "check", "sum", code=1)
+        (self.fake / "ready").touch()
+        self.shell("toolchain.sh", "run", "sum", "/run/theirs")
+        self.shell("toolchain.sh", "check", "sum")
+        self.shell("toolchain.sh", "check", "another", code=1)
+        self.assertEqual(self.made(), ["ran", "ran"])
+
+    def test_a_tool_the_lane_user_is_not_signed_in_to_is_named(self):
+        self.assertIn("not signed in to: model-tool",
+                      self.shell("logins.sh", "model-tool auth status", code=1))
+        (self.fake / "signed-in").touch()
+        self.shell("logins.sh", "model-tool auth status")
+
+    def test_the_last_check_names_a_service_that_is_down_or_a_token_a_lane_can_read(self):
+        self.shell("users.sh", "act", EMAIL)
+        self.assertIn("yard-runner is not running", self.shell("check.sh", "check", code=1))
+        (self.fake / "started").touch()
+        # Every fake user is this one, so the lane can read the token here.
+        (self.root / "var/lib/yard-worker/worker.token").write_text(TOKEN)
+        self.assertIn("yard-lane can read", self.shell("check.sh", "check", code=1))
         self.assertNotIn(TOKEN, self.said)
 
 

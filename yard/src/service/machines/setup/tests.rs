@@ -1,11 +1,13 @@
+use super::join::Reach;
 use super::steps::{Inputs, Outcome, Step, prepare};
 use super::*;
+use crate::ports::network;
 use crate::ports::redact::Redactor;
 use crate::ports::rental::{CommandState, CommandStatus, fake::Fake};
 use crate::store::machines::MachineCost;
 use crate::store::testing;
 
-const LABEL: &str = "yard-rented";
+pub(super) const LABEL: &str = "yard-rented";
 const TOKEN: &str = "ghs_notarealtoken0123456789abcdefghij";
 
 fn setup() -> (Store, Fake, i64) {
@@ -50,7 +52,7 @@ fn other(id: &str, created: &str) -> Machine {
 }
 
 /// Each operation with its answer.
-fn ops(store: &Store, id: i64) -> Vec<(String, Option<String>)> {
+pub(super) fn ops(store: &Store, id: i64) -> Vec<(String, Option<String>)> {
     let ops = store.machine_ops(id).unwrap().into_iter();
     ops.map(|op| (op.operation, op.answer)).collect()
 }
@@ -194,21 +196,56 @@ fn the_first_deadline_ends_where_the_months_money_does() {
 }
 
 /// A machine that is up and has passed no step.
-fn made() -> (Store, Fake, i64, String) {
+pub(super) fn made() -> (Store, Fake, i64, String) {
     let (store, fake, id) = setup();
     fake.up_at_once();
     let machine = create(&store, &fake, id, 1000, 120, None).unwrap().machine;
     (store, fake, id, machine.id)
 }
 
-fn step(store: &Store, fake: &Fake, id: i64) -> Result<Outcome, SetupError> {
-    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
-    let inputs = Inputs {
+pub(super) fn inputs<'a>(
+    network: &'a network::fake::Fake,
+    token: &'a dyn Fn() -> Result<String, Failure>,
+) -> Inputs<'a> {
+    Inputs {
         email: "yard@example.com",
         repo: "owner/name",
         commit: "0123456789abcdef0123456789abcdef01234567",
-        token: &|| Ok(TOKEN.to_string()),
-    };
+        token,
+        network,
+        reach: Reach {
+            yardd: "100.64.0.1".parse().unwrap(),
+            worker_port: 7879,
+            api_port: 443,
+            denied_port: 22,
+            other: "100.64.0.2".parse().unwrap(),
+        },
+        url: "https://yard.example.com",
+        worker_token_days: 30,
+        repos: &[],
+        toolchain: None,
+        tools: &[],
+        terminal: "rental ssh machine",
+        connected: &|| true,
+        slot: &|| Ok(()),
+    }
+}
+
+pub(super) fn exited(code: i64, stdout: &str) -> CommandStatus {
+    CommandStatus {
+        state: CommandState::Exited,
+        exit_code: Some(code),
+        stdout: stdout.into(),
+        stderr: String::new(),
+    }
+}
+
+fn step(store: &Store, fake: &Fake, id: i64) -> Result<Outcome, SetupError> {
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    let network = network::fake::Fake::default();
+    let inputs = inputs(&network, &|| Ok(TOKEN.to_string()));
+    // What no test queues an answer for passes, the network's rules included.
+    fake.answer_runs(|_| Ok(exited(0, "connected connected timed-out")));
     prepare(store, fake, id, 1100, &inputs, &redactor)
 }
 
@@ -243,12 +280,13 @@ fn a_restart_or_lost_answer_costs_a_check_and_never_repeats_a_finished_step() {
         Outcome::Running(Step::Binary)
     );
     assert_eq!(fake.commands().len() - before, 5);
-    // The unit has ended since: `users` is not looked at again.
+    // The unit has ended since: `users` is not looked at again. The network
+    // is asked twice, and the token, services, clones and last check once.
     let before = fake.commands().len();
     assert_eq!(step(&store, &fake, id).unwrap(), Outcome::Prepared);
-    assert_eq!(fake.commands().len() - before, 1);
+    assert_eq!(fake.commands().len() - before, 7);
     assert_eq!(step(&store, &fake, id).unwrap(), Outcome::Prepared);
-    assert_eq!(fake.commands().len() - before, 1);
+    assert_eq!(fake.commands().len() - before, 7);
     assert_eq!(
         ops(&store, id)[1..],
         [
@@ -256,6 +294,31 @@ fn a_restart_or_lost_answer_costs_a_check_and_never_repeats_a_finished_step() {
             ("setup:binary".into(), Some("passed".to_string())),
         ]
     );
+}
+
+#[test]
+fn unrecognized_or_inconsistent_setup_history_is_not_reported_prepared() {
+    let (store, fake, id, _) = made();
+    let mut row = store.rented_machine(id).unwrap().unwrap();
+    row.setup_step = Some("unknown".into());
+    store.update_rented_machine(&row).unwrap();
+    assert!(matches!(
+        step(&store, &fake, id),
+        Err(SetupError::InvalidIntent)
+    ));
+    assert!(fake.commands().is_empty());
+
+    row.setup_step = None;
+    store.update_rented_machine(&row).unwrap();
+    store
+        .begin_machine_op(id, "setup:binary", "key", 1100000)
+        .unwrap();
+    assert!(matches!(
+        step(&store, &fake, id),
+        Err(SetupError::InvalidIntent)
+    ));
+    assert!(fake.commands().is_empty());
+    assert_eq!(ops(&store, id).last().unwrap().1, None);
 }
 
 #[test]
