@@ -228,9 +228,11 @@ def config(parent):
 def request(value, source="ci"):
     require(isinstance(value, dict), "request must be an object")
     action = value.get("action")
-    fields = {"fetch": {"commit", "token"} if source == "ci" else {"commit"}, "install": {"commit"},
+    fields = {"fetch": {"commit", "token"} if source == "ci" else {"commit"},
+              "fetch_release": {"commit"}, "install": {"commit"},
               "previous": {"commit"}, "keep": set(), "undo": set()}
     require(isinstance(action, str) and action in fields, "unknown action")
+    require(action != "fetch_release" or source == "release", "release source required")
     optional = {"review_left_out"} if action in ("install", "previous") else set()
     require(set(value) - optional == {"id", "action"} | fields[action], "wrong request fields")
     if "review_left_out" in value:
@@ -407,6 +409,10 @@ def verified_download(github, commit, target):
 
 def verified_release(github, commit, target):
     """Find a published release whose tag resolves to the requested commit."""
+    mac = mac_verdict(github.pages(
+        f"/commits/{commit}/check-runs?check_name=check-macos&filter=all", "check_runs"))
+    require(mac is not False, "check-macos failed on this commit")
+    require(target != "macos" or mac is True, "check-macos has not passed on this commit")
     matches = []
     for release in github.release_pages("/releases"):
         if release.get("draft") is not False:
@@ -512,11 +518,12 @@ def stamp(path):
     return match.group(1).decode() if match else None
 
 
-def recent(build, commit, uid, now):
-    """Whether this helper fetched the build in the last 24 hours."""
+def recent(build, commit, uid, now, source=None):
+    """Whether this helper fetched the build in the last 24 hours from source."""
     metadata = read_file(build, "verified.json", uid)
     require(metadata["commit"] == commit, "staged build is another commit's")
-    return 0 <= now - metadata["fetched_at"] <= DAY
+    same_source = source is None or ("release" in metadata) == (source == "release")
+    return same_source and 0 <= now - metadata["fetched_at"] <= DAY
 
 
 def open_socket(path, uid):
@@ -780,6 +787,8 @@ class Helper:
         finally:
             remove(request_dir, "request.json")
         value = request(value, self.settings.get("source", "ci"))
+        require(value["action"] != "fetch_release" or self.settings["repo"].lower() == "aakshintala/yard",
+                "release source must name Yard's public repo")
         try:
             last = read_file(self.root, "result.json", self.uid)
         except FileNotFoundError:
@@ -849,7 +858,7 @@ class Helper:
                 if value is None:
                     return
                 require(value["action"] not in ("keep", "undo"), "nothing to keep or undo")
-                if value["action"] == "fetch":
+                if value["action"] in ("fetch", "fetch_release"):
                     self.fetch(value, github_factory)
                     self.result(value, "fetched", "", self.state["installed"])
                     return
@@ -884,13 +893,13 @@ class Helper:
                     with open(os.path.join(staging, "verified.json"), "x") as output:
                         json.dump(metadata, output)
                     # Never traverse or trust an existing build, including a
-                    # symlink. Only one of our own that is too old to install is
-                    # replaced, or that commit could never be installed again.
+                    # symlink. A recent build of this same source is kept; an
+                    # older build or one from another source is replaced.
                     stale = ".stale-" + commit
                     shutil.rmtree(stale, ignore_errors=True)
                     if os.path.lexists(commit):
                         with opened(directory(commit, builds, self.uid)) as build:
-                            require(not recent(build, commit, self.uid, time.time()),
+                            require(not recent(build, commit, self.uid, time.time(), source),
                                     "build already staged")
                         os.rename(commit, stale)
                     for base, _, files in os.walk(staging):
@@ -1249,7 +1258,8 @@ class Helper:
         builds = value["action"] == "install"
         if builds:
             with opened(self.source(value)) as source:
-                require(recent(source, commit, self.uid, self.clock.time()),
+                require(recent(source, commit, self.uid, self.clock.time(),
+                               self.settings.get("source", "ci")),
                         "build not fetched in the last 24 hours")
         if old == commit:
             self.save()

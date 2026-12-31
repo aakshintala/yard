@@ -39,6 +39,10 @@ class ReleaseGitHub:
         self.assets = [{"id": 2, "name": "SHA256SUMS"}, {"id": 3, "name": NAME}]
         self.sha = COMMIT
         self.error = None
+        self.checks = []
+
+    def pages(self, path, key):
+        return self.checks
 
     def release_pages(self, path):
         if self.error:
@@ -61,6 +65,37 @@ class ReleaseFetchTests(unittest.TestCase):
         self.f.settings["source"] = "release"
         self.f.value.pop("token")
         self.f.github = ReleaseGitHub()
+
+    def test_a_recent_ci_stage_is_replaced_by_the_release_stage(self):
+        self.f.settings["repo"] = "aakshintala/yard"
+        self.f.value["action"] = "fetch_release"
+        self.assertEqual(self.f.run_helper()["outcome"], "fetched")
+        metadata = self.f.root / "builds" / COMMIT / "verified.json"
+        value = json.loads(metadata.read_text())
+        value.pop("release")
+        value["run"] = 42
+        metadata.write_text(json.dumps(value))
+        self.f.value["id"] += "x"
+        self.assertEqual(self.f.run_helper()["outcome"], "fetched")
+        self.assertEqual(json.loads(metadata.read_text())["release"], 1)
+
+    def test_release_for_mac_requires_a_passing_mac_check(self):
+        self.f.settings["platform"] = "macos"
+        self.f.refused()
+
+    def test_coordinated_release_fetch_requires_the_correct_source_and_repo(self):
+        self.f.value["action"] = "fetch_release"
+        self.f.settings["repo"] = "aakshintala/yard"
+        self.assertEqual(self.f.run_helper()["outcome"], "fetched")
+
+        # Neither a CI helper nor one configured for another public repo may
+        # silently use a different source for this deploy.
+        for source, repo in (("ci", "aakshintala/yard"), ("release", "example/other")):
+            with self.subTest(source=source, repo=repo):
+                self.f.settings.update(source=source, repo=repo)
+                self.f.value["id"] += "x"
+                result = self.f.run_helper()
+                self.assertEqual(result["outcome"], "refused")
 
     def test_published_release_is_staged_without_touching_installed_build(self):
         self.assertEqual(self.f.run_helper()["outcome"], "fetched")

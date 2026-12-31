@@ -5,6 +5,9 @@ use crate::conductor::pipeline_load::LoadedConfig;
 
 use super::*;
 
+/// The public repository publishing Yard's releases.
+pub(crate) const YARD_REPO: &str = "aakshintala/yard";
+
 /// Why a config with no `PATH` for its jobs does not load: `key` names
 /// the key (`[jobs] path` in yard.toml, `path` in a worker's file), and the
 /// message gives this process's own `PATH` as a line to copy in, since
@@ -635,15 +638,15 @@ impl Config {
         Some(grants)
     }
 
-    /// Yard's own repo: `[service] own_repo`, else the one repo served.
-    /// `None` when several are served and the key names none.
+    /// Yard's own repo: the configured repo, or the canonical repo if it is
+    /// the only one served. Other single-repo installs use public releases.
     pub(crate) fn own_repo(&self) -> Option<&str> {
         if let Some(own) = &self.service.own_repo {
             return Some(own);
         }
         let mut served = self.repos.keys();
         match (served.next(), served.next()) {
-            (Some(only), None) => Some(only),
+            (Some(only), None) if only.eq_ignore_ascii_case(YARD_REPO) => Some(only),
             _ => None,
         }
     }

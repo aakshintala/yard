@@ -146,6 +146,23 @@ impl Lanes for LiveLanes {
         stop_jobs(&store, host, shared, &routed, ticket, keys)
     }
 
+    fn public_yard_releases(&self) -> Result<Vec<String>, ConductorError> {
+        super::public_release::list().map_err(ConductorError::Port)
+    }
+
+    fn public_yard_mac_tested(&self, sha: &str) -> Result<bool, ConductorError> {
+        super::public_release::mac_tested(sha).map_err(ConductorError::Port)
+    }
+
+    fn public_yard_paths_changed(
+        &self,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        super::public_release::paths_changed(from, to, paths).map_err(ConductorError::Port)
+    }
+
     fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok((Box::new(live.git), Box::new(live.code_host)))

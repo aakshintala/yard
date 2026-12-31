@@ -50,6 +50,12 @@ fn a_request_has_the_fields_its_action_takes_and_only_its_owner_reads_it() {
             json!({"id": "deploy-1-1", "action": "fetch", "commit": NEW, "token": "ghs_x"}),
         ),
         (
+            Action::FetchRelease {
+                commit: commit.clone(),
+            },
+            json!({"id": "deploy-1-1", "action": "fetch_release", "commit": NEW}),
+        ),
+        (
             Action::Install {
                 commit: commit.clone(),
                 review_left_out: false,
@@ -125,6 +131,31 @@ fn an_answered_request_is_not_made_again() {
     assert_eq!(first.outcome, "refused");
     assert_eq!(fake.helper.ask("deploy-1-1", &install).unwrap(), first);
     assert_eq!(fake.taken().len(), 1);
+}
+
+#[test]
+fn a_release_previous_fallback_needs_no_token() {
+    let order = UpdateOrder {
+        action: OrderKind::PreviousRelease,
+        ..back(None)
+    };
+    assert_eq!(
+        order
+            .next(Some(&answer("deploy-3-2", "refused", NOT_THE_PREVIOUS)))
+            .unwrap(),
+        Some((
+            "deploy-3-2-fetch".to_string(),
+            Action::FetchRelease {
+                commit: OLD.to_string()
+            }
+        ))
+    );
+    assert!(matches!(
+        order
+            .next(Some(&answer("deploy-3-2-fetch", "fetched", "")))
+            .unwrap(),
+        Some((_, Action::Install { .. }))
+    ));
 }
 
 #[test]

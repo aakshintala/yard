@@ -39,7 +39,7 @@ curl -fsSL https://github.com/<yard's repo>/releases/latest/download/install.sh 
 
 The script is an asset of a public release. It names its own release's commit and the SHA-256 of every file it downloads, so the script and the build cannot come from two releases. Its whole body is one function called on the last line, so a download cut short runs nothing. It reads answers from `/dev/tty`, since its standard input is the script itself.
 
-Today the release producer can make public release drafts from CI artifacts; it reports that the installer is not built. The updater still downloads CI artifacts, not public releases.
+Today the release producer can make public release drafts from CI artifacts; it reports that the installer is not built. `yard-setup base` configures a new update helper for the release source, and preserves an existing helper config. Deploy selection uses public releases when Yard's own repo is not served.
 
 ### How a release is made
 
@@ -596,7 +596,7 @@ Each failure ends with yard running and no admin rights for the chief. After ope
 
 ### Upgrades for a new install
 
-`yard deploy start` takes yard's own repo from `[service] own_repo`, which must be one of the `[repos]`, and the helper downloads with a token for that repo. A person who only uses yard has neither. (Checked: with no repo, `yard deploy pick` refuses with `name the repo with --repo … or set [service] own_repo`.) Ticket 1 lets both take builds from yard's public releases, checked against the release's sums. Then the chief upgrades with one command and no admin rights, as decided, after the person's yes. A release that changes a service file or the helper also needs one command pasted by the person (release.md section 5). The script needs that ticket too, so no one installs with it before upgrades work.
+`yard deploy pick` and `start` use Yard's published public releases without a login when Yard's own repo is not served, and the helper verifies the release's sums. A configured own repo continues to use its CI builds and token. The chief upgrades with one command and no admin rights; the person's yes before an update is not built yet. A release that changes a service file or the helper also needs a hand step (release.md section 5).
 
 ## 7. Testing it unattended
 
@@ -631,7 +631,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | **Not built in full.** The public release producer and ARM artifacts are built; the installer and updates from releases are not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
+| 1 | **Not built in full.** The public release producer, ARM artifacts, and deploy selection from releases are built; the installer is not. t-1912: release programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from releases when Yard's own repo is not served | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | |
 | 2 | **Built.** `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
 | 3 | **Not built.** One GitHub App in place of two, with cut-down tokens. Designed; its six tickets are in identities.md section 5, "The build" | As listed there: the GitHub adapter, `src/config/hosts.rs`, then `deploy/setup/yard-setup` | 2; 4 for its ticket 4; 6 for its tickets 5 and 6 |
 | 4 | **Not built in full.** `yard-setup base` and its templates are built; the public installer, status and login are not. Accounts, config, services, tokens, spare file | `deploy/setup/install.sh`+, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. `yard-setup base` does not wait for t-1913's part of row 1; the public script does. For a Mac, t-1804's tickets |

@@ -3,7 +3,7 @@
 # folders, its config, and the units (Linux) or the plist (macOS) that start it
 # (docs/design/worker.md section 9a; deploy/UPDATE.md says what it does).
 #
-#   sudo sh deploy/install-update-helper.sh yardd|lane <owner/name>
+#   sudo sh deploy/install-update-helper.sh yardd|lane <owner/name> [ci|release]
 #
 # `yardd` is yardd's host, `lane` a lane host. <owner/name> is the one repo
 # builds come from. The host's users, binaries and services must be there
@@ -32,8 +32,12 @@ die() {
 }
 
 [ "$(id -u)" = 0 ] || die "run it as root (sudo sh $0 ...)"
-[ $# = 2 ] || die "usage: install-update-helper.sh yardd|lane <owner/name>"
-kind=$1 repo=$2
+[ $# = 2 ] || [ $# = 3 ] || die "usage: install-update-helper.sh yardd|lane <owner/name> [ci|release]"
+kind=$1 repo=$2 source=${3:-ci}
+case $source in
+  ci | release) ;;
+  *) die "the source must be ci or release" ;;
+esac
 case $repo in
   *[!A-Za-z0-9_./-]* | */*/* | /* | */) die "the repo must be owner/name" ;;
   */*) ;;
@@ -211,13 +215,15 @@ put "$here/yard-update.py" "$program" 755
 wanted=$(mktemp -d)
 trap 'rm -rf "$wanted"' EXIT
 # shellcheck disable=SC2086 # One argument for each service.
-/usr/bin/python3 -I - "$repo" "$uid" "$platform" "$briefs" "$kind" $services \
+/usr/bin/python3 -I - "$repo" "$uid" "$platform" "$briefs" "$kind" "$source" $services \
   >"$wanted/new" <<'PY'
 import json
 import sys
-repo, uid, platform, briefs, kind, *services = sys.argv[1:]
+repo, uid, platform, briefs, kind, source, *services = sys.argv[1:]
 value = {"repo": repo, "request_uid": int(uid), "platform": platform,
          "binaries": "/usr/local/bin", "briefs": briefs, "services": services}
+if source == "release":
+    value["source"] = source
 if kind == "yardd":
     value.update(store="/var/lib/yard/yard.db", socket="/run/yard/yardd.sock")
 print(json.dumps(value, indent=2))

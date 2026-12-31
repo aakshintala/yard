@@ -43,7 +43,10 @@ fn review_worker(world: &World, on: &'static str) -> TempDir {
 fn begin(world: &World) -> Deploy {
     let mut hosts: Vec<String> = world.config.hosts.keys().cloned().collect();
     hosts.push(REVIEW_WORKER.to_string());
-    let deploy = world.store.begin_deploy(NEW, &hosts).unwrap();
+    let deploy = world
+        .store
+        .begin_deploy_without(NEW, &hosts, &[], world.config.own_repo())
+        .unwrap();
     deploy.unwrap()
 }
 

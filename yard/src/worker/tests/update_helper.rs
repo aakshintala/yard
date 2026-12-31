@@ -65,6 +65,11 @@ pub(super) fn yardd_restarting(
     );
     let own_host = format!("\nhost = {OWN_HOST:?}\n");
     let text = yard_text(&dir, &addr)
+        .replacen(
+            "[service]\n",
+            "[service]\nown_repo = \"example/widgets\"\n",
+            1,
+        )
         .replacen("[github]\n", &second, 1)
         .replacen("\nhost = \"lane-host\"\n", &own_host, 1)
         + "\n[roles]\nstandup_chair = \"chief\"\n\n\

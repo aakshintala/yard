@@ -29,6 +29,51 @@ fn history() -> FakeCodeHost {
 }
 
 #[test]
+fn source_fallback_only_uses_the_canonical_single_repo_or_explicit_setting() {
+    let text = crate::config::testing::full("yard.db");
+    let config = Config::parse(&text, std::path::Path::new(".")).unwrap();
+    assert_eq!(config.own_repo(), None);
+    let canonical = text.replace("example/widgets", crate::config::YARD_REPO);
+    let config = Config::parse(&canonical, std::path::Path::new(".")).unwrap();
+    assert_eq!(config.own_repo(), Some(crate::config::YARD_REPO));
+    let explicit = text.replacen(
+        "[service]\n",
+        "[service]\nown_repo = \"example/widgets\"\n",
+        1,
+    );
+    let config = Config::parse(&explicit, std::path::Path::new(".")).unwrap();
+    assert_eq!(config.own_repo(), Some("example/widgets"));
+}
+
+#[test]
+fn release_selection_uses_published_commits_and_refuses_missing_or_ambiguous() {
+    let published = vec![sha('a'), sha('b')];
+    assert_eq!(
+        pick_release(&published, None),
+        Pick::Picked {
+            sha: sha('a'),
+            rollback_from: None
+        }
+    );
+    assert_eq!(
+        pick_release(&published, Some(&sha('b'))),
+        Pick::Picked {
+            sha: sha('b'),
+            rollback_from: None
+        }
+    );
+    assert!(matches!(
+        pick_release(&published, Some(&sha('c'))),
+        Pick::Refused { .. }
+    ));
+    assert!(matches!(
+        pick_release(&[sha('a'), sha('a')], None),
+        Pick::Refused { .. }
+    ));
+    assert!(matches!(pick_release(&[], None), Pick::Refused { .. }));
+}
+
+#[test]
 fn with_no_commit_named_it_picks_the_newest_green_commit() {
     let github = history();
     let picked = pick(&github, REPO, None, None).unwrap();

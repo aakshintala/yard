@@ -431,7 +431,15 @@ impl Helpers {
             tell(config, store, host, &order, (&last.outcome, why), again);
         }
         // An install's build was fetched before the deploy began.
-        if again && order.action != OrderKind::Install {
+        if again
+            && order.action == OrderKind::Previous
+            && kept.is_none()
+            && (store.deploy().ok().flatten().is_some() || config.own_repo().is_none())
+        {
+            order.action = OrderKind::PreviousRelease;
+        }
+        if again && order.action != OrderKind::Install && order.action != OrderKind::PreviousRelease
+        {
             match self.token(config, tokens, kept.as_deref()) {
                 Ok(token) => order.token = Some(token),
                 Err(error) => eprintln!("yardd: no token for {host} to fetch a build: {error}"),

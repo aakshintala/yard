@@ -344,7 +344,7 @@ impl Engine {
         let asked = last.id.as_deref() == Some(request.as_str());
         // Only while its last word is the fetch: a restored store still says
         // this step, and must not install the build again.
-        if !asked && last.action.as_deref() == Some("fetch") {
+        if !asked && matches!(last.action.as_deref(), Some("fetch" | "fetch_release")) {
             self.ask_own(
                 &request,
                 &Action::Install {
@@ -735,30 +735,43 @@ fn fetch_on(
     if hosts.is_empty() {
         return Vec::new();
     }
-    let token = match shared
-        .helpers
-        .token(config, &shared.tokens, deploy.own_repo.as_deref())
-    {
-        Ok(token) => token,
-        Err(error) => {
-            let why = format!("yardd got no token for the download: {error}");
-            return vec![(config.service.host.clone(), Fetched::No(why))];
+    let token = if deploy.own_repo.is_some() {
+        match shared
+            .helpers
+            .token(config, &shared.tokens, deploy.own_repo.as_deref())
+        {
+            Ok(token) => Some(token),
+            Err(error) => {
+                let why = format!("yardd got no token for the download: {error}");
+                return vec![(config.service.host.clone(), Fetched::No(why))];
+            }
         }
+    } else {
+        None
     };
     let request = deploy.request_id();
     let one = |host: &String| {
         let answer = if *host == config.service.host {
-            let action = Action::Fetch {
-                commit: deploy.commit.clone(),
-                token: token.clone(),
+            let action = match &token {
+                Some(token) => Action::Fetch {
+                    commit: deploy.commit.clone(),
+                    token: token.clone(),
+                },
+                None => Action::FetchRelease {
+                    commit: deploy.commit.clone(),
+                },
             };
             shared.helpers.own().ask(&request, &action)
         } else {
             let order = UpdateOrder {
                 id: request.clone(),
-                action: OrderKind::Fetch,
+                action: if token.is_some() {
+                    OrderKind::Fetch
+                } else {
+                    OrderKind::FetchRelease
+                },
                 commit: deploy.commit.clone(),
-                token: Some(token.clone()),
+                token: token.clone(),
                 review_left_out: false,
             };
             match shared.helpers.ask_host(&shared.workers, host, &order) {
@@ -767,12 +780,19 @@ fn fetch_on(
             }
         };
         match answer {
+            Err(error) if token.is_none() => Fetched::No(format!(
+                "update helper could not take the public-release fetch ({error}); install the compatible helper with deploy/install-update-helper.sh"
+            )),
             Err(error) => Fetched::No(error),
             Ok(last)
                 if last.outcome == "fetched" || last.reason.as_deref() == Some(ALREADY_STAGED) =>
             {
                 Fetched::Yes
             }
+            Ok(last) if token.is_none() => Fetched::No(format!(
+                "update helper refused the public-release fetch ({}); check its release source or install the compatible helper with deploy/install-update-helper.sh",
+                last.why()
+            )),
             Ok(last) => Fetched::No(last.why().to_string()),
         }
     };

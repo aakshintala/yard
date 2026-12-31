@@ -476,7 +476,7 @@ as_yard doctor || die "yard doctor failed: mend what it names, then run this aga
 if helper_is_installed; then
   had "the update helper"
 else
-  sh "$release/deploy/install-update-helper.sh" yardd "$release_repo"
+  sh "$release/deploy/install-update-helper.sh" yardd "$release_repo" release
   did "the update helper"
 fi
 

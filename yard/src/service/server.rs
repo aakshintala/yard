@@ -1100,9 +1100,14 @@ impl Server {
             Command::Deploy {
                 command: crate::cli::DeployCommand::Pick { sha, repo },
             } => {
-                let repo = super::deploy_pick::repo_of(&self.config.get(), repo.as_deref())?;
-                let (_, github) = self.lanes.move_ports(&repo)?;
-                super::deploy_pick::run(&*github, &repo, sha.as_deref())
+                let config = self.config.get();
+                if repo.is_none() && config.own_repo().is_none() {
+                    super::deploy_pick::run_release(&*self.lanes, sha.as_deref())
+                } else {
+                    let repo = super::deploy_pick::repo_of(&config, repo.as_deref())?;
+                    let (_, github) = self.lanes.move_ports(&repo)?;
+                    super::deploy_pick::run(&*github, &repo, sha.as_deref())
+                }
             }
             Command::Deploy { command } => self.deploy_command(command, &caller.actor),
             Command::Review {

@@ -337,6 +337,57 @@ impl World {
 }
 
 #[test]
+fn public_release_source_is_kept_across_restart_and_used_by_every_host() {
+    let mut world = world("deploy-public-release", None);
+    world.config.service.own_repo = None;
+    world.restart();
+    let lanes = world.lanes();
+    world.begin(&[]);
+    // A reload after the deploy begins must not switch it back to CI.
+    world.config.service.own_repo = Some("example/widgets".to_string());
+    world.restart();
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    for host in [
+        &world.yardd.own.host,
+        &lanes[0].fake.host,
+        &lanes[1].fake.host,
+    ] {
+        let host = host.lock().unwrap();
+        let fetch = host
+            .taken
+            .iter()
+            .find(|request| request["action"] == "fetch_release")
+            .unwrap();
+        assert!(fetch.get("token").is_none());
+    }
+}
+
+#[test]
+fn older_helper_refusal_stops_the_deploy_before_any_install() {
+    let mut world = world("deploy-old-release-helper", None);
+    world.config.service.own_repo = None;
+    world.restart();
+    let lanes = world.lanes();
+    lanes[0].fake.host.lock().unwrap().no_fetch = Some("unknown action".to_string());
+    world.begin(&[]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("failed"));
+    for host in [
+        &world.yardd.own.host,
+        &lanes[0].fake.host,
+        &lanes[1].fake.host,
+    ] {
+        assert_eq!(host.lock().unwrap().installed, OLD);
+    }
+    let told = world.yardd.told().join("\n");
+    assert!(
+        told.contains(HOSTS[0]) && told.contains("update helper"),
+        "{told}"
+    );
+}
+
+#[test]
 fn every_host_fetches_from_yards_own_repo_with_another_served() {
     let mut world = world("deploy-two-repos", None);
     let own = world.serve_two();

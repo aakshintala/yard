@@ -32,6 +32,11 @@ sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
 sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux or macOS
 ```
 
+For public-release deploys, pass `release` as the third argument on every
+host, with Yard's public repository as `owner/name`. The default is `ci`.
+An existing config is preserved on rerun; change its source deliberately
+before deploying if it was previously configured for CI.
+
 It installs only the helper: `/usr/local/sbin/yard-update`, the folders in
 `/var/lib/yard-update`, the config, and the units or the plist. It checks the
 owner and mode of every path the helper checks, and refuses a link in any of
@@ -108,7 +113,7 @@ from its configured `repo` without a token. `"source": "ci"` or an absent
 `source` keeps the existing CI fetch. A release fetch request omits `token`:
 
 ```json
-{"id":"deploy-42-1","action":"fetch","commit":"0123456789abcdef0123456789abcdef01234567"}
+{"id":"deploy-42-1","action":"fetch_release","commit":"0123456789abcdef0123456789abcdef01234567"}
 ```
 
 The helper finds exactly one published release whose tag resolves to that full
@@ -116,8 +121,8 @@ commit, downloads its platform archive and `SHA256SUMS` without credentials,
 and verifies the sum before extracting the programs and briefs. Drafts,
 ambiguous or missing releases and assets, network errors, rate limits, unsafe
 redirects and oversized downloads are refused. Redirects are limited to HTTPS
-on GitHub's download hosts. This config enables the helper only; `yard deploy`
-does not yet pick or send release fetches.
+on GitHub's download hosts. `yard deploy` uses this source when Yard's own
+repo is not served. It refuses an incompatible helper before installing builds.
 
 For the CI source, the configured account writes `request/request.json` by rename, mode 0600:
 

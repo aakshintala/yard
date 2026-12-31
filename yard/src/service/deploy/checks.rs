@@ -161,6 +161,29 @@ impl Checks<'_> {
         Ok(())
     }
 
+    /// Compare deployment-owned files anonymously for a release deploy.
+    pub(super) fn public_units(&self, running: Option<&str>, sha: &str) -> Result<(), CliError> {
+        if self.units_by_hand {
+            return Ok(());
+        }
+        let then = "do the hand step in deploy/INSTALL.md, Upgrade, on each host, then add `--units-by-hand`";
+        let running = running.ok_or_else(|| {
+            self.refused(format!(
+                "yardd's build names no commit, so its units cannot be compared: {then}"
+            ))
+        })?;
+        let differ = self
+            .lanes
+            .public_yard_paths_changed(running, sha, &BY_HAND)?;
+        if differ.is_empty() {
+            return Ok(());
+        }
+        Err(self.refused(format!(
+            "a deploy does not install these, and they differ from the running build: {}. {then}",
+            differ.join(", ")
+        )))
+    }
+
     /// Refuse a commit that changes what a deploy does not install. Every
     /// connected worker is of yardd's build, so one comparison is every host's.
     /// It is made in yard's own repo; with none known, only the hand step

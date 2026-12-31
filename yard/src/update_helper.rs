@@ -41,6 +41,8 @@ pub(crate) const UNANSWERED: &str = "unanswered";
 pub(crate) enum Action {
     /// Download and check the build of `commit`; change nothing installed.
     Fetch { commit: String, token: LaneToken },
+    /// Fetch from the public release source; older helpers refuse this action.
+    FetchRelease { commit: String },
     /// Install a build fetched before.
     Install {
         commit: String,
@@ -123,8 +125,10 @@ impl Answer {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum OrderKind {
     Fetch,
+    FetchRelease,
     Install,
     Previous,
+    PreviousRelease,
 }
 
 /// One order of yardd's to a lane host's worker, for its helper. The worker
@@ -157,15 +161,29 @@ impl UpdateOrder {
     /// `install` of the commit. Any other refusal ends the order.
     pub(crate) fn next(&self, last: Option<&Answer>) -> Result<Option<(String, Action)>, String> {
         let commit = self.commit.clone();
-        let fetch = |id: String| match &self.token {
-            Some(token) => Ok(Some((
-                id,
-                Action::Fetch {
-                    commit: self.commit.clone(),
-                    token: token.clone(),
-                },
-            ))),
-            None => Err("yardd gave no GitHub token to fetch the build with".to_string()),
+        let fetch = |id: String| {
+            if matches!(
+                self.action,
+                OrderKind::FetchRelease | OrderKind::PreviousRelease
+            ) {
+                Ok(Some((
+                    id,
+                    Action::FetchRelease {
+                        commit: self.commit.clone(),
+                    },
+                )))
+            } else {
+                match &self.token {
+                    Some(token) => Ok(Some((
+                        id,
+                        Action::Fetch {
+                            commit: self.commit.clone(),
+                            token: token.clone(),
+                        },
+                    ))),
+                    None => Err("yardd gave no GitHub token to fetch the build with".to_string()),
+                }
+            }
         };
         let fetching = format!("{}-fetch", self.id);
         let installing = format!("{}-install", self.id);
@@ -178,7 +196,10 @@ impl UpdateOrder {
                 },
             )))
         };
-        let falls_back = self.action == OrderKind::Previous;
+        let falls_back = matches!(
+            self.action,
+            OrderKind::Previous | OrderKind::PreviousRelease
+        );
         if let Some(last) = last {
             let working = last.outcome == "working";
             let refused_as =
@@ -203,9 +224,9 @@ impl UpdateOrder {
             }
         }
         match self.action {
-            OrderKind::Fetch => fetch(self.id.clone()),
+            OrderKind::Fetch | OrderKind::FetchRelease => fetch(self.id.clone()),
             OrderKind::Install => install(self.id.clone()),
-            OrderKind::Previous => Ok(Some((
+            OrderKind::Previous | OrderKind::PreviousRelease => Ok(Some((
                 self.id.clone(),
                 Action::Previous {
                     commit,

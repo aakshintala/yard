@@ -65,6 +65,20 @@ impl Lanes for Repo {
     fn activation_jobs(&self) -> Result<Box<dyn crate::ports::job_runner::JobRunner>, PortError> {
         unreachable!("no jobs")
     }
+    fn public_yard_releases(&self) -> Result<Vec<String>, ConductorError> {
+        Ok(vec![GREEN.to_string(), RUNNING.to_string()])
+    }
+    fn public_yard_mac_tested(&self, _: &str) -> Result<bool, ConductorError> {
+        Ok(!self.no_mac_pass.load(Ordering::Relaxed))
+    }
+    fn public_yard_paths_changed(
+        &self,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        self.paths_between(crate::config::YARD_REPO, from, to, paths)
+    }
     fn move_ports(&self, _: &str) -> Result<MovePorts, ConductorError> {
         let github = FakeCodeHost::new();
         let ended = CommitCi::Ended("failure".to_string());
@@ -124,7 +138,8 @@ fn serving(name: &str, more: &str) -> World {
         1,
     ) + "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n"
         + more;
-    let config = Config::parse(&text, dir.path()).unwrap();
+    let mut config = Config::parse(&text, dir.path()).unwrap();
+    config.service.own_repo = Some("example/widgets".to_string());
     let clock = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
     for host in config.hosts.keys() {
@@ -171,6 +186,7 @@ impl World {
         let mut config = (*self.server.config.get()).clone();
         config.github = None;
         config.repos.clear();
+        config.service.own_repo = None;
         self.server.config = config.into();
     }
 
@@ -434,26 +450,53 @@ fn start_puts_on_a_mac_only_a_commit_a_mac_has_tested() {
 }
 
 #[test]
-fn start_says_github_is_not_connected() {
+fn start_and_pick_public_releases_without_github_or_a_served_repo() {
     let mut world = world("no-github");
     world.disconnect();
-    let said = ["deploy start: GitHub is not connected"];
-    world.refuses(&["start"], &said);
-    world.refuses(&["start", GREEN], &said);
-    world.refuses(&["start", "--units-by-hand"], &said);
+    assert_eq!(world.deploy(&["pick"]).unwrap().value["sha"], GREEN);
+    let refused = world.deploy(&["start", HEAD]).unwrap_err();
+    assert!(refused.contains("no unique published release"), "{refused}");
+    assert_eq!(world.deploy(&["start"]).unwrap().value["sha"], GREEN);
+    assert_eq!(world.store.deploy().unwrap().unwrap().own_repo, None);
+    assert_eq!(
+        world.repo.compared.lock().unwrap()[0],
+        crate::config::YARD_REPO
+    );
 }
 
 #[test]
-fn start_refuses_when_yardd_serves_several_repos_and_none_is_named_as_yards() {
+fn start_uses_public_releases_when_several_repos_have_no_own_repo() {
     let mut world = world("repos");
     world.serve_two(None);
-    let said = ["more than one repo", "[service] own_repo", "yard.toml"];
-    world.refuses(&["start"], &said);
-    world.refuses(&["start", GREEN], &said);
-    // The hand step for units does not say which repo is yard's.
-    world.refuses(&["start", "--units-by-hand"], &said);
-    let error = world.deploy(&["pick"]).unwrap_err();
-    assert!(error.contains("[service] own_repo"), "{error}");
+    assert_eq!(world.deploy(&["pick"]).unwrap().value["sha"], GREEN);
+    assert_eq!(world.deploy(&["start"]).unwrap().value["sha"], GREEN);
+    assert_eq!(world.store.deploy().unwrap().unwrap().own_repo, None);
+}
+
+#[test]
+fn a_different_single_repo_uses_releases_but_the_canonical_single_repo_uses_ci() {
+    let mut world = world("single-repo-source");
+    let mut config = (*world.server.config.get()).clone();
+    config.service.own_repo = None;
+    world.server.config = config.clone().into();
+    assert_eq!(
+        world.deploy(&["pick"]).unwrap().value["repo"],
+        crate::config::YARD_REPO
+    );
+    let served = config.repos.remove("example/widgets").unwrap();
+    config
+        .repos
+        .insert(crate::config::YARD_REPO.to_string(), served);
+    world.server.config = config.into();
+    assert_eq!(
+        world.deploy(&["pick"]).unwrap().value["repo"],
+        crate::config::YARD_REPO
+    );
+    world.deploy(&["start"]).unwrap();
+    assert_eq!(
+        world.store.deploy().unwrap().unwrap().own_repo.as_deref(),
+        Some(crate::config::YARD_REPO)
+    );
 }
 
 #[test]

@@ -68,11 +68,20 @@ pub(crate) fn start(
     if let Some(sha) = asked.sha {
         full_hash(sha).map_err(refused)?;
     }
-    let repo = checks.repo()?;
+    let repo = config.own_repo().map(str::to_string);
     let running = shared.helpers.build();
-    let (_, github) = lanes.move_ports(&repo)?;
-    let picked = pick(&*github, &repo, asked.sha, running.as_deref())
-        .map_err(|error| refused(error.to_string()))?;
+    let github = match &repo {
+        Some(repo) => {
+            checks.repo()?;
+            Some(lanes.move_ports(repo)?.1)
+        }
+        None => None,
+    };
+    let picked = match (&repo, &github) {
+        (Some(repo), Some(github)) => pick(&**github, repo, asked.sha, running.as_deref())
+            .map_err(|error| refused(error.to_string()))?,
+        _ => super::super::deploy_pick::pick_release(&lanes.public_yard_releases()?, asked.sha),
+    };
     let (sha, rollback_from) = match picked {
         Pick::Picked { sha, rollback_from } => (sha, rollback_from),
         Pick::Refused { reason, last_green } => {
@@ -95,14 +104,28 @@ pub(crate) fn start(
         .filter(|host| !asked.without.iter().any(|out| out == host))
         .filter(|host| host_kind(config, shared, host) == Some(HostKind::Mac))
         .collect();
-    let tested = macs.is_empty()
-        || github
-            .commit_check_passed(&repo, &sha, MAC_CHECK)
-            .map_err(|error| refused(error.to_string()))?;
+    let tested = if macs.is_empty() {
+        true
+    } else if let (Some(repo), Some(github)) = (&repo, &github) {
+        github
+            .commit_check_passed(repo, &sha, MAC_CHECK)
+            .map_err(|error| refused(error.to_string()))?
+    } else {
+        lanes.public_yard_mac_tested(&sha)?
+    };
     if !tested {
-        return Err(refused(untested(&repo, &sha, &macs, &config.service.host)));
+        return Err(refused(untested(
+            repo.as_deref().unwrap_or(crate::config::YARD_REPO),
+            &sha,
+            &macs,
+            &config.service.host,
+        )));
     }
-    checks.units(Some(&repo), running.as_deref(), &sha)?;
+    if let Some(repo) = &repo {
+        checks.units(Some(repo), running.as_deref(), &sha)?;
+    } else {
+        checks.public_units(running.as_deref(), &sha)?;
+    }
     let deploy = checks.begin(&sha, Store::begin_deploy_without)?;
     let mut text = format!(
         "{} started, of {sha}\n`yard deploy status` shows its steps",

@@ -102,7 +102,7 @@ impl Host {
             "install" if self.no_install.is_some() => {
                 return ("refused", self.no_install.clone().unwrap());
             }
-            "fetch" => {
+            "fetch" | "fetch_release" => {
                 if let Some(reason) = &self.no_fetch {
                     return ("refused", reason.clone());
                 }

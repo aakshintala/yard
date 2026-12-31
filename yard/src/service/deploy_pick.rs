@@ -120,6 +120,56 @@ fn said(state: &CommitCi) -> String {
     }
 }
 
+/// Pick a uniquely published release, or the latest published release.
+pub(crate) fn pick_release(commits: &[String], wanted: Option<&str>) -> Pick {
+    let selected = match wanted {
+        Some(sha)
+            if commits
+                .iter()
+                .filter(|commit| commit.as_str() == sha)
+                .count()
+                == 1 =>
+        {
+            Some(sha.to_string())
+        }
+        Some(_) => None,
+        None => commits
+            .first()
+            .filter(|sha| commits.iter().filter(|other| *other == *sha).count() == 1)
+            .cloned(),
+    };
+    match selected {
+        Some(sha) => Pick::Picked {
+            sha,
+            rollback_from: None,
+        },
+        None => Pick::Refused {
+            reason: match wanted {
+                Some(sha) => format!("{sha} has no unique published release"),
+                None => "no unique published release is available".to_string(),
+            },
+            last_green: None,
+        },
+    }
+}
+
+/// Public-release equivalent of `run`, requiring no GitHub login.
+pub(crate) fn run_release(
+    lanes: &dyn crate::service::Lanes,
+    sha: Option<&str>,
+) -> Result<Output, CliError> {
+    if let Some(sha) = sha {
+        full_hash(sha).map_err(|why| CliError::Service(format!("deploy pick: {why}")))?;
+    }
+    let commits = lanes
+        .public_yard_releases()
+        .map_err(|error| CliError::Service(format!("deploy pick: {error}")))?;
+    Ok(output(
+        crate::config::YARD_REPO,
+        pick_release(&commits, sha),
+    ))
+}
+
 /// The repo the pick reads: the one named, or yard's own
 /// ([`Config::own_repo`]).
 pub(crate) fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> {

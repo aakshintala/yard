@@ -240,13 +240,13 @@ TOKEN = "/var/lib/yard-worker/worker.token"
 # Stands for deploy/install-update-helper.sh, which has tests of its own.
 INSTALLER = r'''#!/bin/sh
 set -eu
-[ "$*" = "yardd aakshintala/yard" ]
+[ "$*" = "yardd aakshintala/yard release" ]
 R=$YARD_SETUP_TEST_ROOT
 echo "install-update-helper.sh $*" >>"$FAKE_LOG"
 mkdir -p "$R/usr/local/sbin"
 cp "$(dirname "$0")/yard-update.py" "$R/usr/local/sbin/yard-update"
 chmod 755 "$R/usr/local/sbin/yard-update"
-[ -f "$R/etc/yard-update.json" ] || echo '{}' >"$R/etc/yard-update.json"
+[ -f "$R/etc/yard-update.json" ] || echo '{"repo":"aakshintala/yard","source":"release"}' >"$R/etc/yard-update.json"
 for service in yardd yard-runner yard-worker; do
   mkdir -p "$R/etc/systemd/system/$service.service.d"
   : >"$R/etc/systemd/system/$service.service.d/yard-update.conf"
@@ -383,6 +383,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.owner(TOKEN), ("yard-worker:yard-worker", 0o400))
         self.assertIn(self.path(TOKEN).read_text().strip(), self.data()["tokens"])
         self.assertTrue(self.path("/usr/local/sbin/yard-update").exists())
+        self.assertEqual(json.loads(self.path("/etc/yard-update.json").read_text()),
+                         {"repo": "aakshintala/yard", "source": "release"})
         for name in ("yard-update-boot.service", "yard-update.path"):
             self.assertIn(name, self.data()["enabled"])
         self.assertIn("yard-update.path", self.data()["active"])

@@ -31,6 +31,7 @@ mod live_lanes;
 mod outside;
 pub mod owner;
 pub(crate) mod pass;
+mod public_release;
 pub mod quick_check;
 pub(crate) mod reload;
 mod requests;
@@ -779,6 +780,34 @@ impl crate::conductor::Releases for LaneReleases<'_> {
 pub(crate) type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
 
 pub trait Lanes: Send + Sync {
+    /// Published Yard release commits, newest first, read without credentials.
+    fn public_yard_releases(&self) -> Result<Vec<String>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "public releases",
+            operation: "list releases",
+        }))
+    }
+
+    /// Public check-macos verdict for a release commit.
+    fn public_yard_mac_tested(&self, _sha: &str) -> Result<bool, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "public releases",
+            operation: "check macOS",
+        }))
+    }
+    /// Whether deployment-owned files differ between public commits.
+    fn public_yard_paths_changed(
+        &self,
+        _from: &str,
+        _to: &str,
+        _paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "public releases",
+            operation: "compare files",
+        }))
+    }
+
     /// Run one conductor pass over the ticket on this host, through
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;

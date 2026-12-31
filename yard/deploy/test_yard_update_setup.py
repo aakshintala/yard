@@ -144,6 +144,17 @@ class InstallerTests(unittest.TestCase):
                 self.run_script(FAKE_MACHINE="aarch64")
                 self.assertEqual(self.config.read_text(), before)
 
+    def test_release_source_is_written_once_and_existing_config_is_kept(self):
+        self.host("yardd")
+        self.run_script("yardd", "owner/repo", "release")
+        value = json.loads(self.config.read_text())
+        self.assertEqual(value["repo"], "owner/repo")
+        self.assertEqual(value["source"], "release")
+        self.accepted(value, USERS["yard"])
+        before = self.config.read_text()
+        self.run_script("yardd", "other/repo", "ci")
+        self.assertEqual(self.config.read_text(), before)
+
     def test_each_kind_of_host(self):
         for kind in SERVICES:
             with self.subTest(kind=kind):
