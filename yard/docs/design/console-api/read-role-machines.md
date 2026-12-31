@@ -40,9 +40,6 @@ The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*
 A read costs what it returns, not what the store holds (P-9450, t-1189, t-1322).
 Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work.
 Rows a figure counts may add work in proportion, held by a per-row limit: each ticket `GET /api/reports` counts as filed in its range adds at most 8 SQL VM steps.
-`yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets.
-`yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets/tests.rs` holds the Done page to it, an empty last page included.
-`yard/src/service/console/topics/history_cost_tests.rs` holds a ticket's thread list and the needs-you and inbox round alerts to the same bound, and search to the one below.
 
 A thread's stand-up lookup uses an index on its root, and the retired-role read skips historical lane senders on a partial sender index.
 Neither lookup changes which stand-up or retired role is shown (t-2978).
@@ -50,7 +47,6 @@ Neither lookup changes which stand-up or retired role is shown (t-2978).
 A shared-thread reply finds a subscriber's latest relevant ended activation from the thread's subjects and posts, not from unrelated activations.
 An owner-session answer lookup and the search for a later answer seek by subject; polling a kept helper looks up its named job, not ended jobs.
 Role sheets list running activations from a running-only index.
-The 1x and 10x cost tests cover the reply, repeated delivery, kept-helper poll and unrelated job finish, and the idle role's running-jobs read (t-2977).
 These bounds do not change which wait, answer or helper end counts.
 
 The System model measures find matching events by name and time, status costless-job reads exclude checks through a partial index, and a thread's filed-ticket references start with matching activation subjects (t-2616).
@@ -59,7 +55,7 @@ The whole-request history-cost test holds all three against unrelated closed tic
 A build-slot command looks up its own running job by key rather than reading the ticket's ended jobs.
 Its ticket's effective priority reads only that open ticket and the open dependents reachable through dependency edges, including their inherited urgency and red-main or held-release marks.
 Queue refresh still rereads each relevant waiting ticket outside the slot lock, including when a slot becomes free, so priority and host-mark changes retain their ordering.
-A held-ask cost test fixes the answer and measures both unrelated open tickets and ended jobs at 1x and 10x (t-2744); neither may add SELECTs or more than 20% SQL steps.
+With the answer fixed, neither unrelated open tickets nor ended jobs may add SELECTs or more than 20% SQL steps to a held-ask operation.
 
 One ticket's state is kept in the store, not folded from its history on each read (t-2973; [One current state per ticket](../ticket-state.md)).
 The ticket list and page, the thread pages, the phases, round alerts and the dispatcher read it, so one ticket's event count adds nothing to them; the ticket page still returns its timeline from the events.
@@ -89,27 +85,20 @@ Counts, EXISTS and a single `json_extract` value are SQL work, not event content
 `yard query` (`store/search.rs::run_query`) uses a separate connection with its own limiting hooks and is outside this count.
 Do not mix legacy `count_work` hooks and the scoped counter on one connection during a measurement; the old helper's units and limits remain unchanged.
 
-Today the individual-read tests above retain their existing bounds.
 `yard/src/service/console/tests/cost.rs` also measures every real console GET handler, including the owner reader gate and every store connection it opens, at 1x and 10x of each of the four history axes.
 `yard/src/service/console/get.rs` owns the GET inventory and dispatch: the cost fixture exhaustively matches its route enum, so adding a route without a measured case does not compile.
 Fixed-size pages and a fixed session `after` keep returned history bounded; extra cases cover the closed ticket pages (with and without a repo), thread-list filters and search.
-The matrix reports all failing cases together rather than stopping at the first route.
-`store/work/tests.rs` proves the shared, cross-connection and cross-thread instrumentation; write signals also name their tables.
-`yard/src/dispatcher/tests/history_cost.rs` runs a whole dispatcher tick, with the pass it starts, on the same four axes.
 The bound and the one exception list are in `yard/src/testing/history_cost.rs`: an entry names the failing operation, its history axis, the measure that grows (including any GET write) and an open fix ticket.
 An entry must still fail, so a fix removes it; new failures get their own tickets, not silent exemptions.
 Activity selects only the event names its requested view can show, using the `(substr(name, 1), at)` index added by `202612272140_activity_events` and restoring event sequence order before combining rows; its SQL filter and row kinds share one list.
-No entry is listed now, for the console or the dispatcher: one ticket's events have none since its state is kept (t-2973).
-`store/ticket_state/tests.rs` holds one append to the same cost at 400 and 4,000 events.
 A write exception names its table, and another table's write still fails.
 Search retains D-1324-1 below and its existing matching-history and loaded-page tests.
 
 The dispatcher fixture waits for each due fake main-CI read inside the measured tick, so thread scheduling cannot decide whether its fresh-answer queries count; its session-events case forces a pending read before the measured tick, checks that the wait still measures the same work, and compares it with a deliberately stale answer.
-A fresh answer runs `SELECT key, role, opened_at, alert IS NOT NULL, detail FROM conditions ORDER BY opened_at, key` and `SELECT ticket FROM condition_holders WHERE key = ?1 ORDER BY ticket` through `main_answered`; the stale answer omits both prepared SELECTs.
-The closed-ticket tick fixture includes completed closes; the saved-ref cleanup's first run after startup still scans closed tickets, while later ticks read only the newly due window and retry failed deletes (D-2434-3).
+The saved-ref cleanup's first run after startup still scans closed tickets, while later ticks read only the newly due window and retry failed deletes (D-2434-3).
 The spend brake's `repo_spends` still scans its repo's tickets for merged ones and has a separate fix ticket.
 
-The ended-jobs fixture uses check jobs: indexes restrict slot cleanup, live helpers and pending edits to their candidates, seek old outputs by end time, and exclude check jobs from the model-cost read (t-2436).
+Indexes restrict slot cleanup, live helpers and pending edits to their candidates, seek old outputs by end time, and exclude check jobs from the model-cost read (t-2436).
 Old outputs due for deletion and model jobs returned for cost calculations still contribute work.
 
 
@@ -134,7 +123,6 @@ What makes it so:
   The keys, `topic_last.closed_id`, `last_id` and `read_id` are backfilled and kept by post, subscription and read-mark triggers (`202612212011_topic_pages`); channel metadata counts open roots through the partial `(work, root)` index where `closed_id IS NULL`, rather than scanning the channel's closed history.
   Direct rows seek `(direct_role, root)` and batch their ordinary topic payloads; activity reads running activations once and combines live Direct threads with the closed roots those jobs name.
   Mark-all-read visits the live set plus subscribed roots with `last_id > read_id`, deduplicated, so closed-but-behind marks still move and a repeat returns zero.
-  Full-scan reference reads remain test-only, with mixed-store equivalence checks for both pages, unread counters, activity and read marks.
 - `closed_order` (migration `202612302000_closed_order`) holds each closed ticket's repository and last closing-event time by event sequence, or zero without one; triggers maintain it on close, reopen, repository change and late closing events.
   Its global and repository indexes let either Done page seek directly to its rows, independent of other repositories' closed history.
   `events_close` remains for closed-save reads.

@@ -212,7 +212,7 @@ fn migration_on_copy_preserves_existing_data() {
         .unwrap();
     drop(s);
     let s = Store::open(&path, Arc::new(SystemClock)).unwrap();
-    s.conn.execute_batch("DROP TABLE machine_host_capacity; DROP TABLE machine_costs; DROP TABLE machine_runs; DROP TABLE machine_ops; DROP TABLE rented_machines; DELETE FROM migrations WHERE name = '202612311201_rented_machines';").unwrap();
+    s.conn.execute_batch("DROP TABLE machine_host_capacity; DROP TABLE machine_costs; DROP TABLE machine_runs; DROP TABLE machine_ops; DROP TABLE rented_machines; DELETE FROM migrations WHERE name = '202612311202_rented_machines';").unwrap();
     drop(s);
     let s = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
     assert_eq!(s.list_tickets().unwrap().len(), 1);
