@@ -415,7 +415,7 @@ pub enum JobOutput {
 }
 
 /// A diagnosis's verdict, as `diagnose.done` records it: `verdict` is
-/// `confirmed` or `not_found`, and each field the verdict has none of is
+/// `confirmed`, `not_found` or `unreproduced`, and each field the verdict has none of is
 /// absent (`docs/design/review-rounds.md`, section 2a).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
@@ -443,6 +443,16 @@ pub enum Diagnosis {
         written: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         test_patch: Option<String>,
+    },
+    /// The cause was found by reading the code and no attempt made it fail:
+    /// what is wrong and where, why that line gives the reported behaviour,
+    /// and each attempt to reproduce it. `tried` is never empty.
+    Unreproduced {
+        cause: String,
+        file: String,
+        line: u64,
+        explains: String,
+        tried: Vec<String>,
     },
     /// No cause found: what was ruled out, and how. Never empty.
     NotFound { ruled_out: Vec<String> },

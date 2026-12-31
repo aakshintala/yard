@@ -39,7 +39,7 @@ fn each_answer_of_the_command_is_read_and_said_in_one_line() {
     let cases = [
         (
             format!(
-                r#"[ "$*" = "rehearse --config the.toml" ] && [ "$(nice)" = 19 ] || exit 7
+                r#"[ "$*" = "rehearse --config the.toml" ] && [ "$(ps -o nice= -p $$ | tr -d ' ')" = 19 ] || exit 7
                 echo '{{"passed":true,"total_ms":21100,"migration_ms":13900,"steps":[{{"step":"new","ms":1}}],{BACKUP}}}'"#
             ),
             "Rehearsal passed: total 21.1 s, migration 13.9 s, copy.db.zst, 41 min old",

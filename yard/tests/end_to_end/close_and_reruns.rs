@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::RefCell;
+use yard::StoreConfig;
 
 #[test]
 fn adopting_running_build_does_not_read_main_for_a_discarded_brief() {

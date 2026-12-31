@@ -2,6 +2,7 @@
 //! acts on): what it gathers, when it ends and its reminder.
 
 use super::*;
+use crate::StoreConfig;
 use crate::push::notice_for;
 use crate::store::Post;
 

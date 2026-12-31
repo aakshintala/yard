@@ -10,6 +10,7 @@
 //! default VFS also checks the `-shm` file's locks, which a dropped fd on
 //! the database leaves in place, so it would not show the bug.
 
+use crate::StoreConfig;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

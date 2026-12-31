@@ -2,6 +2,7 @@
 //! that names its guards.
 
 use super::*;
+use crate::StoreConfig;
 
 /// t-718: yardd starts with a worker host awaited and a claimed hold in its
 /// store, claimed long enough ago that a live guard would be listed. The worker's first register cannot name its guards,

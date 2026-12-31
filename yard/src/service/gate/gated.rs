@@ -21,7 +21,7 @@ const REMOTE_LOOK: Duration = Duration::from_secs(30);
 ///
 /// Every start, of any kind, reads the ticket's record last, under its
 /// ticket's fence in `starts`, and starts nothing when it shows a park or a
-/// spend stop with no release after it ([`stopped`]).
+/// spend stop with no release after it ([`crate::dispatcher::stopped`]).
 pub struct Gated<'a> {
     pub jobs: &'a dyn JobRunner,
     pub slots: &'a BuildSlots,
@@ -189,9 +189,9 @@ impl Gated<'_> {
             Ok(_) => {}
             Err(error) => return Err(failed(format!("reading the ticket: {error}"))),
         }
-        match self.store.lane_records(ticket) {
-            Ok(events) if stopped(&events).is_none() => Ok(()),
-            Ok(_) => Err(self.lost(ticket)),
+        match self.store.kept_stop(ticket) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("reading the record: {error}"))),
         }
     }
@@ -302,14 +302,13 @@ impl Gated<'_> {
             // A waiter was refused inside its pass, which held its claim: one
             // with no live claim lost its lane, and one that was stopped, held
             // or closed will not ask again.
-            let events = self.store.events(ticket).map_err(reading)?;
             let row = self.store.ticket(ticket).map_err(reading)?;
-            let live = stopped(&events).is_none()
+            let live = self.store.kept_stop(ticket).map_err(reading)?.is_none()
                 && !row.run_mark
                 && !paused.contains_key(&row.repo)
                 && self.store.is_claimed(ticket).map_err(reading)?
                 && !self.store.is_held(ticket).map_err(reading)?
-                && (crate::store::blocker_allows_pass(&events)
+                && (self.store.blocker_allows_pass(ticket).map_err(reading)?
                     || self
                         .store
                         .open_blockers(ticket)

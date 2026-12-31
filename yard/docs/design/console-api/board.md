@@ -141,8 +141,10 @@ A plain `post` by the owner in a thread, after its root, starts only the roles i
    The writer of the post the owner chose with Reply (the stored quote, not a filled-in `reply_to`), when it is a configured role.
 3. **Lead.**
    In a Direct thread, its role.
-   In any other, walk back from the newest post before this one, the root included, to the first that points at a role: a role's post points at its writer; an owner's post at the roles it tagged, else at the role it quoted, and an owner's root at the roles it was sent to.
-   An owner's post that points at nobody is skipped, and so are posts by `yardd`.
+   In any other, walk back from the newest post before this one, the root included, to the first that points at a role.
+   A role's post points at its writer only if it replies to an owner's post, the writer opened the thread or is the root's addressee, or the owner tagged or quoted the writer earlier in the thread (t-3304).
+   An owner's post points at the roles it tagged, else at the role it quoted, and an owner's root at the roles it was sent to.
+   Other role posts and an owner's post that points at nobody are skipped, and so are posts by `yardd`.
 4. **None found**, such as a thread `yardd` opened where no role has posted: the role `yardd` picks ("A reply to `yardd`").
 
 A role whose declared wait is on the owner starts as well, whichever rule applied, and `--fyi` still keeps a role it names from starting.

@@ -29,6 +29,7 @@
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
+use crate::StoreConfig;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -281,7 +282,7 @@ impl Console {
         };
         let path = target.split(['?', '#']).next().unwrap_or("");
         if path == COMMAND {
-            measured.kind("command refused".into());
+            measured.kind_for_now("command refused".into());
         }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.

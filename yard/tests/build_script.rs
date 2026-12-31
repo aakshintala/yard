@@ -13,13 +13,25 @@ const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 /// includes, and one migration, `migration`.
 fn checkout(root: &Path, migration: &str) {
     let testing = root.join("src/testing");
-    let migrations = root.join("src/store/migrations");
+    let store_testing = root.join("store/src/testing");
+    let migrations = root.join("store/src/store/migrations");
     std::fs::create_dir_all(&testing).unwrap();
+    std::fs::create_dir_all(&store_testing).unwrap();
     std::fs::create_dir_all(&migrations).unwrap();
     std::fs::copy(Path::new(CRATE).join("build.rs"), root.join("build.rs")).unwrap();
     std::fs::copy(
+        Path::new(CRATE).join("store/build.rs"),
+        root.join("store/build.rs"),
+    )
+    .unwrap();
+    std::fs::copy(
         Path::new(CRATE).join("src/testing/build_env_allow.rs"),
         testing.join("build_env_allow.rs"),
+    )
+    .unwrap();
+    std::fs::copy(
+        Path::new(CRATE).join("store/src/testing/build_env_allow.rs"),
+        store_testing.join("build_env_allow.rs"),
     )
     .unwrap();
     std::fs::write(migrations.join(format!("{migration}.sql")), "SELECT 1;\n").unwrap();
@@ -75,6 +87,14 @@ fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
         "compiling build.rs failed: {}",
         String::from_utf8_lossy(&compiled.stderr)
     );
+    let store_script = scratch.join("store-build-script");
+    let compiled = hermetic::toolchain_command("rustc")
+        .args(["--edition", "2024", "-o"])
+        .arg(&store_script)
+        .arg(first.join("store/build.rs"))
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{:?}", compiled);
     // The checkout it was compiled in is gone, as a deleted worktree is.
     std::fs::remove_dir_all(&first).unwrap();
 
@@ -89,9 +109,16 @@ fn a_build_script_compiled_in_one_checkout_reads_the_checkout_it_runs_for() {
         "build script failed: {stdout}{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+    let store_ran = hermetic::command(&store_script)
+        .env("CARGO_MANIFEST_DIR", second.join("store"))
+        .env("OUT_DIR", &out_dir)
+        .output()
+        .unwrap();
+    assert!(store_ran.status.success(), "{:?}", store_ran);
+    let stdout = format!("{}{}", stdout, String::from_utf8_lossy(&store_ran.stdout));
     let watched = format!(
         "cargo:rerun-if-changed={}",
-        second.join("src/store/migrations").display()
+        second.join("store/src/store/migrations").display()
     );
     assert!(stdout.contains(&watched), "{stdout}");
     // The stamp and the watched git paths are the second checkout's.

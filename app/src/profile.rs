@@ -2,7 +2,6 @@
 //! the day it ends, for the About sheet and Home's warning (yard/docs/design/app.md, Install).
 
 use std::path::PathBuf;
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::LocalTime;
@@ -218,14 +217,6 @@ fn format_day(t: LocalTime) -> String {
 }
 
 /// Now, in milliseconds since 1970 UTC.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn now_ms() -> i64 {
-    // `SystemTime::now` panics in a browser.
-    js_sys::Date::now() as i64
-}
-
-/// Now, in milliseconds since 1970 UTC.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

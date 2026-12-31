@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{Shared, on_worker};
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::slots;

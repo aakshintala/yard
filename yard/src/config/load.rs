@@ -786,6 +786,15 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            if let Some(check) = repo
+                .linux_checks
+                .iter()
+                .find(|check| repo.mac_checks.contains(check))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] check {check:?} is in both linux_checks and mac_checks"
+                )));
+            }
             if repo.no_ci && config.service.own_repo.as_deref() == Some(name.as_str()) {
                 return Err(serde::de::Error::custom(format!(
                     "`no_ci` on {name}: yard deploys itself from it, and picks a commit by its finished CI run"
