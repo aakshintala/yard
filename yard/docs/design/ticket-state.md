@@ -235,6 +235,7 @@ switch the version and commit. A direct command never rebuilds: on either
 version mismatch it refuses state access and says to start `yardd`. Normal
 reads never repair or write state. This lets an older build rebuild derived
 state when going back a build. A same-version restart does not replay histories.
+Version 2 rebuilds version 1's kept last records after `notice.sent` became an annotation, so a notice cannot hide an open park (t-3203).
 The migration only adds tables and indexes; the event log is never changed.
 Document and test restore/downgrade before shipping the migration.
 

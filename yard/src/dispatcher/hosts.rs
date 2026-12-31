@@ -155,7 +155,8 @@ pub fn apply_review_job_cap(shared: &Shared) {
 /// this process and always can; any other needs its worker connected. A
 /// host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
-    config.hosts.contains_key(host) && (!config.remote(host) || shared.workers.get(host).is_some())
+    config.hosts.get(host).is_some_and(|h| h.rented.is_none())
+        && (!config.remote(host) || shared.workers.get(host).is_some())
 }
 
 /// The tickets with a model job holding a job slot on any host, the review

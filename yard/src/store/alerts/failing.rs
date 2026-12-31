@@ -120,7 +120,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.joined(|| {
             let line =
-                self.keeping_hosts_of(crate::store::commitments::YARDD, || self.redacted(line));
+                self.keeping_hosts_of(crate::store::commitments::YARDD, || self.redacted(line))?;
             self.conn.execute(
                 "INSERT INTO alert_work (alert, work, line, at) VALUES (?1, ?2, ?3, ?4)",
                 params![alert.id, work, line, self.now().0],

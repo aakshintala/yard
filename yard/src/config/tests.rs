@@ -455,6 +455,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             jobs: None,
             reserve: BTreeMap::new(),
             worker_token: None,
+            rented: None,
             disks: Vec::new(),
             min_avail_mem_pct: 10,
             max_mem_pressure: None,
