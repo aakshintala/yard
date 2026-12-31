@@ -3,10 +3,10 @@
 `yard job end` reads its form once, including from stdin, and asks yardd again in two cases, with a line on stderr per retry.
 When yardd is unreachable: after 1 second, doubling the pause, for at most 60 seconds in all.
 When yardd answers `deploying` (docs/design/worker.md, section 9a): after 1 second, doubling to at most 10 seconds, for as long as that is the answer; the 60 seconds start again after each such answer, since yardd may restart in between.
-yardd gives `yard job end` that answer until the deploy is kept (t-2413).
+yardd gives `yard job end` that answer until the deploy is kept.
 Other errors are returned at once; when the limit runs out the last unreachable error is returned.
 An identical repeat for the same job, outcome and JSON form returns the recorded handoff without another write; a different outcome or form is refused.
-`yard slot run` also retries `deploying` at take and claim within its normal wait cap, naming the deploy on exit 75 if the cap runs out (t-3050; worker.md section 9a).
+`yard slot run` also retries `deploying` at take and claim within its normal wait cap, naming the deploy on exit 75 if the cap runs out (worker.md section 9a).
 Other commands print a `deploying` refusal and exit 30.
 
 1. Single writer.
@@ -49,7 +49,7 @@ Other commands print a `deploying` refusal and exit 30.
     Before a build job starts, the conductor has `Git::commit_patch` commit a diagnosis's `test_patch` by itself; it adds nothing when the patch is committed already, a patch that does not apply parks `job_failed`, and the commit is saved to the wip ref with its own `wip.saved` or `wip.failed`, appended at once, before the job starts (review-rounds.md, section 2e).
     Before the first build job of a step and ticket revision, the conductor appends `build.baseline` with payload `{"head": <worktree head>}`; its attempts share that head.
     A `questions.start_head` recorded before the questions job supplies that baseline when its `wip.saved` holds a different commit, so questions work counts; an unchanged questions job does not make a clean refresh count.
-    A clean worktree at that head parks `nothing_built`, while a new head or changed files count as work (pipeline.md, D-1302-1).
+    A clean worktree at that head parks `nothing_built`, while a new head or changed files count as work (pipeline.md).
     A legacy job with no baseline event retains the earlier recovery rule.
     A build job that succeeded with no `build.done`, in a record from before this rule, is taken as the build: the build step starts no job, and like the fix step commits the worktree when it changed or else records the worktree's head (#97).
 12. `GitHub::open_pr` is idempotent by repo and branch: an adapter returns the branch's open PR when there is one.

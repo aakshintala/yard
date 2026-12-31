@@ -1,6 +1,6 @@
 ## Role placement records
 
-Ticket t-2832 implements the storage foundation of `design/role-machines.md` section 1, not remote execution.
+The storage foundation in `design/role-machines.md` section 1 does not itself enable remote execution.
 `[roles.<name>] host` defaults to `[service] host`.
 An explicit host must be configured; a different machine is refused until the remaining role-machine tickets and the selected tool's role support land.
 No fallback host or additional account access is granted.
@@ -14,7 +14,7 @@ No fallback host or additional account access is granted.
 - Store placement mutation gates require the resolved owner/admin actor, independently of identity-enforcement mode.
   A role cannot change its own default or override.
   The initial override gate refuses an already placed subject, which only a move changes (below).
-  A default chosen by command (t-3058) outlives reloads and restarts until `[roles.<name>] host` itself changes: `role_defaults.configured` holds the config's last value.
+  A default chosen by command outlives reloads and restarts until `[roles.<name>] host` itself changes: `role_defaults.configured` holds the config's last value.
 - Before calling the runner, the engine records `role_routes`: job key, host, generation, account, runner identity (the local socket) and a content revision of that account mapping.
   A route, and the placement snapshot of a row that has one, cannot be updated; a finished move re-places queued rows.
   New launches refuse a changed account/runner or a saved nonlocal host rather than redirecting the job.
@@ -26,8 +26,7 @@ No fallback host or additional account access is granted.
 
 ### Role machine reads
 
-Ticket t-3059 adds read-only machine projections without enabling remote placement.
-Existing JSON envelopes and fields remain; `machines` is additive.
+`machines` is additive; existing JSON envelopes and fields remain.
 Role list/detail and `yard role list/show` separate `default_host`, saved `placements` and queued/running `active` activations.
 `placements` includes only threads with queued/running work or a pending move, looked up from that current work through indexed reads, never by scanning historical placements.
 An idle thread's saved override remains available in its thread read.
@@ -56,7 +55,6 @@ Historical projection `last_seen` is null when no heartbeat is available; connec
 
 ### Placement commands and moves
 
-Ticket t-3058.
 Each needs the owner or admin under every `enforce` value; the store checks the actor again.
 Any host but `[service] host` is refused: "remote role placement is not enabled; no fallback host is chosen".
 
@@ -82,7 +80,7 @@ Any host but `[service] host` is refused: "remote role placement is not enabled;
 
 ## Provisioned target role runners
 
-Ticket t-2833 adds an opt-in `[role.target]` boundary; absent keeps the existing local runner and shared-account paths unchanged.
+The `[role.target]` boundary is opt-in; when absent, the local runner and shared-account paths remain in use.
 Remote placement is still refused until the remaining role-machine tickets and chosen harness support land.
 
 - `deploy/provision-role.py` runs only as machine administrator.
@@ -103,11 +101,11 @@ Remote placement is still refused until the remaining role-machine tickets and c
 - A target runner answers `tool` for its route's key.
   `JobRunner::target_tool(key, harness, program)` returns none for a local job; for a placed one it returns the route's host, account and policy digest with the runner's `ToolReport` (installed, login, and `version`: the first line of `--version`, absent when it cannot be read).
   A failure to ask is an error, never a fallback to yardd's own tools.
-  Activation start holds on it (t-2836), and on `login_unread`: the tool has a login status command that could not start or did not finish.
+  Activation start holds on it, and on `login_unread`: the tool has a login status command that could not start or did not finish.
   A tool with no such command reports neither.
 - A placed role session's `yard slot take`, `waited` and `free` are accepted only under its route-bound token, for its own route key, on its route's host (role-machines.md section 8).
   Its job environment holds `YARD_SLOT_JOB`, which `yard slot run` reads when `YARD_JOB` is unset.
-  Its `free` is a live command, not the retired helper's cleanup grant (t-2836).
+  Its `free` is a live command, not the retired helper's cleanup grant.
 - A separate root provisioner installs immutable bundles under the protected policy root, in `<digest>/settings.json` and `<digest>/system.md`.
   Digest is lowercase SHA-256 of each file's u64 big-endian byte length then bytes, settings first.
   The runner requires root-owned, non-group/world-writable, non-symlink files and ancestors and checks the bytes against the ordered digest at launch.
@@ -116,7 +114,7 @@ Remote placement is still refused until the remaining role-machine tickets and c
 
 ## Route-bound role CLI relay
 
-Ticket t-2834 adds the transport and grant for `design/role-machines.md` section 3; t-3254 opens these relays before a remote launch and again after a lost link.
+The transport and grant follow `design/role-machines.md` section 3; relays open before a remote launch and again after a lost link.
 Remote placement stays refused.
 Legacy local and shared-account launches do not use them.
 
@@ -126,7 +124,6 @@ Legacy local and shared-account launches do not use them.
   Relay issuance/use requires enforcement on, a matching live job, persisted placement/route and unchanged administrator account mapping.
   Stop revokes activation relay tokens immediately; helpers have separate job-bound tokens, with kept helpers independent of their parent's lifetime.
   A changed placement generation or mapping invalidates the old grant; a new token cannot renew a different route.
-  No schema migration is needed.
   The existing slot-guard cleanup exception also applies on the attested relay: a retired helper token may only free that helper's own slots, with enforcement on and the same live registered host link, uid and unchanged route/mapping.
   It grants no reads, takes or other commands.
   Direct transports never accept this exception for relay scope.
@@ -160,7 +157,7 @@ Legacy local and shared-account launches do not use them.
 
 ## Starting a placed role
 
-Ticket t-3254 joins the relay and the lifecycle transport to the ordinary start path (`design/role-machines.md`, section 2, "As built").
+The relay and lifecycle transport join the ordinary start path (`design/role-machines.md`, section 2, "As built").
 
 - `[roles.<name>.machines.<host>]` in `yard.toml` holds `account`, `uid`, `runner` and `policy_digest`, all required, for each other host.
   Only the administrator writes it.
@@ -186,7 +183,7 @@ Ticket t-3254 joins the relay and the lifecycle transport to the ordinary start 
 
 ## Route-bound role lifecycle transport
 
-Ticket t-3024 adds slice 1 of the lifecycle work in `design/role-machines.md` sections 2 and 5.
+The lifecycle transport follows `design/role-machines.md` sections 2 and 5.
 Remote placement is still disabled.
 The role router accepts saved remote routes, which the service supplies as "Starting a placed role" above says.
 Local marks without a remote route retain their existing direct socket/shared-account behaviour.
@@ -217,7 +214,7 @@ Local marks without a remote route retain their existing direct socket/shared-ac
   Under `role_call`, `send.text` is a JSON-encoded `[delivery_id, text]` envelope; the positive delivery ID is the store send row ID, scoped to the immutable job key.
   Unidentified remote sends are refused.
   Lane and local socket send framing is unchanged.
-  Ticket t-3026 adds worker receipts under `role-deliveries/<job-key>/`: `<delivery-id>.json` durably binds the full route and exact text before any supervisor post; the service link is checked before creating that claim, not between the claim and its post.
+  Worker receipts under `role-deliveries/<job-key>/` durably bind the full route and exact text in `<delivery-id>.json` before any supervisor post; the service link is checked before creating that claim, not between the claim and its post.
   A claimed send completes the post even if the service link drops or is replaced.
   `<delivery-id>.ack` is atomically published and synced before the service reply.
   Another message or route for an existing ID is refused.
@@ -232,7 +229,7 @@ Local marks without a remote route retain their existing direct socket/shared-ac
   Lane and local activation sends still clear `sending` on `HostDown`; completion answers them `ended`, leaving undelivered notes for the next author-side brief.
   Public delivery stays pending until a receipt is available; richer machine/uncertainty labels remain ticket 6 work.
   Remote placement remains disabled.
-- Ticket t-3025 adds route-scoped reconnect inventory.
+- Reconnect inventory is route-scoped.
   `role_inventory {id, key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot enumerate another route or the lane runner.
   The service recovers each known job from its durable launch mark, including after a lost launch reply.
   A missing host/runner is an error, never a null inventory or permission to start a replacement.
@@ -244,6 +241,5 @@ Local marks without a remote route retain their existing direct socket/shared-ac
   Only known-zero failed starts advance that host's streak.
   Queued work on another host is not held, and running work is still reconciled.
   Existing explicit resume, successful reload and service restart clear the holds; `yard activation resume --host` clears one.
-- Durable message acknowledgement reconciliation is built by t-3026 as described above.
-  CLI relay installation/reinstallation remains outstanding.
+- CLI relay installation/reinstallation remains outstanding.
   Remote scheduling and user-visible placement controls remain disabled until the remaining prerequisites land; these internal recovery paths do not enable remote starts.
