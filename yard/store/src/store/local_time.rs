@@ -5,6 +5,7 @@
 //! Edit it for: The form a printed time takes, or how a typed local time is
 //! read.
 
+use super::StoreError;
 use super::commitments::{format_at, parse_at};
 use crate::values::ids::Timestamp;
 
@@ -30,26 +31,81 @@ pub fn shown_trigger(stored: &str) -> String {
 /// clocks read it: the first when they read it twice, none when they skip it
 /// going forward.
 pub fn instant_of(wall: Timestamp) -> Option<Timestamp> {
+    instants_of(wall).first().map(|at| Timestamp(*at))
+}
+
+/// Every instant the zone's clocks read `wall` at, earliest first: two in a
+/// repeated hour, none in a skipped one.
+fn instants_of(wall: Timestamp) -> Vec<i64> {
     let offset = |at: i64| local(Timestamp(at)).tm_gmtoff * 1000;
     // The offsets in force around it: a day either side is past any change.
-    [offset(wall.0 - DAY_MS), offset(wall.0 + DAY_MS)]
+    let mut ats: Vec<i64> = [offset(wall.0 - DAY_MS), offset(wall.0 + DAY_MS)]
         .into_iter()
         .filter_map(|ahead| {
             let at = wall.0 - ahead;
             (offset(at) == ahead).then_some(at)
         })
-        .min()
-        .map(Timestamp)
+        .collect();
+    ats.sort_unstable();
+    ats.dedup();
+    ats
 }
 
-/// `at:YYYY-MM-DDTHH:MM`, with no `Z`, as the stored `at:...Z` of that time
-/// in the zone; none for any other writing. `Err` for a time the clocks
-/// skip.
-pub(super) fn typed_at(written: &str) -> Option<Result<String, &str>> {
+/// The zone's short name at `at`, the last word `shown_at` prints.
+fn zone_name(at: i64) -> String {
+    shown_at(Timestamp(at))
+        .rsplit(' ')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The wall clock a typed time names, and the zone its printed form names:
+/// `YYYY-MM-DDTHH:MM` (no zone, read in the owner's zone) or
+/// `YYYY-MM-DD H:MM am|pm ZONE` as `shown_at` prints a time. None for any
+/// other writing.
+fn wall_of(time: &str) -> Option<(Timestamp, Option<&str>)> {
+    if !time.contains(' ') {
+        return Some((parse_at(&format!("{time}Z"))?, None));
+    }
+    let parts: Vec<&str> = time.split(' ').collect();
+    let [date, clock, half, zone] = parts[..] else {
+        return None;
+    };
+    let (hour, minute) = clock.split_once(':')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(hour) || minute.len() != 2 || !digits(minute) {
+        return None;
+    }
+    let hour: i64 = hour.parse().ok().filter(|hour| (1..=12).contains(hour))?;
+    let hour = hour % 12
+        + match half {
+            "am" => 0,
+            "pm" => 12,
+            _ => return None,
+        };
+    let wall = parse_at(&format!("{date}T{hour:02}:{minute}Z"))?;
+    Some((wall, Some(zone)))
+}
+
+/// `at:YYYY-MM-DDTHH:MM`, with no `Z`, or `at:YYYY-MM-DD H:MM am|pm ZONE` as
+/// text shows it, as the stored `at:...Z` of that time in the zone; none for
+/// any other writing. A printed zone must be the zone's name at that time,
+/// else the trigger is refused. A time the clocks skip is refused too.
+pub(super) fn typed_at(written: &str) -> Option<Result<String, StoreError>> {
     let time = written.strip_prefix("at:")?;
-    let wall = parse_at(&format!("{time}Z"))?;
-    Some(match instant_of(wall) {
-        Some(at) => Ok(format!("at:{}", format_at(at))),
-        None => Err(time),
+    let (wall, zone) = wall_of(time)?;
+    let instants = instants_of(wall);
+    if instants.is_empty() {
+        return Some(Err(StoreError::SkippedTime(time.to_string())));
+    }
+    let at = match zone {
+        // Of a repeated hour, the pass whose zone name is printed.
+        Some(zone) => instants.into_iter().find(|at| zone_name(*at) == zone),
+        None => instants.first().copied(),
+    };
+    Some(match at {
+        Some(at) => Ok(format!("at:{}", format_at(Timestamp(at)))),
+        None => Err(StoreError::BadTrigger(written.to_string())),
     })
 }

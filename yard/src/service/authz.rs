@@ -1020,7 +1020,9 @@ pub(crate) fn authorize(
                 });
                 if !named {
                     refuse(&format!(
-                        "get a GitHub token for {repo}: role is not named for this repo"
+                        "get a GitHub token for {repo}: role is not named for this repo; a \
+                         public repo can be read without a token, for example with `curl \
+                         https://api.github.com/repos/<owner>/<name>`"
                     ))
                 } else if *workflows && !holds_workflows(config, role) {
                     refuse("get a GitHub token with `workflows`: it needs the `workflows` grant")
