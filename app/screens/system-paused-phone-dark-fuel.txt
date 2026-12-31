@@ -28,15 +28,17 @@ system-panel "" 0 219 390 229 bg=#000000 ink=#e0e0e0 label="Fuel"
 - "Fuel" 16 239 28 21 bg=#000000 ink=#e0e0e0
 - "0 of 2 run out before their reset" 52 244 322 12 bg=#000000 ink=#e0e0e0
 - "Claude" 16 268 358 12 bg=#000000 ink=#e0e0e0
-- "Weekly" 16 292 46 20 bg=#000000 ink=#e0e0e0
-- "resets Mon 09:00" 72 296 92 12 bg=#000000 ink=#e0e0e0
-- "58% left" 16 328 44 12 bg=#000000 ink=#e0e0e0
-- "lasts, 18% to spare" 70 328 98 12 bg=#000000 ink=#e0e0e0
+- "Weekly" 28 292 46 20 bg=#000000 ink=#e0e0e0
+- "resets Mon 09:00" 84 296 92 12 bg=#000000 ink=#e0e0e0
+- "58% left" 28 328 44 12 bg=#000000 ink=#40e080
+- "9% a day" 82 328 49 12 bg=#000000 ink=#e0e0e0
+- "lasts, 18% to spare" 141 328 98 12 bg=#000000 ink=#e0e0e0
 - "Codex" 16 352 358 12 bg=#000000 ink=#e0e0e0
-- "Weekly" 16 376 46 20 bg=#000000 ink=#e0e0e0
-- "resets Fri 00:00" 72 380 82 12 bg=#000000 ink=#e0e0e0
-- "44% left" 16 412 44 12 bg=#000000 ink=#e0e0e0
-- "lasts, 32% to spare" 70 412 100 12 bg=#000000 ink=#e0e0e0
+- "Weekly" 28 376 46 20 bg=#000000 ink=#e0e0e0
+- "resets Fri 00:00" 84 380 82 12 bg=#000000 ink=#e0e0e0
+- "44% left" 28 412 44 12 bg=#000000 ink=#40e080
+- "6% a day" 82 412 49 12 bg=#000000 ink=#e0e0e0
+- "lasts, 32% to spare" 141 412 100 12 bg=#000000 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0

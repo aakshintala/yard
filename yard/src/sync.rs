@@ -54,8 +54,9 @@ pub(crate) struct Polled {
     pub(crate) quiet: Vec<TicketId>,
 }
 
-/// Text as it reads once it has gone through the redactor.
-pub(crate) type Clean<'a> = &'a dyn Fn(&str) -> String;
+/// Text as it reads once it has gone through the redactor; an error when it
+/// could not be cleaned, which stops the sync before it writes.
+pub(crate) type Clean<'a> = &'a dyn Fn(&str) -> Result<String, PortError>;
 
 /// Read `repo`'s issues changed since the last poll and bring each into
 /// the store; then end every `issue` hold of `repo` whose issue closed.
@@ -206,7 +207,7 @@ fn redact_issue(
     let Some(before) = store.published(ticket.id)? else {
         return Ok(());
     };
-    let (title, body) = (clean(&before.title), clean(&before.body));
+    let (title, body) = (clean(&before.title)?, clean(&before.body)?);
     if title == before.title && body == before.body {
         return Ok(());
     }
@@ -451,8 +452,8 @@ fn ticketed(
         }
     }
     let before = store.published(id)?.unwrap_or_else(|| published(&ticket));
-    let title_edited = edited(&issue.title, &before.title, clean);
-    let body_edited = edited(&issue.body, &before.body, clean);
+    let title_edited = edited(&issue.title, &before.title, clean)?;
+    let body_edited = edited(&issue.body, &before.body, clean)?;
     let edited = title_edited || body_edited;
     if edited && !closed && store.is_untriaged(id)? {
         // Only the field that changed on GitHub is taken: the other keeps
@@ -913,8 +914,8 @@ fn keep_replaced(
 /// yard last wrote `before`: it is neither `before` nor `clean(before)`, the
 /// form the redactor writes it in. yard's own redaction is not an edit
 /// (move.md, section 5).
-fn edited(text: &str, before: &str, clean: Clean<'_>) -> bool {
-    text != before && text != clean(before)
+fn edited(text: &str, before: &str, clean: Clean<'_>) -> Result<bool, PortError> {
+    Ok(text != before && text != clean(before)?)
 }
 
 /// What `issue` holds, for an issue yard filed and did not record: the
@@ -951,11 +952,11 @@ fn write_back(
     clean: Clean<'_>,
 ) -> Result<(), SyncError> {
     let mut write = IssueWrite::default();
-    let title = clean(&ticket.title);
+    let title = clean(&ticket.title)?;
     if issue.title != title {
         write.title = Some(title);
     }
-    let body = clean(&ticket.body);
+    let body = clean(&ticket.body)?;
     if issue.body != body {
         write.body = Some(body);
     }
@@ -1145,13 +1146,13 @@ fn publish_changes(
         let mut replaced_on_github = false;
         if now.title != before.title {
             write.title = Some(now.title.clone());
-            replaced_on_github |= edited(&remote.issue.title, &before.title, clean)
-                && remote.issue.title != clean(&now.title);
+            replaced_on_github |= edited(&remote.issue.title, &before.title, clean)?
+                && remote.issue.title != clean(&now.title)?;
         }
         if now.body != before.body {
             write.body = Some(now.body.clone());
-            replaced_on_github |= edited(&remote.issue.body, &before.body, clean)
-                && remote.issue.body != clean(&now.body);
+            replaced_on_github |= edited(&remote.issue.body, &before.body, clean)?
+                && remote.issue.body != clean(&now.body)?;
         }
         if replaced_on_github {
             if store.is_untriaged(ticket.id)? {

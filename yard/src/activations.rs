@@ -167,8 +167,8 @@ fn end_if_over(
     let stop = row.stop_requested_at.is_some();
     let handle = handle(jobs, row)?;
     let state = match (&handle, stop) {
-        (Some(handle), false) => jobs
-            .wait_for(handle, Duration::ZERO)
+        (Some(handle), false) => store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .map_err(|error| error.to_string())?,
         _ => None,
     };
@@ -181,7 +181,7 @@ fn end_if_over(
         // before this run of yardd: the restart ended it, not the role
         // (D-1114-1, 2). One cut while yardd stays up is a real failure.
         (false, Some(JobState::Failed), Some(handle)) => {
-            let (read, cut) = read_cut(jobs, handle)?;
+            let (read, cut) = read_cut(store, jobs, handle)?;
             let timed_out = read.0.log.as_deref().is_some_and(log_timed_out);
             ended = Some(read);
             match timed_out {
@@ -231,8 +231,8 @@ fn end_if_over(
         && store
             .stopped_by_move(row.id)
             .map_err(|error| error.to_string())?
-        && jobs
-            .wait_for(handle, Duration::ZERO)
+        && store
+            .heed_remover(jobs.wait_for(handle, Duration::ZERO))
             .map_err(|error| error.to_string())?
             .is_none()
     {
@@ -243,7 +243,7 @@ fn end_if_over(
     }
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
-        (None, Some(handle)) => read(jobs, handle)?,
+        (None, Some(handle)) => read(store, jobs, handle)?,
         (None, None) => (start_failure::ended(config, row.id), None),
     };
     // A compaction that `restore` did not record, whatever else ended the
@@ -296,8 +296,12 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
 /// What the job reported: its log, its total and its usage; and the
 /// compactions its session showed, from the harness's own transcript or
 /// stream, else from the count in its record.
-fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
-    read_cut(jobs, handle).map(|(read, _)| read)
+fn read(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    handle: &JobHandle,
+) -> Result<(Ended, Option<u32>), String> {
+    read_cut(store, jobs, handle).map(|(read, _)| read)
 }
 
 /// Whether `row` started before the newest run of `yardd` did and this run
@@ -316,10 +320,13 @@ fn found_at_start(store: &Store, row: &Activation) -> Result<bool, String> {
 
 /// [`read`], and whether the job was cut short with no end recorded.
 fn read_cut(
+    store: &Store,
     jobs: &dyn JobRunner,
     handle: &JobHandle,
 ) -> Result<((Ended, Option<u32>), bool), String> {
-    let result = jobs.result(handle).map_err(|error| error.to_string())?;
+    let result = store
+        .heed_remover(jobs.result(handle))
+        .map_err(|error| error.to_string())?;
     let seen = match jobs.compactions_confirmed(handle, true) {
         Ok(Some(seen)) => Some(seen),
         Ok(None) => result.usage.compactions,
