@@ -291,11 +291,11 @@ The fix-CI brief differs from the review-findings fix brief in what it is given 
 
 - Given: the failed jobs, each failing test by full identity, an excerpt of each selected job's log, the file of whole logs, and the verdict's list of new failures.
   The brief carries the excerpts and the file carries every selected job's whole log, under a line naming the job (t-3306).
-  Logs that fit 50,000 bytes together stay whole; otherwise the excerpts, their headings and left-out markers included, share that limit over all jobs.
-  Lines are taken a kind at a time over all the logs: surviving mutants, panic and assertion lines with their compared values, the rest of their messages, failed tests, last lines, errors.
-  So a job's context never displaces another's assertion.
+  The logs' part of the brief, headings, fences and left-out markers included, is at most 50,000 bytes over all jobs; logs that fit it together stay whole.
+  Otherwise lines are taken a kind at a time over all the logs: panic and assertion lines with their compared values, surviving mutants, the rest of the messages, failed tests, last lines, errors.
+  A panic or assertion line, its first message line and its compared values are never cut, unless those lines alone pass the limit: then each long one keeps both ends, at least 300 bytes, and the file holds it whole.
+  A further message line is whole or left out, and any other line is cut to 2,000 bytes, keeping both ends.
   Mutant lines past the limit are counted as only in the file, as is a job no line of which fits.
-  An assertion or message line is kept whole up to 8,000 bytes, less when there are many (at least 300), and a cut line keeps both ends; any other line, 2,000.
   The runner writes the file in the job's directory on the job's host and names it in the brief.
   A host that can't be sent it says the log is not available, and the job still runs; a log past the 16 MiB a host is sent is named as missing.
   main's failures are not its business: the verdict already left them out.

@@ -2,18 +2,17 @@
 //! holds the whole of it (`docs/design/ci-throughput.md` section 3).
 //! Edit it when what the brief keeps of a log changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ports::github::FailedLog;
 
 /// The bytes of log excerpt a brief carries, over all its jobs: their lines,
-/// their headings and the markers of what is left out.
+/// their headings and fences, and the markers of what is left out.
 const EXCERPTS_BYTES: usize = 50_000;
 /// The longest line of context an excerpt keeps whole.
 const LINE_BYTES: usize = 2_000;
-/// The longest line of an assertion it keeps whole, and the least such a line
-/// is cut to when there are many. A cut line keeps both its ends.
-const ASSERTION_BYTES: usize = 8_000;
+/// The least an assertion line is cut to, which only happens when the
+/// assertions alone pass the limit. A cut line keeps both its ends.
 const ASSERTION_LEAST: usize = 300;
 /// The last lines of a log, always worth keeping.
 const LAST_LINES: usize = 40;
@@ -39,8 +38,8 @@ pub(super) fn file(logs: &[FailedLog]) -> (String, Vec<&str>) {
 }
 
 /// The kinds of line an excerpt keeps, the first the most wanted.
-const MUTANT: usize = 0;
-const ASSERTION: usize = 1;
+const ASSERTION: usize = 0;
+const MUTANT: usize = 1;
 const MESSAGE: usize = 2;
 const KINDS: usize = 6;
 
@@ -56,10 +55,14 @@ fn wanted(lines: &[&str]) -> [Vec<usize>; KINDS] {
     };
     let (mut assertion, mut message) = (Vec::new(), Vec::new());
     for (at, line) in lines.iter().enumerate() {
-        if !has(
-            line,
-            &["panicked at", "panicked:", "assertion", "AssertionError"],
-        ) {
+        let heads = [
+            "panicked at",
+            "panicked:",
+            "assertion `",
+            "assertion failed",
+            "AssertionError",
+        ];
+        if !has(line, &heads) {
             continue;
         }
         assertion.push(at);
@@ -75,8 +78,8 @@ fn wanted(lines: &[&str]) -> [Vec<usize>; KINDS] {
         }
     }
     [
-        found(&["MISSED "], 0),
         assertion,
+        found(&["MISSED "], 0),
         message,
         found(&["FAILED", "FAIL [", "TIMEOUT"], 0),
         (lines.len().saturating_sub(LAST_LINES)..lines.len())
@@ -96,25 +99,63 @@ fn cut(line: &str, most: usize) -> String {
     format!("{} [... line cut ...] {}", &line[..head], &line[tail..])
 }
 
-/// What the brief shows of each of `logs`, in order: every log whole when all
-/// of them fit. Otherwise lines are taken a kind at a time over all the logs,
-/// so no job's context is kept before another's assertion: surviving mutants,
-/// panics and assertions, the rest of their messages, failed tests, last
-/// lines and errors. `None` for a log none of whose lines fit.
-pub(super) fn excerpts(logs: &[FailedLog]) -> Vec<Option<String>> {
-    if logs.iter().map(|log| log.log.len()).sum::<usize>() <= EXCERPTS_BYTES {
-        return logs.iter().map(|log| Some(log.log.clone())).collect();
+/// One job's part of the brief.
+fn section(job: &str, excerpt: &str) -> String {
+    let output = match excerpt.trim().is_empty() {
+        true => "(GitHub no longer has this log)",
+        false => excerpt,
+    };
+    format!("\n### {job}\n\n```text\n{output}\n```\n")
+}
+
+/// The brief's part for each of `logs`, in order, in at most
+/// [`EXCERPTS_BYTES`]. Every log is whole when all of them fit. Otherwise
+/// lines are taken a kind at a time over all the logs: panics and assertions,
+/// surviving mutants, the rest of the messages, failed tests, last lines and
+/// errors. An assertion line is cut only when the assertions alone do not fit.
+pub(super) fn sections(logs: &[FailedLog]) -> String {
+    let heading = |log: &FailedLog| HEADING_BYTES + log.job.len();
+    let whole: usize = logs.iter().map(|log| heading(log) + log.log.len()).sum();
+    if whole <= EXCERPTS_BYTES {
+        return logs.iter().map(|log| section(&log.job, &log.log)).collect();
     }
     let lines: Vec<Vec<&str>> = logs.iter().map(|log| log.log.lines().collect()).collect();
     let wanted: Vec<_> = lines.iter().map(|lines| wanted(lines)).collect();
-    let assertions: usize = wanted.iter().map(|kinds| kinds[ASSERTION].len()).sum();
-    let assertion_bytes =
-        (EXCERPTS_BYTES / 2 / assertions.max(1)).clamp(ASSERTION_LEAST, ASSERTION_BYTES);
+    // The note of the jobs with no room.
+    let mut used = HEADING_BYTES;
+    // A log GitHub no longer has still takes its heading.
+    let empty: Vec<bool> = logs
+        .iter()
+        .zip(&lines)
+        .map(|(log, lines)| {
+            let fits = lines.is_empty() && used + heading(log) <= EXCERPTS_BYTES;
+            if fits {
+                used += heading(log);
+            }
+            fits
+        })
+        .collect();
+    let (mut count, mut bytes) = (0, used);
+    for (at, kinds) in wanted.iter().enumerate() {
+        let assertions: BTreeSet<usize> = kinds[ASSERTION].iter().copied().collect();
+        if !assertions.is_empty() {
+            bytes += heading(&logs[at]) + MARKER_BYTES;
+        }
+        count += assertions.len();
+        bytes += assertions
+            .iter()
+            .map(|&line| lines[at][line].len() + 1 + MARKER_BYTES)
+            .sum::<usize>();
+    }
+    let assertion_bytes = match bytes <= EXCERPTS_BYTES {
+        true => usize::MAX,
+        false => (EXCERPTS_BYTES / 2 / count.max(1)).max(ASSERTION_LEAST),
+    };
     let mut kept: Vec<BTreeMap<usize, String>> = vec![BTreeMap::new(); logs.len()];
-    let mut used = 0;
     for kind in 0..KINDS {
         let most = match kind {
-            ASSERTION | MESSAGE => assertion_bytes,
+            ASSERTION => assertion_bytes,
+            MESSAGE => usize::MAX,
             _ => LINE_BYTES,
         };
         // Each log's next line in turn, so none takes a kind's whole room.
@@ -130,7 +171,7 @@ pub(super) fn excerpts(logs: &[FailedLog]) -> Vec<Option<String>> {
                 let line = cut(lines[log][at], most);
                 let mut cost = line.len() + 1;
                 if kept[log].is_empty() {
-                    cost += HEADING_BYTES + logs[log].job.len() + MARKER_BYTES;
+                    cost += heading(&logs[log]) + MARKER_BYTES;
                 }
                 if at == 0 || !kept[log].contains_key(&(at - 1)) {
                     cost += MARKER_BYTES;
@@ -142,40 +183,46 @@ pub(super) fn excerpts(logs: &[FailedLog]) -> Vec<Option<String>> {
             }
         }
     }
-    kept.into_iter()
-        .zip(lines)
-        .zip(wanted)
-        .map(|((kept, lines), wanted)| {
-            if lines.is_empty() {
-                return Some(String::new());
+    let mut text = String::new();
+    let mut no_room = 0;
+    for (at, kept) in kept.into_iter().enumerate() {
+        if kept.is_empty() {
+            match empty[at] {
+                true => text.push_str(&section(&logs[at].job, "")),
+                false => no_room += 1,
             }
-            if kept.is_empty() {
-                return None;
+            continue;
+        }
+        let lost = wanted[at][MUTANT]
+            .iter()
+            .filter(|line| !kept.contains_key(line))
+            .count();
+        let mut excerpt = String::new();
+        let mut next = 0;
+        for (line_at, line) in kept {
+            if line_at > next {
+                let left = line_at - next;
+                excerpt.push_str(&format!("[... {left} lines in the file ...]\n"));
             }
-            let lost = wanted[MUTANT]
-                .iter()
-                .filter(|at| !kept.contains_key(at))
-                .count();
-            let mut text = String::new();
-            let mut next = 0;
-            for (at, line) in kept {
-                if at > next {
-                    text.push_str(&format!("[... {} lines in the file ...]\n", at - next));
-                }
-                text.push_str(&line);
-                text.push('\n');
-                next = at + 1;
-            }
-            if next < lines.len() {
-                let left = lines.len() - next;
-                text.push_str(&format!("[... {left} lines in the file ...]\n"));
-            }
-            if lost > 0 {
-                text.push_str(&format!("[... {lost} MISSED lines only in the file ...]\n"));
-            }
-            Some(text)
-        })
-        .collect()
+            excerpt.push_str(&line);
+            excerpt.push('\n');
+            next = line_at + 1;
+        }
+        if next < lines[at].len() {
+            let left = lines[at].len() - next;
+            excerpt.push_str(&format!("[... {left} lines in the file ...]\n"));
+        }
+        if lost > 0 {
+            excerpt.push_str(&format!("[... {lost} MISSED lines only in the file ...]\n"));
+        }
+        text.push_str(&section(&logs[at].job, &excerpt));
+    }
+    if no_room > 0 {
+        text.push_str(&format!(
+            "\nNo part of {no_room} more jobs' logs fits here: read them in the file.\n"
+        ));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -192,39 +239,42 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_later_assertion_is_kept_before_an_earlier_panics_context() {
-        let long = "x".repeat(1_900);
-        let early = format!(
-            "panicked at a.rs:1:1:\nfirst\n{}",
-            format!("{long}\n").repeat(5)
-        );
-        let middle = "noise\n".repeat(2_000);
-        let text = format!(
-            "{early}{middle}panicked at b.rs:2:2:\nexpected {} got blue\n{middle}",
-            "y".repeat(5_000)
-        );
-        let logs: Vec<_> = (0..6)
-            .map(|job| log(&format!("j{job}"), text.clone()))
-            .collect();
-        for excerpt in excerpts(&logs) {
-            let excerpt = excerpt.unwrap();
-            assert!(excerpt.contains("expected yyy"), "{excerpt}");
-            assert!(excerpt.contains("yyy got blue"), "{excerpt}");
-        }
+    fn jobs(count: usize, text: &str) -> Vec<FailedLog> {
+        (0..count)
+            .map(|job| log(&format!("j{job}"), text.to_string()))
+            .collect()
     }
 
     #[test]
-    fn many_jobs_and_mutants_stay_within_the_limit() {
-        let text: String = (0..2_000)
+    fn a_long_assertion_is_whole_after_long_context_and_mutants() {
+        let context = format!("{}\n", "x".repeat(1_900)).repeat(5);
+        let mutants = "MISSED src/a.rs:1: replace f\n".repeat(3_000);
+        let noise = "noise\n".repeat(2_000);
+        let assertion = format!(
+            "expected {}MIDDLE{} got blue",
+            "y".repeat(10_000),
+            "z".repeat(10_000)
+        );
+        let text = format!(
+            "{mutants}panicked at a.rs:1:1:\nfirst\n{context}{noise}\
+             panicked at b.rs:2:2:\n{assertion}\n{noise}"
+        );
+        let brief = sections(&jobs(1, &text));
+        assert!(brief.contains(&assertion));
+        assert!(brief.len() <= 50_000, "{}", brief.len());
+    }
+
+    #[test]
+    fn many_jobs_stay_within_the_limit_with_their_headings() {
+        let mutants: String = (0..2_000)
             .map(|at| format!("MISSED src/a.rs:{at}: replace f\n"))
             .collect();
-        let logs: Vec<_> = (0..100)
-            .map(|job| log(&format!("j{job}"), text.clone()))
-            .collect();
-        let excerpts: Vec<_> = excerpts(&logs).into_iter().flatten().collect();
-        let bytes: usize = excerpts.iter().map(String::len).sum();
-        assert!(bytes <= 50_000, "{bytes}");
-        assert!(excerpts[0].contains("MISSED lines only in the file"));
+        // The second set's logs are exactly 50,000 bytes before any heading.
+        for text in [mutants, "a".repeat(500), String::new()] {
+            let brief = sections(&jobs(1_000, &text));
+            assert!(brief.len() <= 50_000, "{}", brief.len());
+            let brief = sections(&jobs(100, &text));
+            assert!(brief.len() <= 50_000, "{}", brief.len());
+        }
     }
 }

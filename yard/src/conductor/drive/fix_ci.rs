@@ -533,23 +533,7 @@ impl Conductor<'_> {
                 "\nThe whole log of `{job}` is too large to send and is missing.\n"
             ));
         }
-        let mut no_room = 0;
-        for (FailedLog { job, .. }, excerpt) in logs.iter().zip(ci_excerpt::excerpts(&logs)) {
-            let Some(excerpt) = excerpt else {
-                no_room += 1;
-                continue;
-            };
-            let output = match excerpt.trim().is_empty() {
-                true => "(GitHub no longer has this log)",
-                false => excerpt.as_str(),
-            };
-            log_text.push_str(&format!("\n### {job}\n\n```text\n{output}\n```\n"));
-        }
-        if no_room > 0 {
-            log_text.push_str(&format!(
-                "\nNo part of {no_room} more jobs' logs fits here: read them in the file.\n"
-            ));
-        }
+        log_text.push_str(&ci_excerpt::sections(&logs));
         let round = round.to_string();
         let commit = failure.commit.to_string();
         let rerun = rerun.to_string();
