@@ -18,7 +18,7 @@ use super::{
 };
 use crate::client::thread::{self as client, Field, FormCard, Post, Question, QuestionOption};
 use crate::ui::icons::TARGET;
-use crate::ui::thread::Thread;
+use crate::ui::thread::{Thread, pages};
 use crate::ui::{State, home};
 
 /// A card's prose. A list the role wrote has its markers in the text's colour, outside its
@@ -420,9 +420,15 @@ pub(crate) fn question(
                 .w_full(),
         ),
     );
+    let page = pages::take(p);
     for (i, c) in q.context.iter().enumerate() {
-        head = head.child(md(c, format!("ctx-{}-{i}", p.id), k));
+        // The page's plain form is the last entry, left out while the page itself is drawn.
+        let plain = i + 1 == q.context.len() && p.page_text.as_ref() == Some(c);
+        if page.is_none() || !plain {
+            head = head.child(md(c, format!("ctx-{}-{i}", p.id), k));
+        }
     }
+    head = head.children(page);
     let mut parts = vec![head];
     for o in &q.options {
         parts.push(option(t, p, q, o, a.as_ref(), look, k));

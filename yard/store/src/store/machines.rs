@@ -193,6 +193,18 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// The span still running, if the machine has one.
+    pub fn open_machine_run(&self, machine: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM machine_runs WHERE machine = ?1 AND ended_at IS NULL",
+                [machine],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Close a span when the machine stops or its price changes.
     pub fn end_machine_run(&self, id: i64, at: i64) -> Result<(), StoreError> {
         let n = self.conn.execute(

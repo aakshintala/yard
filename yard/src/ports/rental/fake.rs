@@ -1,6 +1,9 @@
 //! In-memory rental for callers and shared contract tests.
 use super::*;
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Mutex,
+};
 
 /// What a command answers at once: its exit code and output.
 type Answer = fn(&str) -> (i64, String);
@@ -20,6 +23,7 @@ struct Data {
     now: Option<u64>,
     up_at_once: bool,
     answer: Option<Answer>,
+    run_answers: VecDeque<Result<CommandStatus>>,
     limits: Option<Result<Limits>>,
     stopped_monthly: Option<f64>,
     plan: Option<String>,
@@ -108,6 +112,11 @@ impl Fake {
     pub fn answer_at_once(&self, answer: Answer) {
         self.lock().answer = Some(answer);
     }
+    /// Queue an answer to a synchronous command, including a lost answer.
+    /// Once the queue is empty commands again succeed by default.
+    pub fn queue_run_answer(&self, answer: Result<CommandStatus>) {
+        self.lock().run_answers.push_back(answer);
+    }
     pub fn set_limits(&self, limits: Result<Limits>) {
         self.lock().limits = Some(limits);
     }
@@ -186,8 +195,14 @@ impl Rental for Fake {
             [] => (),
             _ => return Err(Failure::Refused("Multiple machines have the label".into())),
         }
-        d.next += 1;
-        let id = format!("fake-{}", d.next);
+        d.remaining(r.deadline)?;
+        let id = loop {
+            d.next += 1;
+            let id = format!("fake-{}", d.next);
+            if !d.machines.contains_key(&id) {
+                break id;
+            }
+        };
         let m = Machine {
             id: id.clone(),
             state: match d.up_at_once {
@@ -357,18 +372,21 @@ impl Rental for Fake {
                 "Command timeout must be between 1 and 600 seconds".into(),
             ));
         }
-        self.lock().commands.push(Sent {
+        let mut data = self.lock();
+        data.commands.push(Sent {
             machine: id.into(),
             user: user.into(),
             command: command.into(),
             stdin: String::from_utf8_lossy(stdin.expose()).into_owned(),
             stdin_bytes: stdin.expose().to_vec(),
         });
-        Ok(CommandStatus {
-            state: CommandState::Exited,
-            exit_code: Some(0),
-            stdout: String::new(),
-            stderr: String::new(),
+        data.run_answers.pop_front().unwrap_or_else(|| {
+            Ok(CommandStatus {
+                state: CommandState::Exited,
+                exit_code: Some(0),
+                stdout: String::new(),
+                stderr: String::new(),
+            })
         })
     }
     fn start_command(&self, id: &str, command: &str, user: &str) -> Result<u64> {
@@ -423,5 +441,76 @@ impl Rental for Fake {
             .get(path)
             .cloned()
             .ok_or_else(|| Failure::Refused("File not found".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_refuses_a_past_deadline_without_replacing_an_existing_machine() {
+        let fake = Fake::default();
+        fake.set_time(100);
+        fake.insert_machine(
+            "other".into(),
+            Machine {
+                id: "fake-1".into(),
+                state: State::Stopped,
+                size: None,
+                deadline: None,
+                started: None,
+                stopped_reason: None,
+                created: None,
+                billing_multiplier: None,
+            },
+        );
+        let mut request = Make {
+            name: "host".into(),
+            label: "label".into(),
+            size: "default".into(),
+            disk_gb: None,
+            key: "key".into(),
+            deadline: 100,
+        };
+        assert!(matches!(fake.make(&request), Err(Failure::Refused(_))));
+        assert!(fake.find("label").unwrap().is_empty());
+        request.deadline = 101;
+        assert_eq!(fake.make(&request).unwrap().id, "fake-2");
+        assert_eq!(fake.find("other").unwrap()[0].id, "fake-1");
+        fake.set_time(101);
+        assert_eq!(fake.find("label").unwrap()[0].state, State::Stopped);
+    }
+
+    #[test]
+    fn synchronous_commands_can_fail_or_lose_an_answer_in_order() {
+        let fake = Fake::default();
+        fake.insert_machine(
+            "label".into(),
+            Machine {
+                id: "machine".into(),
+                state: State::Up,
+                size: None,
+                deadline: None,
+                started: None,
+                stopped_reason: None,
+                created: None,
+                billing_multiplier: None,
+            },
+        );
+        let failed = CommandStatus {
+            state: CommandState::Exited,
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: "not ready".into(),
+        };
+        fake.queue_run_answer(Ok(failed.clone()));
+        fake.queue_run_answer(Err(Failure::NoAnswer));
+        let run = || fake.run("machine", "prepare", "root", Input::new("secret"), 60);
+        assert_eq!(run(), Ok(failed));
+        assert_eq!(run(), Err(Failure::NoAnswer));
+        assert_eq!(run().unwrap().exit_code, Some(0));
+        assert_eq!(fake.commands().len(), 3);
+        assert!(!format!("{:?}", fake.commands()).contains("secret"));
     }
 }

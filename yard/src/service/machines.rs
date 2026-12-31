@@ -6,6 +6,7 @@
 //! The commands that ask are in `machines/asks.rs`.
 
 pub(crate) mod asks;
+pub mod setup;
 
 /// How a proposed size or plan compares with the one the owner approved.
 /// An unknown comparison must never be treated as a reduction.
