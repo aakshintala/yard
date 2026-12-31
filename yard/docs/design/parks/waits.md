@@ -1,19 +1,6 @@
 ## The problem
 
-A park is how the conductor leaves the common path: it stops, writes a `parked` record and waits for `unparked`.
-Three documents say who acts on it, and they disagree:
-
-| Source | Who takes a park | State |
-|---|---|---|
-| spec 4.4 | A lane agent, "a model session started to handle a parked ticket", for every park that does not wait on an edge | Not built, not designed |
-| roles.md section 1 | The role whose `parks` list holds the reason, through an activation (roles.md section 3) | Designed, not built; a reason on no list goes to nobody |
-| In practice | The build coordinator, who reads `yard status` or the console and unparks by hand | How every park so far was cleared |
-
-A park is a record on the ticket and nothing else: no post, and `yard status` does not list parked tickets (issue #182).
-A stopped factory looks the same as an idle one.
-
-Yard is sized for a project that merges about 30 tickets a day.
-At that volume a park nobody hears about is a lane held for hours, and a condition that parks every waiting ticket at once (a GitHub outage, a host that drops off the network) stops the factory until someone unparks each one by hand.
+A stopped factory must not look the same as an idle one, and a shared outage must not require every waiting ticket to be unparked by hand.
 
 ## What this design sets
 

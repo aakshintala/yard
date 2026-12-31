@@ -44,9 +44,6 @@ The existing whole-operation read-work bounds below remain in force independentl
 Backup compression is replaced with a no-op because it runs asynchronously and has separate lifecycle tests.
 
 The test prints tick time and total fixture/check time under `--nocapture`; report the measured added CI execution time in the PR, apart from compilation.
-The initial local measurement added 2.24 seconds of test execution (2.23 seconds fixture/check, including a 0.18-second tick).
-Temporarily reverting only the `flake_tickets_in` CROSS JOIN to the pre-#4834 JOIN made the same test fail at 63.41 seconds for the tick against the 5-second bound.
-These are local measurements, not a claim about a particular GitHub runner.
 
 ### Whole-operation read work
 
@@ -196,13 +193,6 @@ Quota pacing is not watched: the spend brake holds a ticket at a cap.
 
 ## Cost
 
-- The engine: the fold walks a table where it now matches an enum.
-  The 30 rules of contracts.md keep their code and move under a node type.
-- `yard job end`: one route, one table, form validation.
-  Each brief loses its format section and gains four lines.
-- Sessions: a resumed fix reads the session's context from cache or pays one cache write.
-  A fresh fix job today reads the brief, the diff and then the files it needs again, at full price each time.
-  Which is cheaper per ticket is the second measure.
 - A new failure: a session resumed with a wrong idea keeps it.
   The reviewer, always fresh, and the verifier, which resumes only a reviewer and only for a small fix, are the guard, and `yard session reset` is the remedy.
 
