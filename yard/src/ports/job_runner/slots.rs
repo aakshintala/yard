@@ -686,11 +686,16 @@ fn running_file(slot_dir: &Path) -> PathBuf {
 }
 
 /// Record `pid` as the process using `slot_dir`; one already gone is not.
+/// The record is replaced by rename: a sweep reading it meanwhile, under a
+/// lock the writer may not hold, sees the old user or the new one.
 fn write_user(slot_dir: &Path, pid: u32) -> io::Result<()> {
-    match libc::pid_t::try_from(pid).ok().and_then(process_identity) {
-        Some(identity) => fs::write(running_file(slot_dir), format!("{pid} {identity}")),
-        None => Ok(()),
-    }
+    let Some(identity) = libc::pid_t::try_from(pid).ok().and_then(process_identity) else {
+        return Ok(());
+    };
+    let file = running_file(slot_dir);
+    let temp = beside(&file, &format!(".new-{pid}"));
+    fs::write(&temp, format!("{pid} {identity}"))?;
+    fs::rename(temp, file)
 }
 
 fn user_of(slot_dir: &Path) -> Option<(u32, String)> {
@@ -1324,6 +1329,26 @@ mod tests {
         assert!(dir.exists());
         drop(paths);
         assert_eq!(sweep_over_cap(&root, &caps, &|_, _| false), [dir]);
+    }
+
+    #[test]
+    fn handing_a_directory_on_never_leaves_its_record_half_written() {
+        let root = crate::testing::TempDir::new("slots", "hand-over");
+        let mut paths = SlotPaths::test(&root, Path::new("owner/repo"), 1);
+        paths.make(None).unwrap();
+        let record = running_file(&paths.slot_dir);
+        let before = fs::read_to_string(&record).unwrap();
+        // A sweep that opened the record just before the hand-over.
+        let mut reader = fs::File::open(&record).unwrap();
+        let mut next = crate::testing::command("sleep").arg("30").spawn().unwrap();
+
+        paths.hand_to(next.id()).unwrap();
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut read).unwrap();
+        next.kill().unwrap();
+        next.wait().unwrap();
+
+        assert_eq!(read, before);
     }
 
     #[test]
