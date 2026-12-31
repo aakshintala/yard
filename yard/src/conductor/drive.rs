@@ -129,6 +129,7 @@ mod generated;
 mod group_check;
 mod group_run;
 mod host_checks;
+mod job_skills;
 mod lost_hub;
 mod mac_only;
 mod main_green;
@@ -1504,7 +1505,6 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
 /// How many of a build job's last lines a `nothing_built` park shows.
 const NOTHING_BUILT_LINES: usize = 20;
 
-/// The last `count` lines of `text`, in order.
 /// The ticket revision the latest start of `job` in `rows` records, `1` on
 /// a start from before it was recorded; `None` when no start is recorded.
 fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {

@@ -46,7 +46,8 @@ pub(crate) fn find(
 }
 
 /// `POST <origin>/api/topics/<id>/reply` with `text`, quoting the post `reply_to` names, or
-/// nothing, and tagging the roles `tags` names (the pills the owner picked; console-api.md).
+/// nothing, and tagging the roles `tags` names (the pills the owner picked; console-api.md)
+/// and the skills `skills` names, left out when there are none.
 /// Inside a Direct conversation `to` is its role (the thread's `direct_role`, t-1147).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reply(
@@ -57,11 +58,15 @@ pub(crate) fn reply(
     files: &[u64],
     reply_to: Option<u64>,
     tags: &[String],
+    skills: &[String],
     to: Option<&str>,
 ) -> Result<(), WriteError> {
     let mut body = serde_json::json!({
         "text": text, "reply_to": reply_to, "tags": tags, "files": files,
     });
+    if !skills.is_empty() {
+        body["skills"] = serde_json::json!(skills);
+    }
     if let Some(to) = to {
         body["to"] = to.into();
     }
@@ -393,6 +398,9 @@ pub(crate) struct Post {
     pub(crate) fyi: Vec<String>,
     pub(crate) kind: String,
     pub(crate) text: String,
+    /// Skills explicitly selected for this post, rather than slash words in its text.
+    #[serde(default)]
+    pub(crate) skills: Vec<String>,
     /// Its first line, as `yardd` keeps it; the text's first line when absent.
     #[serde(default)]
     pub(crate) headline: Option<String>,
@@ -739,10 +747,30 @@ mod tests {
 
     #[test]
     fn a_thread_reads_its_posts() {
-        let t = get(&Fake::console(), ORIGIN, 1).unwrap();
+        let fake = Fake::console();
+        let t = get(&fake, ORIGIN, 1).unwrap();
         assert_eq!(t.posts[0].sender, "coordinator");
         assert_eq!(t.posts[0].at, 1_796_213_400_000);
         assert_eq!(t.posts[0].kind, "question");
+        assert!(t.posts[0].skills.is_empty());
+
+        fake.serve(
+            "/api/topics/500",
+            serde_json::json!({
+                "id": 500, "title": "T", "state": "open", "posts": [
+                    {"id": 1, "at": 1, "sender": "owner", "kind": "message",
+                     "text": "/review /ordinary", "skills": ["review"]},
+                    {"id": 2, "at": 1, "sender": "owner", "kind": "message", "text": "/review"}
+                ]
+            })
+            .to_string(),
+        );
+        let t = get(&fake, ORIGIN, 500).unwrap();
+        assert_eq!(t.posts[0].skills, ["review"]);
+        assert!(
+            t.posts[1].skills.is_empty(),
+            "older posts have no selected skills"
+        );
     }
 
     #[test]
@@ -764,7 +792,7 @@ mod tests {
     fn a_reply_is_json_with_nothing_quoted() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None, &[], None).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None, &[], &[], None).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         let (method, url, body) = &written[0];
@@ -778,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_tags_the_roles_named() {
+    fn a_reply_names_its_roles_and_skills() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         let tags = ["surveyor".to_owned(), "design".to_owned()];
@@ -790,18 +818,20 @@ mod tests {
             &[],
             None,
             &tags,
+            &["diagnose".into()],
             None,
         )
         .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
         assert_eq!(body["tags"], serde_json::json!(["surveyor", "design"]));
+        assert_eq!(body["skills"], serde_json::json!(["diagnose"]));
     }
 
     #[test]
     fn a_reply_carries_the_post_it_quotes() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18), &[], None).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18), &[], &[], None).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
         assert_eq!(body["reply_to"], 18);
     }
@@ -823,12 +853,12 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None, &[], None),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[], &[], None),
             Err(WriteError::Refused("closed".into()))
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None, &[], None),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[], &[], None),
             Err(WriteError::SignIn)
         );
     }

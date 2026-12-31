@@ -928,6 +928,19 @@ pub enum AlertCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostCommand {
+    /// Ask to rent a configured host.
+    Rent { host: String },
+    /// Request that a rented host sleep after its jobs finish.
+    Sleep {
+        host: String,
+        /// End running jobs rather than waiting for them.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Ask to delete a rented host and its disk.
+    Delete { host: String },
+    /// List rented hosts.
+    List,
     /// Park every open ticket placed on the host with `host_lost`, and run
     /// their later git calls on this box's clone. Refused while the host's
     /// worker is connected, and until its lease has ended: `worker_lease_secs`

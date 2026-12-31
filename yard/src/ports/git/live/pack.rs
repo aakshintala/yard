@@ -29,7 +29,8 @@ pub(crate) struct TreeEntry {
 
 impl LiveGit {
     /// Fetch the default branch of `url` into the bare repository `bare`,
-    /// made when absent. Returns its commit.
+    /// made when absent. Returns its commit, which a ref of its own keeps:
+    /// a pin still reads it after the branch is rewritten.
     pub(crate) fn fetch_pack(&self, bare: &Path, url: &str) -> Result<String, PortError> {
         if !bare.join("HEAD").is_file() {
             std::fs::create_dir_all(bare)
@@ -49,10 +50,13 @@ impl LiveGit {
                 &refspec,
             ],
         )?;
-        self.git(
+        let commit = self.git(
             bare,
             &["rev-parse", "--verify", &format!("{PACK_REF}^{{commit}}")],
-        )
+        )?;
+        let kept = format!("refs/yard/versions/{commit}");
+        self.git(bare, &["update-ref", &kept, &commit])?;
+        Ok(commit)
     }
 
     /// Every entry of `commit` in `bare`, at every depth.

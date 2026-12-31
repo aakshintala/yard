@@ -21,6 +21,8 @@ struct Data {
     up_at_once: bool,
     answer: Option<Answer>,
     limits: Option<Result<Limits>>,
+    stopped_monthly: Option<f64>,
+    plan: Option<String>,
     commands: Vec<Sent>,
 }
 /// A command as the rental was sent it, by `run` or `start_command`.
@@ -108,6 +110,12 @@ impl Fake {
     }
     pub fn set_limits(&self, limits: Result<Limits>) {
         self.lock().limits = Some(limits);
+    }
+    /// The storage price and plan the service states; neither until this.
+    pub fn set_terms(&self, stopped_monthly: Option<f64>, plan: Option<&str>) {
+        let mut data = self.lock();
+        data.stopped_monthly = stopped_monthly;
+        data.plan = plan.map(String::from);
     }
     /// Every command sent, oldest first.
     pub fn commands(&self) -> Vec<Sent> {
@@ -312,10 +320,12 @@ impl Rental for Fake {
         Ok(self.limits()?.hourly_dollars.map(|rate| rate * multiplier))
     }
     fn price_details(&self, size: &str) -> Result<Price> {
+        let hourly = self.price(size)?;
+        let data = self.lock();
         Ok(Price {
-            hourly: self.price(size)?,
-            stopped_monthly: None,
-            plan: None,
+            hourly,
+            stopped_monthly: data.stopped_monthly,
+            plan: data.plan.clone(),
         })
     }
     fn facts(&self) -> Facts {

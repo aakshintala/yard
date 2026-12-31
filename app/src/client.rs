@@ -29,6 +29,7 @@ pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod shelf;
 pub(crate) mod signed;
+pub(crate) mod skills;
 pub(crate) mod system;
 pub(crate) mod thread;
 pub(crate) mod ticket;

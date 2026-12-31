@@ -84,6 +84,18 @@ fn app_speed_requires_a_session_and_rejects_unbounded_or_unknown_data() {
     let mut bad = summary.clone();
     bad["figures"] = json!({"private.title": {"value": 1, "samples": 1}});
     assert_eq!(send_speed(session, &bad.to_string()), "400");
+    // Apple's reports give no percentile, slowest or battery level.
+    for name in [
+        "app.launch_ms.p95",
+        "app.hang_ms.max",
+        "app.memory_bytes.median",
+        "app.cpu_ms.max",
+        "app.hang_ms.from_1",
+        "app.battery_percent.total",
+    ] {
+        bad["figures"] = json!({name: {"value": 1, "samples": 1}});
+        assert_eq!(send_speed(session, &bad.to_string()), "400", "{name}");
+    }
     bad = summary.clone();
     bad["system_version"] = json!("private device name");
     assert_eq!(send_speed(session, &bad.to_string()), "400");
@@ -99,6 +111,49 @@ fn app_speed_requires_a_session_and_rejects_unbounded_or_unknown_data() {
             .days[0]
             .value,
         Some(140.0)
+    );
+}
+
+/// The figures of Apple's reports are taken, and one report makes a whole reading.
+#[test]
+fn app_speed_takes_the_figures_of_apples_reports() {
+    let (world, phone) = console("app-speed-system", None);
+    let bands = [0, 250, 500, 1000, 2000, 5000, 9000];
+    let mut figures = json!({
+        "app.cpu_ms.total": {"value": 1500.5, "samples": 1},
+        "app.memory_bytes.peak": {"value": 300e6, "samples": 1},
+        "app.animation_hitch.ratio": {"value": 2.5, "samples": 1},
+    });
+    for kind in ["launch_ms", "hang_ms"] {
+        figures[format!("app.{kind}.count")] = json!({"value": 4, "samples": 4});
+        for band in bands {
+            figures[format!("app.{kind}.from_{band}")] = json!({"value": 0, "samples": 4});
+        }
+    }
+    let summary = json!({"day": world.store.today().date(), "device": "iphone", "app_version": "1.2", "system_version": "26.0", "figures": figures});
+    let reply = request(
+        world.addr,
+        Some(phone.session.as_str()),
+        "POST",
+        "/api/app-speed",
+        &summary.to_string(),
+        None,
+    );
+    assert_eq!(status(&reply), "200", "{reply}");
+    let trends = world.store.speed_trends().unwrap();
+    let whole: Vec<_> = trends
+        .iter()
+        .filter(|t| !t.days[0].few)
+        .map(|t| (t.name.as_str(), t.days[0].value))
+        .collect();
+    assert_eq!(trends.len(), 19);
+    assert_eq!(
+        whole,
+        [
+            ("app.animation_hitch.ratio", Some(2.5)),
+            ("app.cpu_ms.total", Some(1500.5)),
+            ("app.memory_bytes.peak", Some(300e6)),
+        ]
     );
 }
 

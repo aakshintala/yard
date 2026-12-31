@@ -103,6 +103,12 @@ fn a_day_of_use_is_sent_whole_once_it_is_over_and_taken() {
     draw(&mut rt);
     to_the_front(&mut rt);
     assert_eq!(summaries(&fake).len(), 0, "a day under way is not sent");
+    // One of the system's reports, given twice, and the app ended with nothing more saved.
+    let report = Report {
+        cpu_ms: Some(1500.0),
+        ..Report::default()
+    };
+    rt.update(move |st, _| reported(st, &[report.clone(), report]));
     drop(rt);
 
     // The next day an update of the service is under way, and then the owner's own day is
@@ -162,7 +168,8 @@ fn a_day_of_use_is_sent_whole_once_it_is_over_and_taken() {
     }
     assert_eq!(count("app.scroll.frames"), Some(3.0), "{day}");
     assert_eq!(count("app.scroll.over_16_7"), Some(1.0), "{day}");
-    assert_eq!(day["figures"].as_object().unwrap().len(), 7 * 4 + 2);
+    assert_eq!(count("app.cpu_ms.total"), Some(1500.0), "{day}");
+    assert_eq!(day["figures"].as_object().unwrap().len(), 7 * 4 + 3);
     let _ = std::fs::remove_dir_all(dir);
 }
 

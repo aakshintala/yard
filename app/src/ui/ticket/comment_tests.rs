@@ -139,7 +139,8 @@ fn sending_reads_the_new_row_and_a_refusal_keeps_the_draft_across_tabs_and_navig
         posts(1),
     );
     let mut rt = open(&f, MAC);
-    type_comment(&mut rt, "First **comment**");
+    until(&mut rt, |_| !crate::ui::skills::loading());
+    type_comment(&mut rt, "First **comment** /diagnose");
     send(&mut rt);
     until(
         &mut rt,
@@ -155,7 +156,7 @@ fn sending_reads_the_new_row_and_a_refusal_keeps_the_draft_across_tabs_and_navig
     assert_eq!(wrote.len(), 1);
     assert_eq!(
         serde_json::from_slice::<Value>(&wrote[0].2).unwrap(),
-        json!({"text":"First **comment**"})
+        json!({"text":"First **comment** /diagnose", "skills":["diagnose"]})
     );
     f.answer_each(
         "/api/tickets/t-1/comments",

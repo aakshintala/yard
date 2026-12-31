@@ -282,7 +282,7 @@ impl Conductor<'_> {
             // A fix after the second review's findings may have run on the
             // reviewer's own family: the review then no longer stands, unless
             // family is only a preference (`prefer_different`).
-            let events = self.events(ticket)?;
+            let events = self.events_named(ticket, &["review.done"])?;
             let reviewer = events.iter().rev().find_map(|event| match event {
                 Event::Reviewed {
                     job, node, kind, ..
@@ -463,9 +463,8 @@ impl Conductor<'_> {
             .filter(|job| job.handle.is_some())
             .map(|job| job.id.0)
             .collect();
-        if let Some(found) = crate::store::pending_override(&self.store.events(ticket.id)?, &handed)
-        {
-            brief.push_str(&override_section(found));
+        if let Some(found) = self.store.pending_override(ticket.id, &handed)? {
+            brief.push_str(&override_section(&found));
         }
         Ok(brief)
     }

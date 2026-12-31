@@ -56,6 +56,7 @@ mod sends;
 mod sessions;
 mod setup;
 mod shared_prefix;
+mod skills;
 mod slots;
 mod split;
 mod stale_lock;
@@ -70,6 +71,19 @@ mod tokens;
 mod waits;
 mod witness;
 mod worktree_build;
+
+/// The prompt the live runner writes for `spec`, for a test of another
+/// module: what a job started elsewhere would be sent.
+pub(crate) fn prompt_of(spec: &JobSpec) -> String {
+    let setup = setup::Setup::new("prompt-of");
+    let spec = JobSpec {
+        worktree: setup.root.join("worktree"),
+        models: None,
+        ..spec.clone()
+    };
+    let runner = LiveJobRunner::new(setup.config());
+    runner.prepare(&spec).unwrap().prompt.unwrap()
+}
 use setup::{
     DirWatch, MINUTE, Setup, entry, flaky_check, kill_supervisor, nowhere_under, p, recorded,
     rerun_log, run_git, running, wait_for_file, without_unread_note,

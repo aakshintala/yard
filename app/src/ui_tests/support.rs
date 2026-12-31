@@ -583,6 +583,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "compose-text",
         "compose-send",
         "compose-panel",
+        "reply-panel",
         "compose-line",
         "phone-shell",
         "attach-plus",

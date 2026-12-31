@@ -47,7 +47,7 @@ An edit job works in a fresh worktree of a repo and may edit and build there, bu
 It opens no pull request; the caller decides what becomes of the branch.
 Lane and helper permissions are otherwise unchanged (t-1211, P-9442).
 
-The skills pack (skills.md): a role, the owner and admin may run `yard skill`; a lane, a worker and the review worker are refused.
+The skills pack (skills.md): a role, the owner and admin may run `yard skill`; a lane or review job's token reads only the skills its job's node names, at the job's pinned version; a worker is refused.
 `yardd` alone reads the pack's repo, with an agents App token made for that repo with `contents: read` and nothing else.
 The token stays in `yardd`'s memory and the environment of the one `git fetch`, and `yard gh-token` gives nobody one for that repo unless it is also in `[repos]`.
 
@@ -111,6 +111,14 @@ With `[github.outside]` configured, **Post it** only queues the draft: the resul
 Other replies follow the ordinary question-thread routing described above.
 A second answer is refused, and a restart cannot duplicate the handoff.
 
+### Questions about a rented machine (t-3190)
+
+`yard host rent` and `yard host delete` file an immutable `keep_list` question to the owner, as the chief of staff's role.
+Yard's service writes both; a post of the same shape by a role or a job is refused, and so is a card or an edit on one.
+Only the owner's own **Yes, rent it** approves `spend`, and only the owner's own **Yes, delete it** approves `deletion`, each for that exact question and without extra answer text.
+The yes and what it records on the machine's row are saved in one transaction, so an answer that can't be recorded is refused.
+A no, a yes with other words, `--owner-said` and `yard decision record` approve nothing (machines.md section 4).
+
 ### Commands by identity
 
 `own` means the ticket the lane token was issued for.
@@ -150,6 +158,7 @@ Every command below is refused over the network for role and admin identities, b
 | `state check` (contracts.md, Migrations) | | yes | yes | | | |
 | `state rebuild` (contracts.md, Migrations; `yardd` only) | | yes | the role with `chief = true` only | | | |
 | `host forget` (worker.md) | | yes | yes | | | |
+| `host rent`, `host sleep`, `host delete`, `host list` (machines.md section 5; refused over the network; until renting is turned on all but `host list` answer "Renting machines isn't ready yet") | | yes | the role with `chief = true` only | | | |
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | | | |

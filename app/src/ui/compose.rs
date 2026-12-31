@@ -10,19 +10,22 @@
 //! A role is written by its display name, else its id (app.md, Role names). The iPhone's plain
 //! box keeps the name as typed or picked, and the send writes `@<id>` for it.
 //!
+//! `/` opens the skills pack the same way: a pick is sent in the thread's `skills`, and names no
+//! place (`skills.rs`).
+//!
 //! Where the thread it starts goes is where the box stands, unless the text names somewhere else.
 
 use crate::ui::Fit as _;
 use std::ops::Range;
 
-use rune::{Block, ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+use rune::{Block, ClipboardContent, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 use serde::{Deserialize, Serialize};
 
 use super::attach::Attached;
 use super::display_names::{self, Display, Typed};
 use super::model_pick::Picked;
-use super::{links, rich};
+use super::{links, rich, skills};
 use crate::client::nav::Nav;
 use crate::client::topics::{NewThread, To};
 
@@ -35,6 +38,8 @@ pub(crate) enum Named {
     Copy(String),
     /// A channel: `#<slug>`, `None` for General (`#general`).
     Channel(Option<String>),
+    /// A skill: `/<name>`.
+    Skill(String),
 }
 
 impl Named {
@@ -44,13 +49,22 @@ impl Named {
             Named::Tag(role) | Named::Copy(role) => format!("@{role}"),
             Named::Channel(Some(slug)) => format!("#{slug}"),
             Named::Channel(None) => "#general".into(),
+            Named::Skill(name) => format!("/{name}"),
         }
     }
 
     fn role(&self) -> Option<&str> {
         match self {
             Named::Tag(role) | Named::Copy(role) => Some(role),
-            Named::Channel(_) => None,
+            Named::Channel(_) | Named::Skill(_) => None,
+        }
+    }
+
+    /// The pill the Mac's box draws it as: a role's id, or a skill's `/<name>`. A channel is text.
+    fn pill(&self) -> Option<String> {
+        match self {
+            Named::Skill(_) => Some(self.token()),
+            _ => self.role().map(str::to_owned),
         }
     }
 }
@@ -75,7 +89,7 @@ impl Pick {
     }
 }
 
-/// An open panel: the `@` or `#` that opened it, where it stands, and the row marked.
+/// An open panel: the `@`, `#` or `/` that opened it, where it stands, and the row marked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Panel {
     pub(crate) sign: char,
@@ -107,6 +121,8 @@ pub(crate) struct Choice {
     pub(crate) named: Named,
     /// What the row reads.
     pub(crate) shown: String,
+    /// What a skill is for, after its name.
+    pub(crate) detail: Option<String>,
 }
 
 /// The name that names every role. `yardd` expands it when the post is written (console-api.md,
@@ -255,6 +271,8 @@ impl Draft {
             Some(Named::Tag(role) | Named::Copy(role)) => {
                 format!("Message {}", crate::ui::home::name(role))
             }
+            // A box stands in a channel or on a role's page, never in a skill.
+            Some(Named::Skill(_)) => "New thread".into(),
         }
     }
 
@@ -274,7 +292,7 @@ impl Draft {
                 .panel
                 .as_ref()
                 .filter(|p| {
-                    p.sign == '@'
+                    matches!(p.sign, '@' | '/')
                         && !p.pasted
                         && self.edit.focus == self.edit.text.len()
                         && self.query().is_some()
@@ -312,29 +330,24 @@ impl Draft {
         d.last = saved.text;
         d.picks = saved.picks;
         d.picked = saved.picked;
-        d.panel = saved
-            .unfinished
-            .filter(|&at| {
-                d.edit
-                    .text
-                    .get(at..)
-                    .is_some_and(|text| text.starts_with('@') && !text.contains('\n'))
-            })
-            .map(|at| Panel {
-                sign: '@',
+        d.panel = saved.unfinished.and_then(|at| {
+            let sign = unfinished_sign(&d.edit.text, at)?;
+            Some(Panel {
+                sign,
                 at,
                 marked: Mark::default(),
                 pasted: false,
-            });
+            })
+        });
         d.picks = d.live().into_iter().cloned().collect();
         if d.edit.is_rich() {
             for p in d.picks.clone() {
-                if let Some(role) = p.named.role()
+                if let Some(pill) = p.named.pill()
                     && p.written.is_none()
                 {
                     let token = p.token();
                     d.edit
-                        .replace_with_pill(p.at..p.at + token.len(), role, &token);
+                        .replace_with_pill(p.at..p.at + token.len(), pill, &token);
                 }
             }
             d.edit.set_caret(d.last.len());
@@ -402,12 +415,14 @@ impl Draft {
         self.last = self.edit.text.clone();
     }
 
-    /// Nothing is written but the names picked: Send has no message to send.
+    /// Nothing is written but the roles and channel picked: Send has no message to send. A
+    /// skill alone is one.
     pub(crate) fn blank(&self) -> bool {
         let mut t = self.edit.text.clone();
         let mut spans: Vec<Range<usize>> = self
             .live()
             .into_iter()
+            .filter(|p| !matches!(p.named, Named::Skill(_)))
             .map(|p| {
                 let mut span = p.span();
                 if matches!(p.named, Named::Copy(_)) && t[..span.start].ends_with("cc ") {
@@ -429,26 +444,41 @@ impl Draft {
         let span = p.span();
         // A pick written as something other than its id was made by a display name.
         let named = p.written.is_some();
-        t.get(span.clone()) == Some(p.token().as_str())
-            && !t[span.end..]
-                .chars()
-                .next()
-                .is_some_and(|c| display_names::runs_on(c, named))
+        if t.get(span.clone()) != Some(p.token().as_str()) {
+            return false;
+        }
+        if let Named::Skill(_) = p.named {
+            return skills::ends(&t[span.end..]);
+        }
+        !t[span.end..]
+            .chars()
+            .next()
+            .is_some_and(|c| display_names::runs_on(c, named))
     }
 
     /// The picks whose names are still whole in the text, in the order they stand.
     fn live(&self) -> Vec<&Pick> {
         // The plain box writes a display name as an id only where it is a mention, so a name
         // picks only there too (D-1448-1).
-        let mentions = match self.edit.is_rich() {
-            true => Vec::new(),
-            false => links::mentions(&self.edit.text),
+        // A skill picks only outside code and links, as its pill does.
+        let (mentions, slashes) = match self.edit.is_rich() {
+            true => Default::default(),
+            false => (
+                links::mentions(&self.edit.text),
+                links::skills(&self.edit.text),
+            ),
         };
         let mut out: Vec<&Pick> = self
             .picks
             .iter()
             .filter(|p| self.whole(p))
-            .filter(|p| self.edit.is_rich() || p.written.is_none() || mentions.contains(&p.at))
+            .filter(|p| {
+                self.edit.is_rich()
+                    || match p.named {
+                        Named::Skill(_) => slashes.contains(&p.at),
+                        _ => p.written.is_none() || mentions.contains(&p.at),
+                    }
+            })
             .collect();
         out.sort_by_key(|p| p.at);
         out
@@ -497,10 +527,16 @@ impl Draft {
             .collect();
         self.picks = kept;
         let inserted = &now[start..new_end];
-        if typed && self.panel.is_none() && old_end == start && (inserted == "@" || inserted == "#")
+        if typed
+            && self.panel.is_none()
+            && old_end == start
+            && (inserted == "@" || inserted == "#" || inserted == "/")
         {
             let sign = inserted.chars().next().unwrap_or('@');
-            if sign == '@' || new_thread {
+            if sign == '@'
+                || (sign == '#' && new_thread)
+                || (sign == '/' && skills::opens(&self.edit, start))
+            {
                 self.panel = Some(Panel {
                     sign,
                     at: start,
@@ -536,6 +572,15 @@ impl Draft {
                 self.take(at, role, len, named);
             } else if !display_names::open(&query, roles, display) {
                 self.panel = None;
+            }
+            return;
+        }
+        if sign == '/' {
+            if !skills::open(&query) {
+                self.panel = None;
+                if one_typed && !pasted && query.ends_with(char::is_whitespace) {
+                    self.take_skill(at);
+                }
             }
             return;
         }
@@ -583,14 +628,49 @@ impl Draft {
         self.record(tag, at, written);
     }
 
-    /// The caret has left the name after an open `@`, or the text is being sent: the longest
+    /// Whether the open list is the skills'.
+    pub(crate) fn lists_skills(&self) -> bool {
+        self.panel.as_ref().is_some_and(|p| p.sign == '/')
+    }
+
+    /// The key of the marked row of the open list of skills, which may be scrolled out of sight.
+    pub(crate) fn marked_skill(&self, names: &Names) -> Option<String> {
+        let panel = self.panel.as_ref().filter(|p| p.sign == '/')?;
+        let rows = self.choices(names);
+        let row = panel.marked.row(self.query()?, None, rows.len());
+        Some(row_key(&rows.get(row)?.named.token()))
+    }
+
+    /// Picks the skill whose whole name was typed after the `/` at `at`. The Mac's box makes its
+    /// pill; the plain box keeps it as typed.
+    fn take_skill(&mut self, at: usize) {
+        let Some(name) = self.edit.text.get(at + 1..).and_then(skills::named) else {
+            return;
+        };
+        if !skills::counts(&self.edit, at) {
+            return;
+        }
+        let end = at + 1 + name.len();
+        let skill = Named::Skill(name);
+        if self.edit.is_rich() {
+            return self.write(skill, at..end, false);
+        }
+        let typed = self.edit.text[at..end].to_owned();
+        let written = (typed != skill.token()).then_some(typed);
+        self.record(skill, at, written);
+    }
+
+    /// The caret has left the name after an open `@` or `/`, or the text is being sent: the longest
     /// name or id there is picked.
     fn settle(&mut self) {
         let Some(panel) = self.panel.take() else {
             return;
         };
-        if panel.sign != '@' || panel.pasted {
+        if panel.pasted {
             return;
+        }
+        if panel.sign == '/' {
+            return self.take_skill(panel.at);
         }
         let Some(after) = self
             .edit
@@ -615,9 +695,11 @@ impl Draft {
         };
         let left = match self.query() {
             None => true,
-            Some(q) => {
-                panel.sign == '@' && !display_names::open(q, &self.names.roles, &self.names.display)
-            }
+            Some(q) => match panel.sign {
+                '@' => !display_names::open(q, &self.names.roles, &self.names.display),
+                '/' => !skills::open(q),
+                _ => false,
+            },
         };
         if left {
             self.settle();
@@ -704,12 +786,13 @@ impl Draft {
         self.splice(range.clone(), &format!("{prefix}{token}{after}"));
         let at = range.start + offset;
         if self.edit.is_rich()
-            && let Some(role) = named.role()
+            && let Some(pill) = named.pill()
         {
-            // On the Mac a role is a pill (app.md, The box on the Mac), sent as its `@role`.
+            // On the Mac a role is a pill (app.md, The box on the Mac), sent as its `@role`, and
+            // a skill one sent as its `/name`.
             let caret = self.edit.focus;
             self.edit
-                .replace_with_pill(at..at + token.len(), role, &token);
+                .replace_with_pill(at..at + token.len(), pill, &token);
             self.edit.set_caret(caret);
         }
         let written = (token != named.token()).then_some(token);
@@ -755,13 +838,23 @@ impl Draft {
     }
 
     /// The panel's rows: roles for `@`; for `#`, current channels then General, and once letters
-    /// are typed the hidden ones after them. Letters narrow it.
+    /// are typed the hidden ones after them; for `/`, the pack's skills. Letters narrow it.
     pub(crate) fn choices(&self, names: &Names) -> Vec<Choice> {
         let (Some(panel), Some(query)) = (&self.panel, self.query()) else {
             return Vec::new();
         };
         let q = query.trim_end().to_lowercase();
         let starts = |s: &str| s.to_lowercase().starts_with(&q);
+        if panel.sign == '/' {
+            return skills::choices(query)
+                .into_iter()
+                .map(|s| Choice {
+                    shown: s.name.clone(),
+                    named: Named::Skill(s.name),
+                    detail: Some(s.description),
+                })
+                .collect();
+        }
         if panel.sign == '@' {
             return names
                 .roles
@@ -770,12 +863,14 @@ impl Draft {
                 .map(|r| Choice {
                     named: Named::Tag(r.clone()),
                     shown: super::home::name(r),
+                    detail: None,
                 })
                 .collect();
         }
         let channel = |(slug, name): &(String, String)| Choice {
             named: Named::Channel(Some(slug.clone())),
             shown: name.clone(),
+            detail: None,
         };
         let mut out: Vec<Choice> = names
             .channels
@@ -787,6 +882,7 @@ impl Draft {
             out.push(Choice {
                 named: Named::Channel(None),
                 shown: "General".into(),
+                detail: None,
             });
         }
         if !q.is_empty() {
@@ -828,6 +924,11 @@ impl Draft {
             return false;
         };
         let n = rows.len();
+        // The pack read since has no skill by this name: the list is closed.
+        if panel.sign == '/' && n == 0 && !skills::loading() {
+            self.panel = None;
+            return false;
+        }
         match ev.key {
             Key::Escape => self.panel = None,
             Key::Down | Key::Up if n > 0 => {
@@ -880,6 +981,9 @@ impl Draft {
             let Some(written) = &p.written else {
                 return true;
             };
+            if let Named::Skill(_) = p.named {
+                return true;
+            }
             if text.get(p.at..p.at + written.len()) != Some(written.as_str()) {
                 return true;
             }
@@ -900,6 +1004,7 @@ impl Draft {
         let mut channel = None;
         let mut tags: Vec<String> = Vec::new();
         let mut cc: Vec<String> = Vec::new();
+        let mut skills: Vec<String> = Vec::new();
         // The place is where the message goes when the text picks nothing to replace it: a
         // channel picked in the text replaces any place, a role picked replaces a role's page,
         // and a Copy alone leaves the place be. A channel's place keeps the roles picked.
@@ -914,6 +1019,7 @@ impl Draft {
                 Named::Channel(c) => channel = Some(c),
                 Named::Tag(r) if !tags.contains(&r) => tags.push(r),
                 Named::Copy(r) if !cc.contains(&r) => cc.push(r),
+                Named::Skill(s) if !skills.contains(&s) => skills.push(s),
                 _ => {}
             }
         }
@@ -958,6 +1064,7 @@ impl Draft {
         NewThread {
             model: self.picked.model.clone(),
             effort: self.picked.effort.clone(),
+            skills,
             ..new
         }
     }
@@ -993,10 +1100,93 @@ pub(super) fn diff(old: &str, new: &str) -> (usize, usize, usize) {
     (start, old.len() - tail, new.len() - tail)
 }
 
+/// The key of the row that picks `token`, a name with its sign.
+fn row_key(token: &str) -> String {
+    format!("choice-{}", &token[1..])
+}
+
+/// The sign at `at` of `text` when what follows it, to the end, is one line: a name a kept draft
+/// was left in the middle of.
+pub(super) fn unfinished_sign(text: &str, at: usize) -> Option<char> {
+    let rest = text.get(at..)?;
+    rest.chars()
+        .next()
+        .filter(|c| matches!(c, '@' | '/') && !rest.contains('\n'))
+}
+
 /// Where the "all" row stands in `rows`.
 fn all_row(rows: &[Choice]) -> Option<usize> {
     rows.iter()
         .position(|c| matches!(&c.named, Named::Tag(role) if role == ALL))
+}
+
+/// What a `/` list says before the pack is read.
+pub(super) const LOADING_SKILLS: &str = "Loading skills";
+
+/// The frame of the list above a box, for `@`, `#` and `/`, in a new thread's box and a reply's.
+pub(super) fn list(key: &'static str, k: &Kit) -> El {
+    col()
+        .key(key)
+        // A pick leaves the caret in the box, so typing goes on after it.
+        .preserve_focus_on_press(true)
+        .w_full()
+        .py(4.0)
+        .radius(10.0)
+        .fill(k.c.bg_deep)
+        .border(1.0, k.c.border_muted)
+}
+
+/// A list that may hold a whole pack: it scrolls past this height, which leaves the box in the
+/// Mac's window at the largest text size.
+pub(super) fn scrolled(list: El) -> El {
+    list.max_h(220.0).scroll(ScrollSpec::default())
+}
+
+/// The list's one line when it has no rows.
+pub(super) fn list_note(words: &'static str, k: &Kit) -> El {
+    text(words)
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .px(12.0)
+        .py(6.0)
+}
+
+/// A row of the list, shaded when `marked`; `detail` follows what it reads, on the same line.
+pub(super) fn list_row(
+    key: String,
+    shown: &str,
+    detail: Option<&str>,
+    marked: bool,
+    k: &Kit,
+) -> El {
+    let name = text(shown.to_owned()).font(k.ty.ui).color(k.c.text_base);
+    let line = row()
+        .key(key)
+        .w_full()
+        .px(12.0)
+        .py(6.0)
+        .center_y()
+        .role("button");
+    let line = match detail {
+        None => line.label(shown.to_owned()).child(name.grow(1.0).fit(k)),
+        Some(detail) => line
+            .shrink_by(0.0)
+            .gap(8.0)
+            .label(format!("{shown}, {detail}"))
+            .child(name.shrink_by(0.0))
+            .child(
+                text(detail.to_owned())
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .fit(k),
+            ),
+    };
+    match marked {
+        true => line.fill(k.c.bg_base),
+        false => line,
+    }
 }
 
 /// The panel above the box: one row per choice, the marked one shaded. A role's row ends in
@@ -1009,56 +1199,28 @@ pub(crate) fn panel<S: 'static>(
 ) -> Option<El> {
     let panel = draft.panel.as_ref()?;
     let rows = draft.choices(names);
-    let mut out = col()
-        .key("compose-panel")
-        // A pick leaves the caret in the box, so typing goes on after it.
-        .preserve_focus_on_press(true)
-        .w_full()
-        .py(4.0)
-        .radius(10.0)
-        .fill(k.c.bg_deep)
-        .border(1.0, k.c.border_muted);
     if rows.is_empty() {
-        let none = if panel.sign == '@' {
-            "No role by that name"
-        } else {
-            "No channel by that name"
+        let none = match panel.sign {
+            '@' => "No role by that name",
+            '/' if skills::loading() => LOADING_SKILLS,
+            '/' => return None,
+            _ => "No channel by that name",
         };
-        return Some(
-            out.child(
-                text(none)
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .px(12.0)
-                    .py(6.0),
-            ),
-        );
+        return Some(list("compose-panel", k).child(list_note(none, k)));
+    }
+    let mut out = list("compose-panel", k);
+    if panel.sign == '/' {
+        out = scrolled(out);
     }
     let query = draft.query().unwrap_or_default();
     let marked = panel.marked.row(query, all_row(&rows), rows.len());
     for (i, c) in rows.into_iter().enumerate() {
         let token = c.named.token();
         let named = c.named.clone();
-        let mut line = row()
-            .key(format!("choice-{}", &token[1..]))
-            .w_full()
-            .px(12.0)
-            .py(6.0)
+        let key = row_key(&token);
+        let mut line = list_row(key, &c.shown, c.detail.as_deref(), i == marked, k)
             .gap(8.0)
-            .center_y()
-            .role("button")
-            .label(c.shown.clone())
-            .on_press(move |st: &mut S| pick(st, named.clone()))
-            .child(
-                text(c.shown)
-                    .font(k.ty.ui)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .fit(k),
-            );
-        if i == marked {
-            line = line.fill(k.c.bg_base);
-        }
+            .on_press(move |st: &mut S| pick(st, named.clone()));
         // A copied "cc @all" would read as reaching every role and reach none (app.md).
         if let Named::Tag(role) = &c.named
             && role != ALL

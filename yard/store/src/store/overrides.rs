@@ -95,7 +95,7 @@ fn started_jobs(rows: &[EventRow]) -> usize {
 /// running (`handed` holds the ids of jobs with a handle). A job that
 /// recorded its start and died before its process ran is started again by
 /// the next pass, and its brief still carries the override.
-pub fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Value> {
+fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Value> {
     let at = rows
         .iter()
         .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))?;
@@ -153,6 +153,22 @@ pub struct OverrideRequest<'a> {
 }
 
 impl Store {
+    /// [`pending_override`] of `ticket`, from its latest release and the job
+    /// starts since.
+    pub fn pending_override(
+        &self,
+        ticket: TicketId,
+        handed: &[i64],
+    ) -> Result<Option<Value>, StoreError> {
+        let releases = self.newest_named(ticket, &crate::values::constants::RELEASES, i64::MAX)?;
+        let Some(release) = releases.last() else {
+            return Ok(None);
+        };
+        let mut rows = vec![release.clone()];
+        rows.extend(self.events_named_between(ticket, &JOB_STARTS, release.seq, i64::MAX)?);
+        Ok(pending_override(&rows, handed).cloned())
+    }
+
     /// `yard unpark --override --decision <D>`: release a `denied` park
     /// under a ratified team decision whose text holds the park's recorded
     /// command. Without `ran`, `unparked` carries the override, and the next

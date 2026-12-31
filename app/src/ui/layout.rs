@@ -57,6 +57,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 
 pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     display_names::set(home::nav_now(st));
+    super::skills::set(st);
     mark::set_retired(home::nav_now(st));
     post_actions::show(st);
     super::code::show(st);

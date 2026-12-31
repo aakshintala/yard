@@ -32,6 +32,7 @@ pub mod search;
 pub mod sessions;
 pub mod settings;
 pub mod shelf;
+pub mod skills;
 pub mod system;
 pub mod thread;
 pub mod tickets;
@@ -60,6 +61,7 @@ reads! {
     sessions,
     settings,
     shelf,
+    skills,
     system,
     thread,
     tickets,

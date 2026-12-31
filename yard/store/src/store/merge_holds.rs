@@ -53,6 +53,8 @@ pub enum MergeStop {
     Held(MergeHold),
     /// Repo policy no longer permits the empty check list read by the pass.
     PolicyChanged,
+    /// The review trust counter is `now`, not the one the pass read.
+    TrustChanged { now: i64 },
     /// A role placed the ticket since the pass read its record: the pass
     /// reads it again.
     Placed,
@@ -196,14 +198,16 @@ impl Store {
         held: Held<'_>,
         placements: u32,
     ) -> Result<Option<MergeStop>, StoreError> {
-        self.begin_merge_if(held, placements, || true)
+        self.begin_merge_if(held, placements, self.review_epoch()?, || true)
     }
 
-    /// Record a merge only if the current policy still permits its CI read.
+    /// Record a merge only if the review trust counter is still the one the
+    /// pass read, and the current policy still permits its CI read.
     pub fn begin_merge_if(
         &self,
         held: Held<'_>,
         placements: u32,
+        review_epoch: i64,
         policy: impl FnOnce() -> bool,
     ) -> Result<Option<MergeStop>, StoreError> {
         self.while_held(held, || {
@@ -219,6 +223,10 @@ impl Store {
             }
             if self.placed_since(held.ticket, placements)? {
                 return Ok(Some(MergeStop::Placed));
+            }
+            let now = self.review_epoch()?;
+            if now != review_epoch {
+                return Ok(Some(MergeStop::TrustChanged { now }));
             }
             if !policy() {
                 return Ok(Some(MergeStop::PolicyChanged));
@@ -451,6 +459,11 @@ mod tests {
         // Another claim of the ticket does not end the call: the old pass
         // can be alive, so a hold is refused inside the call.
         store.claim(id, "lane-b", lease).unwrap();
+        // The old pass holds no claim now, so it begins no call of its own.
+        assert!(matches!(
+            store.begin_merge(held, 0),
+            Err(StoreError::ClaimLost { .. })
+        ));
         assert!(matches!(
             store.set_merge_hold(id, true, "flywheel", Some("still inside")),
             Err(StoreError::Refused { .. })

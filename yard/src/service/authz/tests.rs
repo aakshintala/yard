@@ -1205,6 +1205,44 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
 }
 
 #[test]
+fn rented_host_commands_are_chief_and_admin_only() {
+    let mut config = config().clone();
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    for args in [
+        vec!["host", "rent", "box"],
+        vec!["host", "sleep", "box"],
+        vec!["host", "sleep", "box", "--now"],
+        vec!["host", "delete", "box"],
+        vec!["host", "list"],
+    ] {
+        let command = command(&args);
+        assert!(always_applied(&command));
+        for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
+            assert!(
+                authorize(&actor, &command, &holding(), &config).is_ok(),
+                "{args:?}: {actor:?}"
+            );
+        }
+        for actor in [
+            Actor::Owner,
+            Actor::Identity("role:surveyor".into()),
+            Actor::Identity("lane:t-1".into()),
+            Actor::Identity("worker:box".into()),
+        ] {
+            assert!(
+                authorize(&actor, &command, &holding(), &config).is_err(),
+                "{args:?}: {actor:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_admin_and_the_chief_change_a_deploy() {
     let mut config = config().clone();
     let mut chief = config.role("chief");

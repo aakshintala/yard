@@ -227,6 +227,10 @@ Its prompt is short:
 A fix job is not sent the diff.
 It wrote it.
 
+### Skills
+
+A `job` or `review` node may name skills from the owner's pack with `skills`; which job takes them, the pin and the brief are in skills.md, "Skills of pipeline jobs".
+
 ### Compaction
 
 A long ticket fills the session.
