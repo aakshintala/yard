@@ -141,6 +141,7 @@ A page is open while something reads it: the app reads it again while it is on a
 - When the page's role is no longer configured, the answer says so, holds no figures and runs nothing.
 - `[console] pages = false` turns pages off: none is listed or answered, no query runs, a fill under way stops at its next query, and all figures are dropped.
   It is read again on a reload.
+- The reload that removes the role or turns pages off drops the figures itself, so giving either back finds none, whether or not anyone read the page in between.
 - A fill has its own thread and its own read-only connections and holds no lock over a query, so it delays no post and no job start.
   At most two pages fill at once; another waits for a later read.
 

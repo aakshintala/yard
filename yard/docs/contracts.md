@@ -429,6 +429,7 @@ A page whose role has left the config stays until admin removes it.
 - The read never waits for a fill. It answers with the figures held, `filling` while newer ones are being read, and `refresh_secs` until the next read that may start a fill.
 - Queries run through `store::query_at` as the page's role, so they have the views and refusals of that role's `yard query`, one second and 500 rows each. They leave no lookup record.
 - The setting and the role are checked again before each query and before the result is kept.
+- `yard config reload` drops the held figures as it puts the config in force: all of them with pages off, else those of roles the config no longer names. A fill under way for a dropped page keeps nothing.
 - Held figures belong to one name, role, revision and pair of times. A fill of a definition that was since replaced or removed is thrown away.
 - Limits are on the JSON text held: 512 KiB a page, 8 MiB in all, the least recently opened dropped first. At most two fills run at once.
 - A failed part keeps the last figures it filled with under the same definition; `failures` gives the reason and those figures' time by the part's place, such as `parts[1]` or `parts[0].items[2].parts[0]`.

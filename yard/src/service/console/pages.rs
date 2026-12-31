@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use super::places::{Count, Place};
 use super::{Answer, Console};
+use crate::config::Config;
 use crate::service::Shared;
 use crate::settings::opening::StoreConfig;
 use crate::store::{LivePage, Store, query_at};
@@ -102,6 +103,18 @@ impl Figures {
 
     fn clear(&self) {
         self.lock().pages.clear();
+    }
+
+    /// Drop what `config`, just put in force, lets no page show: every page
+    /// with pages off, else those of a role it does not name. Done at the
+    /// reload, so a later reload that allows them again finds nothing old,
+    /// whether or not anyone read a page in between.
+    pub(crate) fn reloaded(&self, config: &Config) {
+        let roles = config.role_names();
+        let on = config.pages_on();
+        self.lock()
+            .pages
+            .retain(|_, entry| on && roles.contains(&entry.of.role.as_str()));
     }
 
     /// Note that `page` was read at `now`: what is held of it, and its next

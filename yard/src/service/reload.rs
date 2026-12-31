@@ -135,6 +135,8 @@ fn reload_held_checked(
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
+    // After the replace: a fill that ends in between already asks it.
+    shared.pages.reloaded(&live.get());
     shared.lock().keys = keys;
     // The next tick takes the new config at once (pipeline.md, "Tick
     // cadence").

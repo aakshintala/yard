@@ -5,6 +5,8 @@ use super::passkey::enrolled_in;
 use super::threads::ok;
 use super::*;
 use crate::ports::job_runner::JobKind;
+use crate::service::reload;
+use crate::settings::opening::StoreConfig;
 use crate::store::testing::{execute, ticket};
 
 const ROLE: &str = "flywheel";
@@ -60,8 +62,8 @@ fn fills(world: &World) -> u64 {
     world.shared.pages.fills_started()
 }
 
-/// Puts the config `change` makes in force, as a reload does.
-fn reload(world: &World, change: impl FnOnce(&mut Config)) {
+/// Puts the config `change` makes in force and tells nothing else of it.
+fn replace(world: &World, change: impl FnOnce(&mut Config)) {
     let mut config = (*world.live.get()).clone();
     change(&mut config);
     world.live.replace(config, world.live.file());
@@ -207,31 +209,63 @@ fn a_page_over_512_kib_keeps_its_last_figures_and_all_pages_keep_to_8_mib() {
 }
 
 #[test]
-fn a_removed_role_or_pages_turned_off_runs_nothing_and_shows_no_figures() {
-    let origin = Some("http://localhost:7878");
-    let world = world_with("pages-off", Duration::from_secs(5), origin);
-    put(&world, "cost", &[COUNT]);
+fn a_removed_role_or_pages_turned_off_runs_nothing_and_drops_all_figures() {
+    let origin = "http://localhost:7878";
+    let world = world_with("pages-off", Duration::from_secs(5), Some(origin));
+    // The file `yardd` runs from, and `yard config reload` of it.
+    let write = |role: bool, pages: bool| {
+        reload::tests::write(&world.dir, |text| {
+            let scout = "\n[roles.scout]\nactivations = false\nratifier = \"surveyor\"\n";
+            text + if role { scout } else { "" }
+                + &format!(
+                    "\n[console]\nlisten = \"127.0.0.1:7878\"\norigin = \"{origin}\"\n\
+                     pages = {pages}\n"
+                )
+        })
+    };
+    let (config, file) = Config::load_with_file(&write(true, true)).unwrap();
+    world.live.replace(config, file);
+    let reload = |role, pages| {
+        write(role, pages);
+        reload::reload(&world.live, &world.store, &world.shared, "admin").unwrap();
+    };
+    // The world's own store was opened before scout was a role.
+    Store::open_configured(&world.live.get(), world.clock.clone())
+        .unwrap()
+        .put_live_page("cost", &definition(&[COUNT]), "scout")
+        .unwrap();
     settled(&world, "cost");
-    world.clock.advance(Duration::from_secs(60));
 
-    let roles = world.live.get().roles.clone();
-    reload(&world, |config| {
-        config.roles.as_mut().unwrap().remove(ROLE);
-    });
+    // Taken away and given back with no read in between and no time passed:
+    // the next read finds nothing old and fills again.
+    for (role, pages) in [(true, false), (false, true)] {
+        let before = fills(&world);
+        reload(role, pages);
+        reload(true, true);
+        let page = read(&world, "cost");
+        assert_eq!(page["page"], Value::Null, "role {role}, pages {pages}");
+        assert_eq!(page["filling"], true);
+        settled(&world, "cost");
+        assert_eq!(fills(&world), before + 1);
+    }
+
+    // A reload that leaves both alone keeps the figures.
+    reload(true, true);
+    assert!(read(&world, "cost")["page"].is_object());
+
+    world.clock.advance(Duration::from_secs(60));
+    reload(false, true);
     let page = read(&world, "cost");
-    assert_eq!(page["role"], ROLE);
+    assert_eq!(page["role"], "scout");
     assert_eq!(page["role_configured"], false);
     assert_eq!(page["page"], Value::Null);
     assert_eq!(page["filling"], false);
 
-    reload(&world, |config| {
-        config.roles = roles;
-        config.console.as_mut().unwrap().pages = false;
-    });
+    reload(true, false);
     assert_eq!(status(&owner_get(&world, "/api/pages/cost")), "404");
     let listed: Value = serde_json::from_str(body(&owner_get(&world, "/api/pages"))).unwrap();
     assert_eq!(listed, json!({ "on": false, "pages": [] }));
-    assert_eq!(fills(&world), 1);
+    assert_eq!(fills(&world), 3);
 }
 
 #[test]
@@ -255,7 +289,7 @@ fn a_slow_fill_holds_up_no_post_and_no_job_start() {
     assert_eq!(fills(&world), 1);
 
     // Turned off part way, it stops at its next query and keeps nothing.
-    reload(&world, |config| {
+    replace(&world, |config| {
         config.console.as_mut().unwrap().pages = false;
     });
     for _ in 0..500 {
