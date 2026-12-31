@@ -187,7 +187,7 @@ impl Config {
     pub fn remote(&self, host: &str) -> bool {
         self.hosts
             .get(host)
-            .is_some_and(|host| host.worker_token.is_some())
+            .is_some_and(|host| host.worker_token.is_some() || host.rented.is_some())
     }
 
     /// Whether `yardd` starts some job as its own child: the service host,
@@ -526,7 +526,7 @@ impl Config {
         let floor_gb = self
             .hosts
             .values()
-            .filter(|host| host.worker_token.is_none())
+            .filter(|host| host.worker_token.is_none() && host.rented.is_none())
             .flat_map(|host| &host.disks)
             .filter(|disk| dir.starts_with(&disk.path))
             .max_by_key(|disk| disk.path.components().count())
@@ -787,6 +787,13 @@ impl Config {
             return Err(serde::de::Error::custom(refused.join("\n")));
         }
         for (name, repo) in &config.repos {
+            if repo.no_ci && config.service.own_repo.as_deref() == Some(name.as_str()) {
+                return Err(serde::de::Error::custom(format!(
+                    "`no_ci` on {name}: yard deploys itself from it, and picks a commit by its finished CI run"
+                )));
+            }
+            repo.check_policy()
+                .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.check_form()
                 .map_err(|error| serde::de::Error::custom(format!("[repos.{name:?}] {error}")))?;
             repo.import.check().map_err(|error| {
@@ -965,6 +972,7 @@ impl Config {
             base,
         )
         .map_err(serde::de::Error::custom)?;
+        super::rentals::validate_lane_hosts(&mut config, base).map_err(serde::de::Error::custom)?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [

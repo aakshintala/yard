@@ -14,6 +14,12 @@ use super::MIGRATIONS;
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
     (
+        "202612302000_closed_order",
+        "closed_unstamped",
+        "ticket_id",
+        "Replaced by the derived closed_order table, backfilled from tickets and events.",
+    ),
+    (
         "202612301001_remove_channel_keeper",
         "works",
         "keeper",
@@ -28,9 +34,11 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
-const DELETED_ROWS: &[(&str, &str, &str)] = &[
-    // Empty since the squash into `0000_baseline` (t-2454).
-];
+const DELETED_ROWS: &[(&str, &str, &str)] = &[(
+    "202612302000_closed_order",
+    "closed_unstamped",
+    "Replaced by closed_order, backfilled from tickets and events.",
+)];
 
 /// The versions that two or more migrations already share:
 /// `(version, slugs, why it is harmless)`. Each group touches different
@@ -386,6 +394,12 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
+    (
+        // An app's token is 64 hex digits and its kind is `app`.
+        "app_notification_devices",
+        "INSERT INTO app_notification_devices (token, label)
+             VALUES (hex(zeroblob(32)), 'x');",
+    ),
     (
         // An item is shelved on a work or a direct thread, not both.
         "shelf_items",

@@ -82,12 +82,12 @@ mod tests {
             "GET /repos/example/widgets/installation" => reply(
                 "",
                 200,
-                r#"{"id": 42, "app_id": 1, "app_slug": "agents", "account": {"login": "example"}}"#,
+                r#"{"id": 42, "app_id": 1, "app_slug": "agents", "permissions": {"contents": "write"}, "account": {"login": "example"}}"#,
             ),
             "POST /app/installations/42/access_tokens" => reply(
                 "",
                 201,
-                r#"{"token": "tok-1", "expires_at": "2099-12-01T13:00:00Z"}"#,
+                r#"{"token": "tok-1", "expires_at": "2099-12-01T13:00:00Z", "permissions": {"metadata": "read"}}"#,
             ),
             "GET /repos/example/widgets/commits/develop/status?per_page=1" => {
                 reply("", 200, r#"{"sha": "d1"}"#)

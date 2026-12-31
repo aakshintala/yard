@@ -409,10 +409,12 @@ impl LiveJobRunner {
             }
             return Ok(JobHandle(key.to_string()));
         }
+        let mut slot = None;
         let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
-                let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
+                let (cwd, check, paths) = self.ready_slot(key, order, check, rev.as_deref())?;
+                slot = paths;
                 let mut command = self.whole_check_command(key, &dir, &cwd, None, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
@@ -488,7 +490,7 @@ impl LiveJobRunner {
             // directory is no evidence of it.
             command.env("YARD_WORKTREE", &order.worktree);
         }
-        self.spawn_supervisor(&dir, command)?;
+        self.spawn_in_slot(&dir, command, slot)?;
         Ok(JobHandle(key.to_string()))
     }
 

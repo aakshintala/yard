@@ -1053,7 +1053,8 @@ pub(crate) fn authorize(
 /// (section 5): a lane's reads its repo's contents; admin and a lane-host
 /// worker get the conductor's set. Asked for `workflows`, a role holding the
 /// grant gets the conductor's set plus `workflows` write, and anyone else
-/// none. Never `administration` or `statuses` write. `None` for an actor that
+/// none. Never `administration`, `checks` or `statuses` write, which the
+/// adapter's `scoped_token` refuses too. `None` for an actor that
 /// gets none. Asked `read_only`, any actor that gets a token gets a lane's
 /// set, `contents` read, and `workflows` is refused.
 pub(crate) fn gh_token_permissions(
@@ -1066,14 +1067,7 @@ pub(crate) fn gh_token_permissions(
         let set = gh_token_permissions(actor, workflows, false, config)?;
         return (set.get("workflows").is_none()).then(|| serde_json::json!({ "contents": "read" }));
     }
-    let conductor = serde_json::json!({
-        "contents": "write",
-        "pull_requests": "write",
-        "issues": "write",
-        "actions": "write",
-        "checks": "read",
-        "statuses": "read",
-    });
+    let conductor = crate::ports::github::live::conductor_permissions();
     match (who(actor)?, workflows) {
         (Who::Role(role), true) if holds_workflows(config, role) => {
             let mut set = conductor;

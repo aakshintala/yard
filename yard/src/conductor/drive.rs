@@ -877,15 +877,15 @@ impl Conductor<'_> {
             // record the park is written to: a PR with no check is a wait until
             // the window since the push has run out. A ticket in an overlap
             // wait shows that wait and runs no window, and merges main when
-            // the wait ends (t-991). At the merge step there is no window.
+            // the wait ends (t-991).
             let position = match derived.position {
                 Position::Wait {
                     step: step @ (Step::WaitCi | Step::Merge),
                     on: Wait::Pr(PrWait::NoChecks { mergeable }),
                 } => match self.overlap_holds(ticket.id, step)? {
                     Some(position) => position,
-                    None if step == Step::WaitCi => {
-                        match self.park_ci_missing(ticket, &facts, mergeable, &mut located) {
+                    None => {
+                        match self.park_ci_missing(ticket, &facts, step, mergeable, &mut located) {
                             Ok((Some(report), _)) => {
                                 return Ok(Report {
                                     outcome: Outcome::Park(report),
@@ -946,7 +946,6 @@ impl Conductor<'_> {
                             Err(Halt::Running) => return Err(NO_MEMBER),
                         }
                     }
-                    None => derived.position,
                 },
                 position => position,
             };
@@ -1218,6 +1217,9 @@ fn retry_chain_of(
     while let Some(job) = chain.next_if(|job| retried.contains_key(&job.id)) {
         match retried[&job.id].as_str() {
             QUOTA => tried.extend(job.model),
+            // A continuation is a new job: quota is read afresh rather
+            // than bypassed as for a job that never reached its model.
+            "unfinished" => break,
             // The move off a model: the next job does not stay on it.
             GAVE_UP => {}
             _ if last => same = job.model,
@@ -1587,6 +1589,7 @@ fn why_said(why: &str) -> &'static str {
         "cut" => "its last job was cut short",
         "context" => "its last job filled its context",
         "gave_up" => "its last job gave up with nothing changed",
+        "unfinished" => "its last job saved work with more left to do",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

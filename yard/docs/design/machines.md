@@ -1,6 +1,6 @@
 # Design: how yard uses a rented machine
 
-Status: rented lane hosts and their orchestration are planned again since 2026-12-30, but not built. Check machines are built and off by default (Check machines, below). The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
+Status: rented lane-host settings and their validation are built; renting and orchestration are not yet built. A configured rented host receives no tickets or down alerts, and doctor reports renting is not ready. The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`. The boat.dev adapter implements confirmed deletion and the lane-host port operations. Check machines are built and off by default (Check machines, below). The Tailscale [OAuth documentation](https://tailscale.com/docs/features/oauth-clients) and [API schema](https://api.tailscale.com/api/v2?outputOpenapiSchema=true) were checked on 2026-12-30. The services were checked against their public documentation on 2026-12-24. A boat.dev trial ran on 2026-12-24 and ended early on 2026-12-25, when rented lane hosts were taken out of plan.
 
 Someone with only a laptop can rent a machine from a service such as boat.dev and have yard use it as a lane host. This document says what yard asks of such a service, how a rented machine joins, sleeps, wakes and leaves, and what it may cost.
 
@@ -350,10 +350,11 @@ toolchain = "rented-toolchain.sh"   # optional: beside yard.toml, holds no secre
 - The table is `[rentals]`, since `[service]` already names `yardd`'s own settings.
 - `rented` says that the host runs through a worker. `worker_token` beside it is refused: `yardd` issues that token. A host with no `rented` table loads and behaves as today.
 - Refused at load: a `rental` that names no `[rentals]` entry, an unknown `kind`, a `rented` host with no `[network]` or no `[service] worker_listen`, no `monthly_limit_usd`, and `yardd`'s own host as a rented one. Like the rest of the file these tables refuse unknown keys.
+- `idle_minutes` defaults to 20 and must be at least 1; `monthly_limit_usd` must be positive and finite. Load requires exactly one nonempty `key_path` or file-name `key_credential` for each account and network, resolves paths beside the config, and never opens a key. Doctor reports a missing or widely readable key by path, never content. Until renting is ready, rented hosts take no tickets, raise no down alerts, and doctor reports renting is not ready.
 - When the config and the yes differ, the lower limit holds and the size stays the agreed one, until a new yes.
 - **Keys** follow a GitHub App's: `key_path`, or `key_credential`, a name under `$CREDENTIALS_DIRECTORY`. They are files on `yardd`'s host that only its user can read, read at each use and never copied to the store, a log or any lane host. The person makes them.
 - The service key gets the narrowest scope that works. On boat.dev that is create, read, update, stop, resume, run a command, read the account's limits (`account.read`, where the price is), and delete only what this key made. A replaced key therefore may not delete an older machine; yard says so and the person deletes it by hand.
-- The network key is an OAuth client limited to `tag:yard-rented`, with the scopes `auth_keys` and `devices:core` ([OAuth clients](https://tailscale.com/docs/features/oauth-clients)).
+- The network key is an OAuth client limited to `tag:yard-rented`, with the scopes `auth_keys` and `devices:core` ([OAuth clients](https://tailscale.com/docs/features/oauth-clients)). Its file has exactly two lines: client ID then client secret, each trimmed and nonempty. Yard reads it and obtains a fresh in-memory access token on each port call. The adapter refuses removal unless the device carries the configured tag; a lost answer may mean a change took effect.
 
 Commands, for the chief of staff and admin only, and refused over the network as every role's are:
 
@@ -395,10 +396,10 @@ Read and not run, 2026-12-24. "Not documented" means the public pages do not say
 |---|---|---|
 | `make` | [Yes](https://docs.boat.dev/api/reference/sandboxes/create-sandbox). An `Idempotency-Key` returns the same machine for [24 hours](https://docs.boat.dev/api/v1#idempotent-sandbox-creation). Takes labels. `noEnv` leaves the account's secrets off, `monitoring: false` turns recording off, `requireDiskRetention` refuses an account that keeps no disks | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/create-a-sprite). The name is unique: a second create answers 409 `already_exists`. Takes labels |
 | `find` | [Yes](https://docs.boat.dev/api/reference/sandboxes/list-sandboxes), by label | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/get-a-sprite), by name |
-| `start` | [Yes](https://docs.boat.dev/api/reference/sandboxes/resume-sandbox), the same id. 409 while a stop runs. Resuming a running one: not documented | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/start-a-sprite). `already_running` only for a cold start |
+| `start` | [Yes](https://docs.boat.dev/api/reference/sandboxes/resume-sandbox), the same id. 409 while a stop runs. The trial's repeat while running answered 200 with the same id | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/start-a-sprite). `already_running` only for a cold start |
 | `stop` | [Yes](https://docs.boat.dev/snapshots/stop). Repeating it returns the running or last stop. An exact stop is safe for databases. Fails when the disk cannot be saved | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/stop-a-sprite), warm or cold. Repeating a cold stop: not documented |
 | `set_deadline` | [Yes](https://docs.boat.dev/long-running-tasks/auto-stop): `ttlSeconds`, counted from the change, up to 30 days. A free trial allows at most 2 hours | A hard stop: not documented. [Keep-awake](https://docs.fly.io/sprites/api/2026-12-01/sprites/keep-a-sprite-awake) is a lease of at most one hour; after it the [idle rule](https://docs.fly.io/sprites/concepts/lifecycle) applies, and a running exec or shell session, or an open connection to the machine's URL or services, keeps it running |
-| `delete` | [Yes](https://docs.boat.dev/data-retention/delete), confirmed by a header and polled to its end. Repeating it: not documented | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/delete-a-sprite). A name being deleted answers `name_being_deleted` |
+| `delete` | [Yes](https://docs.boat.dev/data-retention/delete), confirmed by a header and polled to its end. In the trial, a repeat while deleting answered 202 with the same operation, then GET answered 404; repeating after completion is open | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/delete-a-sprite). A name being deleted answers `name_being_deleted` |
 | `read` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox), with the deadline and a health mark | [Yes](https://docs.fly.io/sprites/api/2026-12-01/sprites/get-a-sprite); the [states](https://docs.fly.io/sprites/concepts/lifecycle) |
 | `cost` | [Yes](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage): dollars for a period, and billable seconds weighted by size | [Partly](https://docs.fly.io/sprites/api/2026-12-01/usage/read-sprite-usage): CPU and memory used, no dollars |
 | `price` | [Yes](https://docs.boat.dev/api/reference/account/get-boat-limits): dollars an hour of a `default` machine, other sizes by [multiplier](https://docs.boat.dev/api/reference/sandboxes/get-sandbox-usage). [On the pricing page](https://docs.boat.dev/pricing): $0.036 an hour for `default`; a stopped one is free; plans from $20 a month; extra charges past a number of starts | [On a page](https://docs.fly.io/sprites/sprites-2/overview#pricing), or a command over SSH. By CPU and memory used, so no fixed hourly price. Stored data is charged while stopped |
@@ -426,7 +427,7 @@ A Sprites adapter cannot be shipped under this contract until a hard stop is fou
 
 ### What the boat.dev trial must answer
 
-The first trial is recorded below. The unanswered portions still need checking before the affected lane-host work is relied on; questions 1, 2 and 9 come first for a new service, since a no to 1 or 2, or no price to read in 9, stops that work.
+The first trial is recorded below. The unanswered portions still need checking before the affected lane-host work is relied on; questions 1, 2 and 9 come first for a new service, since a no to 1 or 2, or no price to read in 9, stops that work. The owner permits building without waiting for the ten-day test and assumes a machine rejoins after a long stop.
 
 1. Can a machine join a tailnet as an ordinary network interface, so that a plain TCP connection to `yardd`'s address works? The client's proxy mode, for machines without one, is not enough: the worker does not speak it.
 2. After a stop of over an hour, does it rejoin with no key, as the same device with the same tailnet address? And after 10 days?
@@ -443,16 +444,16 @@ The first trial is recorded below. The unanswered portions still need checking b
 Trial findings (2026-12-24 to 2026-12-25):
 
 1. Yes: a real network interface, and plain TCP worked.
-2. Yes after 71 minutes stopped, with no key, the same device and address; 10 days was not tested.
+2. Yes after 71 minutes stopped, with no key, the same device and address. Ready in about 14 seconds and on the network five seconds later. Rejoin after 10 days is assumed, not yet tested.
 3. Only the one allowed test port answered; blocked ports tried on three devices stayed blocked. A blocked port may say “no route” or time out where a closed one says “refused”.
 4. Yes for users, homes, file modes, a worktree, a small build cache and an enabled unit.
 5. A secret sent as standard input showed nowhere, with recording on or off; the text of a command is kept when recording is on.
 6. A stop took 23 seconds with little data and 14 minutes 15 seconds with 30 GB; starts took 10 to 18 seconds. The first full read of 250,000 small files (3.9 GB) took 191 seconds.
-7. A second start answers 200 with the same id; a second delete answers 202 with the same operation.
+7. A repeated start answers 200 with the same id. A repeated stop answers 202 with the same operation while stopping and 200 once stopped. A repeated delete answers 202 with the same operation while deleting, then GET answers 404. Delete after completion is open.
 8. Yes: work ends at the deadline with a command running and a connection open. “Stopped” showed 3 minutes 6 seconds later, once the 30 GB disk was saved; that time was not billed.
-9. The price reads as 0.036 on the trial plan. A `small` machine up for 3609 seconds was billed 1801 seconds, $0.01801. The figure is live and did not change over the next 19 hours.
-10. Not tested.
-11. Not tested.
+9. The price reads as 0.036 on the trial plan. A `small` machine up for 3609 seconds was billed 1801 seconds, $0.01801. Usage is live, readable after stop and deletion, and saving the disk is not billed. Paid-plan pricing and start charges remain open.
+10. Open: the trial allows at most two hours.
+11. Open: not yet tested.
 
 ## 7. The tickets
 
@@ -461,16 +462,16 @@ Paths are relative to `yard/`; `new` marks a path that does not exist yet. Statu
 | # | Ticket and status | Needs | Files |
 |---|---|---|---|
 | 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
-| 2 | **Partly built:** the rental port and fake exist for checks. Add delete and any lane-host contract gaps, the private network port and fake, and shared redaction | 1 | `src/ports/mod.rs`, `src/ports/rental/mod.rs`, `src/ports/rental/fake.rs`, new `src/ports/network/mod.rs` and `src/ports/network/fake.rs`, `src/ports/github/redact.rs`, `docs/contracts.md` |
-| 3 | **Partly built:** `[rentals]` and its credentials exist for checks. Add `[network]`, `rented` host settings and their validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
+| 2 | **Built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host adapter is built in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
+| 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation; rented hosts remain unavailable until orchestration is built | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Not built:** add rented-host machine records, operations, runs and cost | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
 | 5 | **Not built:** add `yard host rent`, `sleep`, `delete`, `list` and the two questions | 3, 4 | `src/cli/args.rs`, `src/cli/roles.rs`, `src/service/authz.rs`; new `src/service/machines.rs` and `src/service/machines/asks.rs`; `docs/design/identities.md` |
 | 6 | **Not built:** add sleep, wake, deadline and asleep-host handling | 5 | New `src/service/machines/pass.rs`; `src/service/mod.rs`, `src/service/hosts.rs`, `src/service/server/status.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `src/dispatcher/wake.rs`, `docs/design/worker.md` |
 | 7 | **Not built:** add the lane-host cost count and limit, separate from checks | 6 | New `src/service/machines/cost.rs` and `src/service/machines/pass.rs`; `src/dispatcher/admits.rs`, `src/dispatcher/hosts.rs`, `src/dispatcher/waits.rs`, `docs/design/worker.md` |
 | 8 | **Not built:** add lane-host setup, joining and leaving | 5 | New `src/service/machines/setup.rs`, `src/service/machines/leave.rs` and scripts in `deploy/rented/`; `src/service/tokens.rs`, `src/service/hosts.rs`, `deploy/install-update-helper.sh`, `deploy/INSTALL.md` |
 | 9 | **Not built:** leave asleep hosts out of deploys and update them on waking | 6 | `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
-| 10 | **Not built:** add the Tailscale adapter | 2, 3 | New `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
-| 11 | **Partly built:** the boat.dev adapter exists for checks. Add delete, lane-host contract gaps and their tests, including price and lost-answer cases | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
+| 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
+| 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
 | 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
 | 13 | **Not built:** rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 
