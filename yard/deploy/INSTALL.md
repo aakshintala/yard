@@ -1011,8 +1011,10 @@ by its u64 big-endian byte length. Files live in the root-owned policy directory
 under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
 nor parents may be role-writable or symlinks. A `role_launch` order must name the
 mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
-calls are refused. This ticket does not provide the worker routing/relay that
-will eventually send that order, nor a way to select a remote placement.
+calls are refused. On yardd's host the administrator copies the role's account,
+its uid, the runner socket and this digest to
+`[roles.<name>.machines.<host>]` in `yard.toml`. yardd still refuses to place a
+role on another host, so the entry has no effect yet.
 
 ## A role's own runner
 

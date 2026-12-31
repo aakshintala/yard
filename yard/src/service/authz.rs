@@ -112,7 +112,8 @@ enum Who<'a> {
     /// A reviewer job's token: `job end` on its own job and `slot run` for
     /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
-    /// A `--slot` helper job's token: `slot run` for its own job, and
+    /// The token of a `--slot` helper job, or of a helper of a role on
+    /// another machine: `slot run` for its own job, and
     /// nothing else (harness.md, section 1).
     Helper,
     /// The owner-held token, not the console's passkey: helper jobs of its

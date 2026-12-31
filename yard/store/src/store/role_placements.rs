@@ -1,5 +1,6 @@
 //! Durable role defaults, subject placements and immutable job routes
-//! (role-machines.md section 1). Remote execution remains disabled.
+//! (role-machines.md section 1). Remote placement is behind
+//! `ParkRouting::remote_roles`, which only tests turn on.
 //!
 //! Edit for: placement resolution, owner/admin gates and route snapshots.
 //! Moves are in `role_moves.rs`.
@@ -33,15 +34,38 @@ pub struct RoleMapping {
     pub account: Option<String>,
     /// The path of the account's runner socket.
     pub runner: Option<String>,
+    /// What only a mapping on another host has.
+    pub remote: Option<RemoteMapping>,
     /// Whether the config grants the role anything.
     pub granted: bool,
+}
+
+/// What `yardd` cannot look up of an account on another host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMapping {
+    pub uid: u32,
+    /// Checked by the target at each launch; not part of the route.
+    pub policy_digest: String,
 }
 
 impl RoleMapping {
     /// A content revision of the account mapping. No uid lookup here:
     /// account provisioning/preflight owns that check.
-    pub(super) fn revision(&self) -> Result<String, StoreError> {
-        Ok(serde_json::to_string(&(&self.account, &self.runner))?)
+    pub fn revision(&self) -> Result<String, StoreError> {
+        Ok(match &self.remote {
+            Some(remote) => serde_json::to_string(&(&self.account, &self.runner, remote.uid))?,
+            None => serde_json::to_string(&(&self.account, &self.runner))?,
+        })
+    }
+}
+
+impl RoleRoute {
+    /// The account's uid on the other host, as the mapping gave it when the
+    /// route was saved; `None` for a route on `yardd`'s own machine.
+    pub fn remote_uid(&self) -> Option<u32> {
+        serde_json::from_str::<(String, String, u32)>(&self.mapping_revision)
+            .ok()
+            .map(|(_, _, uid)| uid)
     }
 }
 
@@ -109,7 +133,8 @@ impl Store {
     }
 
     pub(super) fn local_placement_host(&self, host: &str) -> Result<(), StoreError> {
-        if host.is_empty() || host != self.routing.role_host {
+        if host.is_empty() || (host != self.routing.role_host && !self.routing.remote_roles.is_on())
+        {
             return Err(StoreError::Activation(
                 "remote role placement is not enabled; no fallback host is chosen".into(),
             ));
@@ -280,10 +305,22 @@ impl Store {
         // Existing local routes remain observable after the service default
         // changes. Only a new binding must be local to the current service;
         // the full saved-route comparison below still refuses redirection.
-        if self.role_route(row.id)?.is_none() && placement.host != service_host {
+        if self.role_route(row.id)?.is_none()
+            && placement.host != service_host
+            && !self.routing.remote_roles.is_on()
+        {
             return Err(StoreError::Activation(
                 "saved role placement is not local; remote execution is not enabled".into(),
             ));
+        }
+        if placement.host != service_host && self.role_route(row.id)?.is_none() {
+            // A local account is never saved as another machine's.
+            if mapping.remote.is_none() {
+                return Err(StoreError::Activation(format!(
+                    "role {} has no account mapping for host {}",
+                    row.role, placement.host
+                )));
+            }
         }
         let route = RoleRoute {
             key: row.job_key(),
