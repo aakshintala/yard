@@ -31,7 +31,7 @@ The app workspace and t-2576's compiler settings are unchanged.
 
 ## 1. Evidence and limits
 
-Read README.md, AGENTS.md, the module headers, contracts.md, spec.md, journeys.md, pipeline.md section 5, ci-throughput.md sections 1 and 4, Cargo.toml, tests/suite.rs, scripts/local-check.sh, scripts/check-select.sh, and .github/workflows/yard.yml.
+Read README.md, AGENTS.md, the module headers, contracts.md, spec.md, journeys.md, pipeline.md section 5, ci-throughput.md sections 1 and 4, Cargo.toml, tests/suite.rs, the then-existing local check scripts, and .github/workflows/yard.yml.
 The app remains outside this split.
 
 The ticket supplies these measurements at `775bd9110c5a`: 8,666 tests and 2,791 summed test-seconds in run 52163808246; suite 1,163, service 464, ports 318, store 236, worker 207, CLI 123 seconds.
@@ -371,9 +371,8 @@ No new selection ticket is filed until the initial second-role agreement is reco
 
 ### Local check
 
-The **live** yard.toml check runs source scans, fmt and clippy, plus app tests for app changes; it runs no server tests.
-`local-check.sh` and `check-select.sh` exist but are not the live configured command.
-Section 4 of ci-throughput.md is corrected with that distinction in this PR.
+The live yard.toml check runs source scans, fmt and clippy, plus app tests for app changes; it runs no server tests.
+The tracked replacement is `scripts/lane-check.sh`; the chief switches the private configuration after it lands (ci-throughput.md section 4).
 
 Once extraction makes selection reliable, propose using the **same crate selector** locally, with receipt identity including base and selector/map version.
 Do not revive top-level module filters.
