@@ -21,8 +21,9 @@ use crate::ports::github::{
     GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, PolledIssue,
 };
 use crate::store::{
-    ArchiveRow, Hold, IssueImport, NewPost, PostKind, Published, Store, StoreError, Ticket,
-    TicketEdit, TicketState, YARDD, github_time, outside_comments_headline, replaced_text_headline,
+    ArchiveRow, Hold, IssueImport, IssueMark, NewPost, PostKind, Published, Store, StoreError,
+    Ticket, TicketEdit, TicketState, YARDD, github_time, outside_comments_headline,
+    replaced_text_headline,
 };
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
@@ -1093,7 +1094,9 @@ fn file_issue(
     Ok(())
 }
 
-/// Write each change to a published ticket since yard last wrote it.
+/// Write each change to a published ticket since yard last wrote it. Only
+/// marked tickets are read ([`Store::issue_marks`]); a ticket keeps its mark
+/// until its issue needs nothing more.
 fn publish_changes(
     store: &Store,
     settings: &Repo,
@@ -1102,17 +1105,40 @@ fn publish_changes(
     repo: &str,
     clean: Clean<'_>,
 ) -> Result<(), SyncError> {
-    for ticket in store.list_tickets()? {
+    let mut same = Vec::new();
+    let result = publish_marked(store, settings, triage, github, repo, clean, &mut same);
+    // Those before a failure are done with, whatever it was.
+    store.clear_issue_marks(&same)?;
+    result
+}
+
+/// [`publish_changes`]'s pass over the marks. Those of tickets that need
+/// nothing written go into `same`, for the caller to clear together.
+fn publish_marked(
+    store: &Store,
+    settings: &Repo,
+    triage: &str,
+    github: &dyn GitHub,
+    repo: &str,
+    clean: Clean<'_>,
+    same: &mut Vec<IssueMark>,
+) -> Result<(), SyncError> {
+    for mark in store.issue_marks(repo)? {
+        // Read after its mark, so a change made from here on marks it anew.
+        let ticket = store.ticket(mark.ticket)?;
         let Some(issue) = ticket.github_issue else {
+            same.push(mark);
             continue;
         };
         // A closed ticket is read too: a change made before it closed is
         // written, and the poll's reopened check keeps its issue closed.
         if ticket.repo != repo || ticket.internal {
+            same.push(mark);
             continue;
         }
         // A ticket sent back to the old tools has left yard's hands.
         if ticket.state == TicketState::Closed && returned(store, ticket.id)? {
+            same.push(mark);
             continue;
         }
         if ticket.state == TicketState::Closed && note_owed(store, ticket.id)? {
@@ -1122,10 +1148,11 @@ fn publish_changes(
         let Some(before) = store.published(ticket.id)? else {
             // Published before the sync kept what it wrote: the next poll
             // compares the issue with this.
-            store.set_published(ticket.id, &now)?;
+            store.settle_issue_mark(mark, &now)?;
             continue;
         };
         if before == now {
+            same.push(mark);
             continue;
         }
         let remote = github.polled_issue(repo, issue)?;
@@ -1185,7 +1212,7 @@ fn publish_changes(
         if !write.is_empty() {
             github.write_issue(repo, issue, &write)?;
         }
-        store.set_published(ticket.id, &now)?;
+        store.settle_issue_mark(mark, &now)?;
     }
     Ok(())
 }

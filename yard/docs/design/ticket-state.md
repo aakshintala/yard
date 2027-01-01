@@ -400,6 +400,7 @@ sql | yard/store/src/store/migrations/0000_baseline.sql | Baseline schema and hi
 sql | yard/store/src/store/migrations/202612301300_ticket_stops.sql | Open stop projection migration
 sql | yard/store/src/store/migrations/202612302000_closed_order.sql | Closed ticket order migration
 sql | yard/store/src/store/migrations/202612312100_counted_state.sql | Counted ticket state migration
+sql | yard/store/src/store/migrations/202701010340_tick_candidates.sql | Check worktrees left and sync marks projection migration
 sql | yard/store/src/store/testdata/pre_squash_schema.sql | Historical schema fixture
 history | yard/store/src/store/parks/moves.rs | Transactional placement and stop guards
 history | yard/store/src/store/stale_parks/backup.rs | Historical taker predicate
@@ -446,6 +447,7 @@ history | yard/src/dispatcher/tests/host_fit.rs | Reference history assertions i
 history | yard/src/dispatcher/tests/lane_wait_moves.rs | Reference history assertions in tests
 history | yard/src/dispatcher/tests/limits.rs | Reference history assertions in tests
 sql | yard/src/dispatcher/tests/live_size.rs | Reference test SQL
+sql | yard/src/dispatcher/tests/tick_measure.rs | Seed a live-size store for the manual tick measurement
 history | yard/src/dispatcher/tests/live_size.rs | Reference history assertions in tests
 history | yard/src/dispatcher/tests/main_read.rs | Reference history assertions in tests
 history | yard/src/dispatcher/tests/open_prs.rs | Reference history assertions in tests

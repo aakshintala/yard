@@ -12,7 +12,7 @@ use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_refused};
 use crate::store::machine_asks::ASLEEP;
-use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, TicketState, UnfinishedJob};
+use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, UnfinishedJob};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -24,9 +24,8 @@ pub(crate) const FORGET_GRACE_MS: i64 = 60_000;
 /// The open tickets placed on `host`, in id order.
 pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     let mut found = Vec::new();
-    for ticket in store.list_tickets()? {
-        if ticket.state == TicketState::Open && store.placed_on(ticket.id)?.as_deref() == Some(host)
-        {
+    for ticket in store.open_tickets()? {
+        if store.placed_on(ticket.id)?.as_deref() == Some(host) {
             found.push(ticket.id);
         }
     }
@@ -120,21 +119,14 @@ pub(crate) fn check_worktrees_left_on(
         .into_iter()
         .map(|(ticket, _)| ticket)
         .collect();
-    let legacy = config
+    let named: Vec<&str> = config
         .repos
         .iter()
-        .any(|(_, repo)| repo.host_checks.iter().any(|check| check.host == host));
-    if legacy {
-        for (ticket, repo) in store.closed_with_check_jobs_unswept_on(host)? {
-            let named = config
-                .repos
-                .get(&repo)
-                .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host));
-            if named && !found.contains(&ticket) {
-                found.push(ticket);
-            }
-        }
-    }
+        .filter(|(_, repo)| repo.host_checks.iter().any(|check| check.host == host))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let legacy = store.closed_with_check_jobs_unswept_on(host, &named)?;
+    found.extend(legacy.into_iter().map(|(ticket, _)| ticket));
     Ok(found)
 }
 
