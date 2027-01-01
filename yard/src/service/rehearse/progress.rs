@@ -62,6 +62,12 @@ impl Patience {
         self
     }
 
+    /// The last reading taken; empty before the first, or when nothing was
+    /// there to read.
+    pub(crate) fn last(&self) -> &[(i32, u64)] {
+        &self.seen
+    }
+
     /// Read what is watched, with `read`, if it is due, and say what it is over,
     /// if anything.
     pub(crate) fn over(

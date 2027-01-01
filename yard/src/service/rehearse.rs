@@ -235,6 +235,9 @@ pub struct Rehearsal {
     /// the clean-up is always the real one, and the message still gives four
     /// times the limit.
     pub preparing_ceiling: Option<Duration>,
+    /// The time the limit and the ceiling are judged by: [`Instant::now`]
+    /// outside tests. A test moves it on with what it has seen happen.
+    pub now: fn() -> Instant,
 }
 
 /// What is known of a rehearsal while it runs.
@@ -264,6 +267,7 @@ impl Rehearsal {
             remove,
             watch_thread: progress::thread,
             preparing_ceiling: None,
+            now: Instant::now,
         }
     }
 
@@ -318,7 +322,7 @@ impl Rehearsal {
                 }
             },
         );
-        let mut patience = Patience::new(self.limit, Instant::now());
+        let mut patience = Patience::new(self.limit, (self.now)());
         if let Some(ceiling) = self.preparing_ceiling {
             patience = patience.with_ceiling(ceiling);
         }
@@ -374,7 +378,7 @@ impl Rehearsal {
             },
             |_| (),
         );
-        let mut patience = Patience::new(self.limit, Instant::now());
+        let mut patience = Patience::new(self.limit, (self.now)());
         let mut until = failure.as_ref().map(|_| Instant::now() + self.grace);
         let removed = loop {
             match removing.recv_timeout(POLL) {
@@ -431,19 +435,22 @@ impl Rehearsal {
             return Some(self.cut_off(Reason::Stopped, during));
         }
         let pid = std::process::id() as i32;
-        let over = patience.over(Instant::now(), || (self.watch_thread)(pid, tid));
-        over.map(|over| self.stuck_off(over, during))
+        let over = patience.over((self.now)(), || (self.watch_thread)(pid, tid));
+        over.map(|over| self.stuck_off(over, during, patience))
     }
 
-    /// The failure of a start that stopped moving, or ran past its ceiling.
-    fn stuck_off(&self, over: Over, during: &str) -> Failure {
-        let detail = match over {
+    /// The failure of work that stopped moving, or ran past its ceiling, with
+    /// the last reading its watch took.
+    fn stuck_off(&self, over: Over, during: &str, patience: &Patience) -> Failure {
+        let why = match over {
             Over::Stalled => format!("no progress for {} s {during}", self.limit.as_secs()),
             Over::TooLong => format!(
                 "the limit of {} s passed {during}",
                 (self.limit * progress::CEILING_FACTOR).as_secs()
             ),
         };
+        let last = patience.last();
+        let detail = format!("{why}; last reading (id, count): {last:?}");
         Failure::new(Reason::TimedOut, detail)
     }
 
@@ -542,14 +549,14 @@ impl Rehearsal {
             Line::Failed(failure) => answer = Some(Some(failure)),
             Line::Passed => answer = Some(None),
         };
-        let mut patience = Patience::new(self.limit, Instant::now());
+        let mut patience = Patience::new(self.limit, (self.now)());
         let mut over = None;
         let cut = loop {
             if stop.load(Ordering::SeqCst) {
                 break Some(Reason::Stopped);
             }
             let root = start.id() as i32;
-            over = patience.over(Instant::now(), || progress::tree(root, false));
+            over = patience.over((self.now)(), || progress::tree(root, false));
             if over.is_some() {
                 break Some(Reason::TimedOut);
             }
@@ -583,7 +590,9 @@ impl Rehearsal {
             None => "before its first step".to_string(),
         };
         let failure = match (cut, answer) {
-            (Some(_), _) if over.is_some() => over.map(|over| self.stuck_off(over, &during)),
+            (Some(_), _) if over.is_some() => {
+                over.map(|over| self.stuck_off(over, &during, &patience))
+            }
             (Some(reason), _) => Some(self.cut_off(reason, &during)),
             (None, Some(answer)) => answer,
             (None, None) => {

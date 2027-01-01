@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use yard::ports::clock::SystemClock;
@@ -313,12 +313,17 @@ fn past_the_limit_or_told_to_stop_it_kills_all_it_started() {
             run.join().unwrap()
         });
 
-        assert_eq!(failed(&yard, report).0, reason);
+        let (why, detail) = failed(&yard, report);
+        assert_eq!(why, reason);
         let grandchild: i32 = std::fs::read_to_string(&pid)
             .unwrap()
             .trim()
             .parse()
             .unwrap();
+        // The start's last reading is named, where there is one to take.
+        if cfg!(target_os = "linux") && why == Reason::TimedOut {
+            assert!(detail.contains(&format!("({grandchild}, ")), "{detail}");
+        }
         // A killed process with no parent left may wait a moment to be reaped.
         let until = Instant::now() + Duration::from_secs(30);
         // SAFETY: signal 0 only asks whether the process exists.
@@ -456,10 +461,9 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     let failure = report.failure.unwrap();
     assert_eq!(failure.reason, Reason::Setup, "{}", failure.detail);
     assert!(
-        failure
-            .detail
-            .contains("no progress for 2 s during the clean-up")
-            && failure.detail.contains("was not removed"),
+        failure.detail.contains(
+            "no progress for 2 s during the clean-up; last reading (id, count): [(1, 0)]"
+        ) && failure.detail.contains("was not removed"),
         "{}",
         failure.detail
     );
@@ -470,26 +474,37 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
 fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
     let yard = Yard::new("rehearse-late-start", 1, |text| text);
     back_up(&yard, "yard-1766000000000.db.zst", "");
-    // Starts short-lived processes for 7 to 8 s by the clock, then passes: it
-    // moves all the while, and ends past a 5 s limit, before its 20 s ceiling,
-    // however slowly a busy host starts each process.
+    // The watch's time is one second for each child the start says has ended,
+    // and the start runs its next child only once the watch has read that time.
+    // So the watch sees each of seconds 0 to 7, past the 5 s limit and short of
+    // the 20 s ceiling, however fast or slow the host is.
+    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    static STEPS: OnceLock<PathBuf> = OnceLock::new();
+    let steps = STEPS.get_or_init(|| yard.root.join("steps"));
+    std::fs::create_dir(steps).unwrap();
     let churn = yard.root.join("churn");
-    script(
-        &churn,
-        "#!/bin/sh\nend=$(($(date +%s)+8))\nwhile [ $(date +%s) -lt $end ]; do sleep 0.05; done\necho '\"passed\"'\n",
+    let text = format!(
+        "#!/bin/sh\nfor i in 0 1 2 3 4 5 6 7; do\n\
+         until [ -e '{steps}'/read-$i ]; do sleep 0.01; done\n\
+         sleep 0\n: > '{steps}'/ended-$i\ndone\necho '\"passed\"'\n",
+        steps = steps.display()
     );
+    script(&churn, &text);
     let mut late = rehearsal(&yard);
     late.yardd = churn;
     late.limit = Duration::from_secs(5);
-    // Preparation's progress is a new reading each time, and its ceiling is
-    // lifted, so only the start is judged by the real limit and ceiling.
-    static READS: AtomicU64 = AtomicU64::new(0);
-    late.preparing_ceiling = Some(Duration::from_secs(60));
-    late.watch_thread = |_, _| vec![(1, READS.fetch_add(1, Ordering::SeqCst))];
+    late.now = || {
+        let steps = STEPS.get().unwrap();
+        let ended = (0..8).take_while(|i| steps.join(format!("ended-{i}")).exists());
+        let second = ended.count() as u64;
+        std::fs::write(steps.join(format!("read-{second}")), "").unwrap();
+        *BEGAN + Duration::from_secs(second)
+    };
 
     let report = late.run(&AtomicBool::new(false));
 
     assert!(report.passed, "{:?}", report.failure.map(|f| f.detail));
+    assert!(!yard.root.join("yard-rehearsal").exists());
 }
 
 #[test]
