@@ -1,6 +1,7 @@
 //! Tests of the three skills settings screens, through what they show and send.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
@@ -10,7 +11,7 @@ use crate::fixtures::{Fake, Passkeys};
 use crate::ui::settings::tests::{reach, sent};
 use crate::ui_tests::{
     KEPT, MAC, PHONE, click, compare, has, home_and_beside_settled, kept, press, read, runtime,
-    texts, until,
+    texts, until, until_within,
 };
 
 const CHIEF: &str = "skills-target-roles.chief.skills";
@@ -21,7 +22,8 @@ fn listed(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     until(&mut rt, home_and_beside_settled(size.0));
     rt.update(|st, _| st.passkey = Arc::new(Passkeys::signing()));
     rt.update(|st, _| open(st));
-    until(&mut rt, settled);
+    // Longer than `until`'s limit: a Mac busy with the whole suite took over 10s to land this read.
+    until_within(&mut rt, Duration::from_secs(60), settled);
     rt.frame(1.0 / 60.0);
     rt
 }
