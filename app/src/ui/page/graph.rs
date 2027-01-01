@@ -251,6 +251,7 @@ mod drawn {
         get_mut: G,
         k: &Kit,
         size: (f32, f32),
+        [top, right, bottom, left]: [f32; 4],
     ) -> El
     where
         G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
@@ -261,8 +262,9 @@ mod drawn {
             .on_press(move |s: &mut S| get_mut(s).full = None)
             .build(k)
             .key("diagram.close");
-        let room = [size.0, (size.1 - BAR).max(0.0)];
-        let body = match fitted(nodes, edges, size.0, k) {
+        let width = (size.0 - left - right).max(0.0);
+        let room = [width, (size.1 - top - bottom - BAR).max(0.0)];
+        let body = match fitted(nodes, edges, width, k) {
             Ok(p) => rune_kit::Canvas::new(move |s: &mut S| &mut get_mut(s).zoom, p.size, p.el)
                 .key("diagram.canvas")
                 .label("Diagram")
@@ -273,6 +275,10 @@ mod drawn {
             .key("diagram.full")
             .absolute(0.0, 0.0)
             .size(size.0, size.1)
+            .pt(top)
+            .pr(right)
+            .pb(bottom)
+            .pl(left)
             .fill(k.c.bg_base)
             .modal(false, move |s: &mut S| get_mut(s).full = None)
             .label("Diagram")
