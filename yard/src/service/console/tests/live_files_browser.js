@@ -16,7 +16,9 @@ const path = require("node:path");
 
 const [chrome, base, session, work, ...flags] = process.argv.slice(2);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const failed = what => { console.error("live_files_browser.js: " + what); process.exit(1); };
+// Exits only once `what` is out: process.exit drops what a full stderr pipe has not taken yet, and a failed Chrome start
+// says a lot (t-3538). Await it: it never resolves, so nothing runs on meanwhile.
+const failed = what => new Promise(() => process.stderr.write(`live_files_browser.js: ${what}\n`, () => process.exit(1)));
 
 (async () => {
   let phase = "control", outside = [];
@@ -77,7 +79,7 @@ const failed = what => { console.error("live_files_browser.js: " + what); proces
   });
   const until = async (what, done) => {
     for (let i = 0; i < 200; i++) { if (await done()) return; await sleep(50); }
-    failed(`${what}: ${JSON.stringify({ phase, logged, outside })}`);
+    await failed(`${what}: ${JSON.stringify({ phase, logged, outside })}`);
   };
   const line = async () => {
     const r = await send("Runtime.evaluate", { expression: "document.querySelector('#figures')?.textContent" });
@@ -98,7 +100,7 @@ const failed = what => { console.error("live_files_browser.js: " + what); proces
   await sleep(300);
   outside = [];
   const cookie = await send("Network.setCookie", { name: "yard_session", value: session, url: base, httpOnly: true, sameSite: "Strict" });
-  if (!cookie.result?.success) failed("the session cookie was not set");
+  if (!cookie.result?.success) await failed("the session cookie was not set");
 
   const seen = { files: [], said: [] };
   for (const file of files.trim().split(",")) {

@@ -129,4 +129,6 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
   for (let i = 0; i < 600 && !fs.existsSync(path.join(work, "release")); i++) await sleep(100);
   process.stdout.write(JSON.stringify({ reports, far, bare }) + "\n");
   finish(0);
-})().catch(e => { console.error(e); process.exit(1); });
+// Exit only once the error is out: process.exit drops what a full stderr pipe has not taken yet, and a failed Chrome
+// start says a lot (t-3538).
+})().catch(e => { console.error(e); process.stderr.write("", () => process.exit(1)); });

@@ -2,6 +2,7 @@
 // A failed Chrome start must not stop a job when a fresh start can succeed, and one that fails twice says why.
 const { describe, test } = require("node:test");
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -63,6 +64,41 @@ describe("Chrome start", { concurrency: true }, () => {
       assert.notEqual(profiles[0], profiles[1]);
     } finally {
       if (browser) browser.kill("SIGKILL");
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  // The callers run as the Rust tests run them: the scripts side by side, stderr a pipe. It is nearly full and is read
+  // only once the start has failed, so a caller that exits before its words are out loses the end of them.
+  for (const caller of ["files_browser.js", "live_files_browser.js"]) test(`${caller} gets a failed start's words out`, async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-test-"));
+    const at = name => path.join(work, name);
+    try {
+      fs.copyFileSync(path.join(__dirname, "../src/service/console/tests", caller), at(caller));
+      fs.writeFileSync(at("fake.js"), fake);
+      fs.writeFileSync(at("chrome"), `#!/bin/sh
+for flag; do :; done
+exec '${process.execPath}' '${at("fake.js")}' '${at("attempts")}' hang "$flag"
+`, { mode: 0o755 });
+      // The real start, with a shorter wait for the port.
+      fs.writeFileSync(at("chrome_start.js"), `
+const { startChrome } = require(${JSON.stringify(path.join(__dirname, "chrome_start.js"))});
+exports.startChrome = (chrome, args, work) => startChrome(chrome, args, work, 1500)
+  .finally(() => require("node:fs").writeFileSync(${JSON.stringify(at("failed"))}, ""));
+`);
+      const args = caller === "files_browser.js" ? ["http://127.0.0.1:1", "session", "1:top", work] : ["http://127.0.0.1:1", "session", work];
+      const run = spawn("sh", ["-c", `
+{ head -c 61440 /dev/zero >&2; "$@" >/dev/null; echo "exit $?" >&2; } 2>&1 </dev/null |
+{ n=0; while [ ! -e '${at("failed")}' ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; sleep 0.5; cat; }`,
+        "sh", process.execPath, at(caller), at("chrome"), ...args], { stdio: ["ignore", "pipe", "inherit"] });
+      let said = "";
+      run.stdout.setEncoding("utf8").on("data", text => { said += text; });
+      await new Promise(resolve => run.once("close", resolve));
+      said = said.replaceAll("\0", "");
+      assert.match(said, /attempt 1: .*Chrome was still running; .*\nx+\nlast words of attempt 1\n/);
+      assert.match(said, /attempt 2: .*Chrome was still running; .*\nx+\nlast words of attempt 2\n/);
+      assert.match(said, /\nexit 1\n$/);
+    } finally {
       fs.rmSync(work, { recursive: true, force: true });
     }
   });
