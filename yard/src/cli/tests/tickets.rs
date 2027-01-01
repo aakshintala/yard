@@ -3975,3 +3975,34 @@ fn clearing_a_hold_records_the_dates_it_removed_and_no_absent_hold() {
     assert!(!cleared.contains("1970"), "{cleared}");
     assert!(!cleared.contains("sighting"), "{cleared}");
 }
+
+/// The clear and its reason are one transaction: when the reason cannot be
+/// written, the hold is still there, so no hold is removed without the record
+/// of why it was.
+#[test]
+fn a_clear_whose_reason_cannot_be_written_keeps_the_hold() {
+    let world = World::new("clear-atomic");
+    world.new_ticket("Held", &[]);
+    world.value(&["ticket", "hold", "t-1", "--until", "2027-01-07"]);
+    let other = rusqlite::Connection::open(&world.config.database).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER reject_cleared BEFORE INSERT ON events
+             WHEN NEW.name = 'ticket.hold_cleared'
+             BEGIN SELECT RAISE(ABORT, 'injected: no record'); END;",
+        )
+        .unwrap();
+    let failed = world.yard(&[
+        "ticket",
+        "hold",
+        "t-1",
+        "--clear",
+        "--why",
+        "the plan changed",
+    ]);
+    assert!(failed.is_err(), "{failed:?}");
+    let kept: String = other
+        .query_row("SELECT kind FROM holds", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, "date");
+}
