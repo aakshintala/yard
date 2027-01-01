@@ -144,6 +144,7 @@ Yard checks fuel before it starts work; the gauge informs and asks nothing, and 
 | `deployed` | `{at}`, the `started_at` of the earliest run with the running version, which `yardd_runs` (worker.md 6b) records as `version` when a run starts |
 | `db_bytes` | The database's size |
 | `silent` | `[{role, since}]` |
+| `role_machines` | `[{role, default_host, hosts}]`, where each role's new work goes, as "Role machine fields" says; `hosts` is left out for a role with no list |
 | `start_command` | Null with none set |
 | On each of `hosts[]` | `connected`, `since` (when it connected, or when it went away), `jobs` (its job slots), `jobs_busy`, `waiting: {lanes, builds, jobs}` (distinct tickets whose open `ticket_waits` row names the host with reason `lane_cap`, `build_slot` or `job_cap`; a row with no host counts on none) and `worker: {version, build, protocol, refused, threads}` (for a host not connected, the last it sent, null if never) |
 | `ready_any_lane` | Additive integer: distinct unplaced tickets with an open capacity wait (`lane_cap`, `job_cap` or `outranked`) and no host, ready for any lane. A new unplaced capacity wait names a host only for a host-marked ticket or when exactly one configured host passes `serves()`, the repo's kind rule and `mark_bars()`; full lanes do not restrict eligibility. Placed waits are unchanged. Older servers omit it, read as zero. |

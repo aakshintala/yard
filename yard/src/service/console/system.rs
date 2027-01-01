@@ -274,6 +274,11 @@ impl Console {
             .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
             .collect();
         timing::mark("silent");
+        let role_machines = roles
+            .iter()
+            .map(|role| store.role_new_work(role))
+            .collect::<Result<Vec<_>, _>>()?;
+        timing::mark("role machines");
         let mains: Vec<Value> = self
             .config
             .get()
@@ -475,6 +480,7 @@ impl Console {
             "draining": draining,
             "db_bytes": db_bytes,
             "silent": silent,
+            "role_machines": role_machines,
             "start_command": config.start_command(),
         }))
     }

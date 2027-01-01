@@ -132,6 +132,8 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `db_bytes` | integer | The database's size in bytes | the store's pages |
 | `silent[].role` | string | A silent role (System, "A silent role"): a post it was sent has waited longer than `[console] silent_minutes` with no later post from it in any thread and no later use of its token (a command over the socket) (t-832). An owner's reply does not count against a role it did not go to (t-3019). Oldest first | posts, subscriptions |
 | `silent[].since` | ms | When the oldest such post was written | posts.at |
+| `role_machines[].role` | string | One entry per role yard knows, in the order of `GET /api/roles` | config |
+| `role_machines[].default_host` | string or null | The machine its new work goes to; null for a role with a `hosts` list, whose entry also has that list as `hosts`, string[], first choice first | role_defaults, config |
 | `start_command` | string or null | `[console] start_command`, the command that starts `yardd`; null with none set, and the page then names no command | configuration |
 
 With no subscription visible in the quota read, `quota` is `[]` and the app shows "Not known".

@@ -27,6 +27,9 @@ State distinguishes queued, running, ended, blocked, waiting for machine, stop p
 A held remote start's `blocking_reason` is the alert's first line, with the role, machine and reason, without account, socket or policy details; thread activity draws this line in place of a bare state.
 Deliveries are `{id, item, state}`; pending and uncertain in-flight sends are never marked sent merely because a session ended.
 
+`GET /api/system` has `role_machines[]`, `{role, default_host, hosts}` by the same rule; `placements` and `active` are left to the role reads, and the running roles to each host's `role_members`.
+No read or request edits a list: only the config does.
+
 System hosts add `role_members: {roles, helpers}`, `role_hold: {failures, held, remedy}`, `role_readiness` and `last_seen`.
 Members separate selected and actual hosts, including helpers' own placements.
 The remedy names the held host's resume command.
@@ -35,7 +38,7 @@ Readiness text does not treat connectivity as a passed harness check.
 Contracts, "Role machine reads", owns the shared CLI/API projection and doctor selectors.
 
 The app draws these fields (t-3060): a role's `machines` on its sheet, a thread's `role_machines` at its foot, a list row's when the role is held up on its machine, a run's `machines` on its session page and its ticket's Sessions rows, and a host's on its System block.
-It does not read an individual `deliveries` entry, an activation's `last_seen`, `roles_running[].machines` (the same activations are in `role_members`), or `/api/activity` and `/api/roles/<name>/activations`.
+It does not read an individual `deliveries` entry, an activation's `last_seen`, `roles_running[].machines` (the same activations are in `role_members`), the System read's `role_machines` (a role's sheet shows its list), or `/api/activity` and `/api/roles/<name>/activations`.
 The words are app.md's, Role machines.
 
 
