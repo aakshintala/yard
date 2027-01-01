@@ -1689,6 +1689,28 @@ fn harness_spec(
 mod tests {
     use super::*;
 
+    #[test]
+    fn fiber_hub_connection_error_is_the_job_failure() {
+        let message = "cannot connect to hub socket: connection refused";
+        let finished = Finished {
+            last: harness::Outcome {
+                error: Some(message.to_string()),
+                is_error: Some(true),
+                clean_exit: false,
+                exit_code: None,
+                ..Default::default()
+            },
+            status: "ERROR",
+            usage: Default::default(),
+            cost_usd: None,
+            cost_estimated: false,
+            retries: 0,
+        };
+        let saved = record(&finished, "fiber", 0, 0, None, None);
+        let reason = failure_in(&saved).unwrap();
+        assert!(reason.contains(message), "failure reason: {reason}");
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn launcher_can_scrub_a_handoff_over_the_supervisor_socket() {
