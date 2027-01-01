@@ -102,8 +102,18 @@ fn fiber_role_gets_network_instruction_without_changing_other_sessions() {
         section.contains("For every `yard` command, set `unconfined: true`"),
         "{section}"
     );
+    assert!(section.contains("skip the reviewer"));
+    assert!(section.contains("each `yard` command on its own"));
+    assert!(section.contains("flags after the subcommand"));
+    assert!(section.contains("--text-file"));
     assert!(
         section.contains("Keep the sandbox on for all other commands"),
+        "{section}"
+    );
+    assert!(
+        section.contains(
+            "Write every file the role makes in the folder it starts in, never in `/tmp`"
+        ),
         "{section}"
     );
     let mut warm = spec.clone();
@@ -112,7 +122,9 @@ fn fiber_role_gets_network_instruction_without_changing_other_sessions() {
     let claude = LiveJobRunner::new(setup.harnessed(&[]))
         .prepare(&spec)
         .unwrap();
-    assert!(!claude.every_job.unwrap().contains("unconfined: true"));
+    let claude = claude.every_job.unwrap();
+    assert!(!claude.contains("unconfined: true"));
+    assert!(!claude.contains("never in `/tmp`"), "{claude}");
 }
 
 /// A cache warm-up (t-2267) sends its one message alone, and reaches `yardd`

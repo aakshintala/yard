@@ -235,6 +235,8 @@
   It takes a restart of the worker.
   A host that runs in process takes it in `[hosts.<name>]`.
 - `[hosts.<name>] ci_released` (default half the host's lane cap in effect, rounded down), for any host, a worker's too: the most of its tickets that may wait on GitHub's checks without a lane; 0 lets none give its lane up (`docs/design/worker.md`, section 6a).
+- `[hosts.<name>] role_sessions` (default none: no cap), for any host, a worker's too: the most role sessions that may run on it at once, all roles together; 0 lets none start.
+  Only the assessment in `roles.md`, "Whether a machine can take a role session", reads it: no placement or start obeys it yet (`docs/design/role-machines.md`, section 8).
 - `yard config reload` (admin only, under every `enforce` value; it needs `yardd`; `docs/design/settings.md`) makes `yardd` read its config file again and puts it in force in one step.
   The file is loaded and given a start's checks (the places it names, its key credentials, its worker tokens, review trust); a failure is printed and changes nothing.
   A file that changes `database`, `[service] socket`, `[service] worker_listen`, `[console] listen` or `[console] time_zone`, or that adds or removes the whole `[github]` table (named `github`; this comes before the key checks), is refused, naming the key and saying a restart is needed.

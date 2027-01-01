@@ -44,33 +44,34 @@ channel "" 301 36 318 676 bg=#000000 ink=#e0e0e0
 - "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#000000 ink=#c0c0c0
 channel-shelf "" 559 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
-channel-list "" 301 89 318 382 bg=#000000 ink=#e0e0e0
-- "2 Dec" 445 199 30 12 bg=#000000 ink=#c0c0c0
-- "Reply" 324 276 29 12 bg=#000000 ink=#000000
-- "Y" 327 231 8 12 bg=#404040 ink=#e0e0e0
-- "Yard" 355 223 28 20 bg=#000000 ink=#e0e0e0
-- "needs you" 397 227 55 12 bg=#202020 ink=#e0a060
-- "12:58" 466 227 28 12 bg=#000000 ink=#c0c0c0
-- "to you" 501 227 32 12 bg=#000000 ink=#e0e0e0
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 247 248 67 bg=#000000 ink=#e0e0e0
-- "Y" 413 324 8 12 bg=#404040 ink=#e0e0e0
-- "2 replies" 431 324 44 12 bg=#000000 ink=#80c0e0
-- "Last reply 13:00" 481 324 82 12 bg=#000000 ink=#c0c0c0
-- "Reply" 324 400 29 12 bg=#000000 ink=#000000
-mark-owner "" 317 358 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 327 366 8 12 bg=#404040 ink=#e0e0e0
-- "You" 355 358 24 20 bg=#000000 ink=#e0e0e0
-- "12:30" 387 362 28 12 bg=#000000 ink=#c0c0c0
-- "to surveyor, flywheel" 423 362 108 12 bg=#000000 ink=#e0e0e0
-- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 382 248 45 bg=#000000 ink=#e0e0e0
-tick-70 "" 452 413 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
-mark-owner "" 409 435 16 16 bg=#404040 ink=#e0e0e0
-- "Y" 413 437 8 12 bg=#404040 ink=#e0e0e0
-- "1 reply" 431 437 34 12 bg=#000000 ink=#80c0e0
-- "Last reply 12:48" 471 437 83 12 bg=#000000 ink=#c0c0c0
+channel-list "" 301 89 318 364 bg=#000000 ink=#e0e0e0
+- "2 Dec" 445 181 30 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 258 29 12 bg=#000000 ink=#000000
+- "Y" 327 213 8 12 bg=#404040 ink=#e0e0e0
+- "Yard" 355 205 28 20 bg=#000000 ink=#e0e0e0
+- "needs you" 397 209 55 12 bg=#202020 ink=#e0a060
+- "12:58" 466 209 28 12 bg=#000000 ink=#c0c0c0
+- "to you" 501 209 32 12 bg=#000000 ink=#e0e0e0
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 229 248 67 bg=#000000 ink=#e0e0e0
+- "Y" 413 306 8 12 bg=#404040 ink=#e0e0e0
+- "2 replies" 431 306 44 12 bg=#000000 ink=#80c0e0
+- "Last reply 13:00" 481 306 82 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 382 29 12 bg=#000000 ink=#000000
+mark-owner "" 317 340 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 327 348 8 12 bg=#404040 ink=#e0e0e0
+- "You" 355 340 24 20 bg=#000000 ink=#e0e0e0
+- "12:30" 387 344 28 12 bg=#000000 ink=#c0c0c0
+- "to surveyor, flywheel" 423 344 108 12 bg=#000000 ink=#e0e0e0
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 364 248 45 bg=#000000 ink=#e0e0e0
+tick-70 "" 452 395 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
+mark-owner "" 409 417 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 413 419 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 431 419 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:48" 471 419 83 12 bg=#000000 ink=#c0c0c0
 new-replies "" 335 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
 - "1 unread thread" 364 103 96 20 bg=#000000 ink=#e0e0e0
 - "Mark all read" 492 103 81 20 bg=#000000 ink=#e0e0e0
+channel-recipient "New thread goes to flywheel" 313 457 294 12 bg=#000000 ink=#e0e0e0
 compose "" 313 475 294 226 bg=#000000 ink=#e0e0e0
 compose-text "" 315 565 290 34 bg=#000000 ink=#c0c0c0
 compose-model "" 480 652 69 24 bg=#000000 ink=#e0e0e0 label="Model: Auto, effort: Auto"

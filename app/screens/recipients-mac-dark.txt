@@ -44,33 +44,34 @@ channel "" 301 36 322 756 bg=#000000 ink=#e0e0e0
 - "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#000000 ink=#c0c0c0
 channel-shelf "" 563 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
-channel-list "" 301 89 322 506 bg=#000000 ink=#e0e0e0
-- "2 Dec" 447 323 30 12 bg=#000000 ink=#c0c0c0
-- "Reply" 324 400 29 12 bg=#000000 ink=#000000
-- "Y" 327 355 8 12 bg=#404040 ink=#e0e0e0
-- "Yard" 355 347 28 20 bg=#000000 ink=#e0e0e0
-- "needs you" 397 351 55 12 bg=#202020 ink=#e0a060
-- "12:58" 466 351 28 12 bg=#000000 ink=#c0c0c0
-- "to you" 501 351 32 12 bg=#000000 ink=#e0e0e0
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 371 252 67 bg=#000000 ink=#e0e0e0
-- "Y" 413 448 8 12 bg=#404040 ink=#e0e0e0
-- "2 replies" 431 448 44 12 bg=#000000 ink=#80c0e0
-- "Last reply 13:00" 481 448 82 12 bg=#000000 ink=#c0c0c0
-- "Reply" 324 524 29 12 bg=#000000 ink=#000000
-mark-owner "" 317 482 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 327 490 8 12 bg=#404040 ink=#e0e0e0
-- "You" 355 482 24 20 bg=#000000 ink=#e0e0e0
-- "12:30" 387 486 28 12 bg=#000000 ink=#c0c0c0
-- "to surveyor, Nyx" 423 486 85 12 bg=#000000 ink=#e0e0e0
-- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 506 252 45 bg=#000000 ink=#e0e0e0
-tick-70 "" 452 537 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
-mark-owner "" 409 559 16 16 bg=#404040 ink=#e0e0e0
-- "Y" 413 561 8 12 bg=#404040 ink=#e0e0e0
-- "1 reply" 431 561 34 12 bg=#000000 ink=#80c0e0
-- "Last reply 12:48" 471 561 83 12 bg=#000000 ink=#c0c0c0
+channel-list "" 301 89 322 488 bg=#000000 ink=#e0e0e0
+- "2 Dec" 447 305 30 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 382 29 12 bg=#000000 ink=#000000
+- "Y" 327 337 8 12 bg=#404040 ink=#e0e0e0
+- "Yard" 355 329 28 20 bg=#000000 ink=#e0e0e0
+- "needs you" 397 333 55 12 bg=#202020 ink=#e0a060
+- "12:58" 466 333 28 12 bg=#000000 ink=#c0c0c0
+- "to you" 501 333 32 12 bg=#000000 ink=#e0e0e0
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 353 252 67 bg=#000000 ink=#e0e0e0
+- "Y" 413 430 8 12 bg=#404040 ink=#e0e0e0
+- "2 replies" 431 430 44 12 bg=#000000 ink=#80c0e0
+- "Last reply 13:00" 481 430 82 12 bg=#000000 ink=#c0c0c0
+- "Reply" 324 506 29 12 bg=#000000 ink=#000000
+mark-owner "" 317 464 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 327 472 8 12 bg=#404040 ink=#e0e0e0
+- "You" 355 464 24 20 bg=#000000 ink=#e0e0e0
+- "12:30" 387 468 28 12 bg=#000000 ink=#c0c0c0
+- "to surveyor, Nyx" 423 468 85 12 bg=#000000 ink=#e0e0e0
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 488 252 45 bg=#000000 ink=#e0e0e0
+tick-70 "" 452 519 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
+mark-owner "" 409 541 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 413 543 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 431 543 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:48" 471 543 83 12 bg=#000000 ink=#c0c0c0
 new-replies "" 337 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
 - "1 unread thread" 366 103 96 20 bg=#000000 ink=#e0e0e0
 - "Mark all read" 494 103 81 20 bg=#000000 ink=#e0e0e0
+channel-recipient "New thread goes to Nyx" 313 581 298 12 bg=#000000 ink=#e0e0e0
 compose "" 313 599 298 182 bg=#000000 ink=#e0e0e0
 compose-text "" 315 689 294 34 bg=#000000 ink=#c0c0c0
 compose-send "" 553 722 44 44 bg=#606060 ink=#000000 label="Send"

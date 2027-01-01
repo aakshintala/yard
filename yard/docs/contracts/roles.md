@@ -53,6 +53,19 @@ System and status expose `role_members`, `role_hold`, `role_readiness` and the r
 Historical projection `last_seen` is null when no heartbeat is available; connectivity never proves harness readiness.
 `yard doctor --role <role> --host <host>` reports runtime connectivity/holds and configured account labels, explicitly marking unverified readiness unknown.
 
+### Whether a machine can take a role session
+
+`activations::host_fit::refusals` gives every reason a host cannot take a new role session now, and none when it can.
+`dispatcher::role_host_now` reads the live part, and the store the rest:
+
+- It is not connected. `[service] host` always counts as connected, since `yardd` runs its roles without a worker.
+- Its worker has sent no reading since it registered, or its latest reading is past its memory limit. Its disk and CPU limits do not count.
+- It has a startup hold.
+- It runs as many role sessions as its `[hosts.<name>] role_sessions`, or more. `Store::role_sessions_on` counts running activations by their saved route, those on an unreachable machine or with an unconfirmed stop included; queued work and helpers are not counted.
+- The role's tool is held there, in the words of the start's own tool check. This is asked only when nothing above refuses the host, since asking may start a check on it. The caller passes the question, and it must be about that host.
+
+Nothing calls it yet: placements and starts are as they were.
+
 ### Placement commands and moves
 
 Each needs the owner or admin under every `enforce` value; the store checks the actor again.
@@ -89,7 +102,7 @@ Otherwise config load, placement and route binding refuse it with the first of t
 The `[role.target]` boundary is opt-in; when absent, the local runner and shared-account paths remain in use.
 "Placement commands and moves" below says when a remote placement is accepted.
 
-- `deploy/provision-role.py` runs only as machine administrator.
+- `deploy/provision-role.py` runs only as machine administrator, by hand or through `deploy/role-machine.py`.
   It creates a fresh `yard-role-<name>` account and private 0700 home/job/temp/session/clone/ worktree directories, never adopts an existing account, copies a login or installs a tool.
   Linux uses a distinct systemd unit; macOS installs a system LaunchDaemon with a hidden account and private group, not staff/admin.
 - The root-owned mapping records role, uid/gid, home, socket and service peer uid.

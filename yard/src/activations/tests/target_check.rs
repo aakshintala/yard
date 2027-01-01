@@ -22,21 +22,21 @@ fn place_on(tool: &Tool, host: &str) {
 }
 
 /// The role placed on `second`, with claude 1.0 there and one run queued.
-fn placed() -> (Tool, i64) {
+pub(super) fn placed() -> (Tool, i64) {
     let tool = Tool::new();
     place_on(&tool, "second");
     let id = tool.queue();
     (tool, id)
 }
 
-fn report(version: &str, result: &str) -> String {
+pub(super) fn report(version: &str, result: &str) -> String {
     json!({"driver": "claude", "version": version, "result": result, "steps": [
         {"step": 6, "name": "refusal", "required": true, "result": result, "detail": "the call ran"},
     ]})
     .to_string()
 }
 
-fn ended(report: Option<String>) -> Result<TargetCheck, &'static str> {
+pub(super) fn ended(report: Option<String>) -> Result<TargetCheck, &'static str> {
     Ok(TargetCheck::Ended {
         failure: None,
         report,

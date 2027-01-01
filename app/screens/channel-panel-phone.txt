@@ -3,58 +3,59 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "# Identities" 68 8 202 21 bg=#e0e0e0 ink=#202020
 channel-counts "4 threads, 1 needs you" 68 29 202 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 278 2 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-channel-list "" 0 49 390 634 bg=#e0e0e0 ink=#202020
-- "2 Dec" 180 -155 30 12 empty
-- "Reply" 23 -83 29 12 empty
-mark-owner "" 16 -131 28 28 empty
-- "Y" 26 -123 8 12 empty
-- "You" 54 -131 24 20 empty
-- "needs you" 92 -127 55 12 empty
-- "11:10" 160 -127 24 12 empty
-- "to surveyor" 192 -127 59 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -107 320 45 empty
-tick-10 "" 296 -76 8 8 empty label="Picked up by Surveyor, 11:11"
-- "+3" 130 -52 14 12 empty
-- "8 replies" 150 -52 45 12 empty
-- "Last reply 12:06" 201 -52 83 12 empty
-- "Reply" 23 31 29 12 under the header
-mark-owner "" 16 -6 28 28 under the header
-- "Y" 26 2 8 12 under the header
-- "You" 54 -6 24 20 under the header
-- "11:50" 86 -2 26 12 under the header
-- "to surveyor" 119 -2 59 12 under the header
-- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 18 320 22 under the header
-tick-75 "" 321 26 8 8 under the header label="Sent"
-- "2 replies" 86 50 44 12 bg=#e0e0e0 ink=#2080e0
-- "Last reply 12:01" 136 50 80 12 bg=#e0e0e0 ink=#808080
-- "29 Nov" 176 100 38 12 bg=#e0e0e0 ink=#808080
-- "Reply" 23 161 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 16 124 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 132 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 124 24 20 bg=#e0e0e0 ink=#202020
-- "18:20" 86 128 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 122 128 59 12 bg=#e0e0e0 ink=#606060
-- "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 54 148 320 22 bg=#e0e0e0 ink=#202020
-tick-80 "" 334 156 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:21"
-mark-owner "" 86 179 16 16 bg=#e0e0e0 ink=#202020
-- "Y" 90 181 8 12 bg=#e0e0e0 ink=#202020
-- "2 replies" 108 181 44 12 bg=#e0e0e0 ink=#2080e0
-- "Last reply 18:40" 158 181 82 12 bg=#e0e0e0 ink=#808080
-- "2 Dec" 180 231 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 23 455 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 16 255 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 263 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 255 24 20 bg=#e0e0e0 ink=#202020
-- "12:40" 86 259 28 12 bg=#e0e0e0 ink=#808080
-- "to design" 122 259 48 12 bg=#e0e0e0 ink=#606060
-- "The page on localhost still talks about passkeys that can't work there." 54 279 320 45 bg=#e0e0e0 ink=#202020
-- "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 54 335 320 157 bg=#e0e0e0 ink=#202020
-- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…\u{a0}\u{e000}" 54 504 320 134 bg=#e0e0e0 ink=#202020
-tick-85 "" 118 624 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
-- "Show more" 66 645 70 20 bg=#e0e0e0 ink=#202020
+channel-list "" 0 49 390 616 bg=#e0e0e0 ink=#202020
+- "2 Dec" 180 -173 30 12 empty
+- "Reply" 23 -101 29 12 empty
+mark-owner "" 16 -149 28 28 empty
+- "Y" 26 -141 8 12 empty
+- "You" 54 -149 24 20 empty
+- "needs you" 92 -145 55 12 empty
+- "11:10" 160 -145 24 12 empty
+- "to surveyor" 192 -145 59 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -125 320 45 empty
+tick-10 "" 296 -94 8 8 empty label="Picked up by Surveyor, 11:11"
+- "+3" 130 -70 14 12 empty
+- "8 replies" 150 -70 45 12 empty
+- "Last reply 12:06" 201 -70 83 12 empty
+- "Reply" 23 13 29 12 under the header
+mark-owner "" 16 -24 28 28 under the header
+- "Y" 26 -16 8 12 empty
+- "You" 54 -24 24 20 empty
+- "11:50" 86 -20 26 12 empty
+- "to surveyor" 119 -20 59 12 empty
+- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 -0 320 22 under the header
+tick-75 "" 321 8 8 8 under the header label="Sent"
+- "2 replies" 86 32 44 12 under the header
+- "Last reply 12:01" 136 32 80 12 under the header
+- "29 Nov" 176 82 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 143 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 106 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 114 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 106 24 20 bg=#e0e0e0 ink=#202020
+- "18:20" 86 110 28 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 122 110 59 12 bg=#e0e0e0 ink=#606060
+- "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 54 130 320 22 bg=#e0e0e0 ink=#202020
+tick-80 "" 334 138 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:21"
+mark-owner "" 86 161 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 90 163 8 12 bg=#e0e0e0 ink=#202020
+- "2 replies" 108 163 44 12 bg=#e0e0e0 ink=#2080e0
+- "Last reply 18:40" 158 163 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 180 213 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 437 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 237 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 245 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 237 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 86 241 28 12 bg=#e0e0e0 ink=#808080
+- "to design" 122 241 48 12 bg=#e0e0e0 ink=#606060
+- "The page on localhost still talks about passkeys that can't work there." 54 261 320 45 bg=#e0e0e0 ink=#202020
+- "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 54 317 320 157 bg=#e0e0e0 ink=#202020
+- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…\u{a0}\u{e000}" 54 486 320 134 bg=#e0e0e0 ink=#202020
+tick-85 "" 118 606 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Show more" 66 627 70 20 bg=#e0e0e0 ink=#202020
 new-replies "" 70 61 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 99 63 96 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 227 63 81 20 bg=#e0e0e0 ink=#202020
+channel-recipient "New thread goes to flywheel" 12 669 366 12 bg=#e0e0e0 ink=#606060
 compose-panel "" 12 687 366 44 bg=#e0e0e0 ink=#202020
 - "Surveyor" 24 699 277 20 bg=#e0e0e0 ink=#202020
 - "Copy" 321 699 33 20 bg=#e0e0e0 ink=#202020

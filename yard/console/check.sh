@@ -13,6 +13,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/pause.js"
   node "$here/pause.test.js"
+  node --check "$here/settings.js"
+  node "$here/settings.test.js"
   node "$here/chrome_start.test.js"
 else
   echo "check.sh: node not found, skipping pause.test.js"

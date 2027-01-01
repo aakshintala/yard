@@ -44,23 +44,24 @@ channel "" 301 36 890 756 bg=#000000 ink=#e0e0e0
 - "#Identities" 317 52 85 21 bg=#000000 ink=#e0e0e0
 channel-counts "1 thread, 1 needs you" 410 56 109 12 bg=#000000 ink=#c0c0c0
 channel-shelf "" 1079 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
-channel-list "" 301 89 890 550 bg=#000000 ink=#e0e0e0
-- "2 Dec" 731 524 30 12 bg=#000000 ink=#c0c0c0
-- "Reply" 339 579 29 12 bg=#000000 ink=#000000
-mark-owner "" 332 548 28 28 bg=#404040 ink=#e0e0e0
-- "Y" 342 556 8 12 bg=#404040 ink=#e0e0e0
-- "You" 370 548 24 20 bg=#000000 ink=#e0e0e0
-- "needs you" 408 552 55 12 bg=#202020 ink=#e0a060
-- "11:10" 476 552 24 12 bg=#000000 ink=#c0c0c0
-- "to you, unknown-role · fyi flywheel" 508 552 180 12 bg=#000000 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 370 572 790 22 bg=#000000 ink=#e0e0e0
-tick-10 "" 910 580 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 11:11"
-- "+3" 446 605 14 12 bg=#000000 ink=#c0c0c0
-- "8 replies" 466 605 45 12 bg=#000000 ink=#80c0e0
-- "Last reply 12:06" 517 605 83 12 bg=#000000 ink=#c0c0c0
+channel-list "" 301 89 890 532 bg=#000000 ink=#e0e0e0
+- "2 Dec" 731 506 30 12 bg=#000000 ink=#c0c0c0
+- "Reply" 339 561 29 12 bg=#000000 ink=#000000
+mark-owner "" 332 530 28 28 bg=#404040 ink=#e0e0e0
+- "Y" 342 538 8 12 bg=#404040 ink=#e0e0e0
+- "You" 370 530 24 20 bg=#000000 ink=#e0e0e0
+- "needs you" 408 534 55 12 bg=#202020 ink=#e0a060
+- "11:10" 476 534 24 12 bg=#000000 ink=#c0c0c0
+- "to you, unknown-role · fyi flywheel" 508 534 180 12 bg=#000000 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 370 554 790 22 bg=#000000 ink=#e0e0e0
+tick-10 "" 910 562 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 11:11"
+- "+3" 446 587 14 12 bg=#000000 ink=#c0c0c0
+- "8 replies" 466 587 45 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:06" 517 587 83 12 bg=#000000 ink=#c0c0c0
 new-replies "" 621 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
 - "1 unread thread" 650 103 96 20 bg=#000000 ink=#e0e0e0
 - "Mark all read" 778 103 81 20 bg=#000000 ink=#e0e0e0
+channel-recipient "New thread goes to flywheel" 328 625 836 12 bg=#000000 ink=#e0e0e0
 compose "" 328 643 836 138 bg=#000000 ink=#e0e0e0
 compose-text "" 330 689 832 34 bg=#000000 ink=#c0c0c0
 compose-send "" 1106 722 44 44 bg=#606060 ink=#000000 label="Send"

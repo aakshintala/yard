@@ -1038,6 +1038,7 @@ pub(crate) fn authorize(
             repo,
             job,
             workflows,
+            read_only,
             ..
         }) => match who {
             Who::Role(role) => {
@@ -1050,7 +1051,7 @@ pub(crate) fn authorize(
                             .as_ref()
                             .is_some_and(|second| second.role == role)
                 });
-                if !named {
+                if !named && !(*read_only && !*workflows && config.repos.contains_key(repo)) {
                     refuse(&format!(
                         "get a GitHub token for {repo}: role is not named for this repo; a \
                          public repo can be read without a token, for example with `curl \

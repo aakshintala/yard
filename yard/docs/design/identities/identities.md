@@ -191,7 +191,7 @@ Every command below is refused over the network for role and admin identities, b
 | `resolve` (a thread on the board) | yes | yes | yes | | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | | | |
 | Append conductor events | | yes | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
-| `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
+| `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested. With `--read-only`, any configured repo, `contents` read only (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
 | `repo look` (repo-add.md section 4; it only reads) | | yes | any repo for the chief; the repo's `role` for that repo | | | |
 | `gh` (the report of what `yard gh` sent, for the call log; order.md) | | yes | yes | no | no | no |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |

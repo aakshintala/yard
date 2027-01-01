@@ -24,6 +24,46 @@ fn open_uses_wal_and_reopening_keeps_the_data() {
     }
 }
 
+/// `yardd` holds a connection for each pass, wait and slot take under way,
+/// so what one keeps of the pages it has read is bounded (t-3302).
+#[test]
+fn a_connection_that_has_read_a_lot_keeps_under_1_mib_of_pages() {
+    let path = crate::store::testing::temp_path("store-page-cache.db");
+    let _ = std::fs::remove_file(&path);
+    let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "CREATE TABLE filler (body BLOB);
+             WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000)
+             INSERT INTO filler SELECT zeroblob(4000) FROM n;",
+        )
+        .unwrap();
+    let read: i64 = store
+        .conn
+        .query_row("SELECT sum(length(body)) FROM filler", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(read, 4_000_000);
+    let (mut held, mut high) = (0, 0);
+    // SAFETY: the handle is this open connection's, used on its own thread,
+    // and both out-pointers are to live integers.
+    let code = unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            store.conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_USED,
+            &raw mut held,
+            &raw mut high,
+            0,
+        )
+    };
+    assert_eq!(code, rusqlite::ffi::SQLITE_OK);
+    assert!(held < 1024 * 1024, "{held} bytes of pages kept");
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
 #[test]
 fn opening_a_migrated_store_takes_no_write_lock() {
     let path = crate::store::testing::temp_path("store-busy.db");

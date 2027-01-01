@@ -89,6 +89,11 @@ pub(crate) struct Host {
     /// cap in effect, rounded down.
     #[serde(default)]
     pub(crate) ci_released: Option<u32>,
+    /// The most role sessions that may run on this host at once, whatever
+    /// their roles (role-machines.md section 8). 0 lets none start; unset,
+    /// no cap.
+    #[serde(default)]
+    pub(crate) role_sessions: Option<u32>,
 }
 
 /// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none

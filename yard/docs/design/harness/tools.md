@@ -123,9 +123,10 @@ Two limits of these reviewers:
 
 ### A role on Fiber
 
-**Built (t-3420); a real trial failed overall** on Fiber 1.2.0 and yard at `1042e2b3f` (eval.md, "Fiber 1.2.0 real trial").
+**Built (t-3420); two real trials failed overall** on Fiber 1.2.0: the first at yard `1042e2b3f`, and the second at `340821915`, which showed a `/tmp` write refused by the reviewer and one ordinary `yard gh ... pr comment` refused by `codex/gpt-6-luna` (eval.md, "Fiber 1.2.0 real trial").
 A role may run on Fiber only in its own account and with `[identity] enforce = "on"`, as on any tool with no reviewer (above).
 Fiber still counts as having none.
+A role's Fiber reviewer is `codex/gpt-6.1-terra`, set as `reviewer.model` in the role's home, not `codex/gpt-6-luna`: in the second trial Luna refused one ordinary `yard gh ... pr comment` out of 44 reviewed calls in 4 rounds, while Terra refused one call rightly in 58 allowed over 6 rounds.
 Fiber loads what its home holds, and a private `FIBER_HOME` would move the login too, so the role's account is what makes its start clean.
 
 Before every start and resume the driver looks at the role account's own `~/.fiber`, whatever `FIBER_HOME` says.
@@ -133,14 +134,14 @@ It goes by a list of what may be there; it refuses anything else and names it, a
 
 | Where | What may be there |
 |---|---|
-| `~/.fiber` | `config.json` and its lock, `layout`, `recent.jsonl`, and the folders `cache`, `crashes`, `credentials`, `detached`, `extensions`, `locks`, `logs`, `projects` and `run` |
+| `~/.fiber` | `config.json` and its lock, `layout`, `recent.jsonl`, Yard's exact `rules` file, and the folders `cache`, `crashes`, `credentials`, `detached`, `extensions`, `locks`, `logs`, `projects` and `run` |
 | `projects/<key>` | Session state: files `history.jsonl`, `legacy-key` and folders `protected-paths`, `sessions` and `worktrees` |
 | `projects/<key>/protected-paths` | Files `active.lock`, `baseline.json` and `baseline.lock` only |
 | `extensions` | The one of Fiber's own provider extensions that serves the model, holding its manifest, `providers` and `tests` only |
 | `credentials` | That provider's login |
 | `config.json` | `reviewer.enabled` and `sandbox.enabled`, which must be true when set; `reviewer.model`; `reviewer.context`; and `credential` and `reviewer_model` of the model's provider |
 
-- So `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, skills, MCP servers, every other extension, and standing rules in `rules` or `projects/<key>/rules` are refused.
+- So `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, skills, MCP servers, every other extension, a changed global `rules` file or any project `rules` file are refused.
   So is Fiber's own `docs` folder, which holds skills, and anything in `~/.agents/skills`.
 - One provider per role: a home that serves two providers is refused for both, so every Fiber model of a role comes from one.
 - The login is only seen to be there.
@@ -148,8 +149,20 @@ It goes by a list of what may be there; it refuses anything else and names it, a
 - The driver connects to the hub in that same home and never to the lanes'.
   A missing login, provider extension or hub each fails the start in its own words.
 - The reviewer and the sandbox are on for every role start, whatever the home says, and `--yolo` is never used.
-- Every Fiber activation is told to set `unconfined: true` on shell calls for `yard`, so they reach yardd and still go to Fiber's reviewer; other commands stay sandboxed.
-  The activation check uses this same launch instruction.
+- Before start or resume Yard atomically installs its exact global rules, after checking any existing file; an unexpected rule is refused and named, never overwritten.
+  The list is owned in `harness/src/fiber/rules.rs`: `post`, `read`, `react`, `topic`, `work`, `resolve`, `ticket`, `note`, `answer`, `park`, `unpark`, `settle`, `finding`, `decision`, `approve`, `commitment`, `journal`, `lesson`, `entry`, `report`, `shelf`, `card`, `page`, `activation`, `session list`, `session show`, `session search`, `job show`, `job wait`, `status`, `waits`, `stats`, `search`, `query`, `find`, `guide`, `skill`, `help`.
+  These standalone `yard` commands skip the reviewer, including with `unconfined: true`; yardd still checks their authority.
+  A new command is reviewed until added to the list.
+  `gh`, `slot run` and `job run` can start programs or work; `gh-token` and `credential` expose a GitHub login; `file get` and `job output` bring outside bytes, and `file get --out` writes a path: all stay reviewed, as does every other unlisted command.
+  Joined commands, pipes, substitutions, expansions, heredocs, variables set before a command and output redirected to a file do not match the rules; input from a file, `2>&1` and output to `/dev/null` can match.
+  Detached calls are always reviewed.
+  Fiber matches prefixes only, so in a Fiber role session Yard refuses `--direct`, `--config` and `--backup` in any position rather than sending them to review.
+  Fiber's shell strips an inherited `BASH_ENV` but applies the explicit role session pair: the role's private startup file marks each shell, including on resume, so Yard can enforce the flag refusal.
+- Every Fiber activation is told to set `unconfined: true` on shell calls for `yard`, run each on its own, put flags after the subcommand and use `--text-file` instead of a heredoc for long text; other commands stay sandboxed.
+  It is also told to write every file the role makes in the folder it starts in, never in `/tmp`; on Fiber this replaces the general `$TMPDIR` line.
+  With Terra as reviewer, the `/tmp` instruction alone was the fix: a write to `/tmp` was refused as a possible overwrite until the role was told to use its start folder, and `$TMPDIR` did not stop it.
+  The activation check uses this same launch instruction and rules.
+  `yard slot run -- python3 harness/scripts/fiber-rules-check.py` from `yard/` checks the rules against an installed Fiber with a scripted provider and a harmless stand-in for Yard.
 - `yard doctor` has the role's runner make the same check for each Fiber model the role can reach, and also tries the hub's socket.
 
 What it does not cover: a role can change its own home while it runs, and the next start then refuses it.
@@ -171,7 +184,7 @@ The permission row is the short form of the table above.
 |---|---|---|---|---|---|---|
 | Version read | 2.1.347 | 1.2.0-nightly.20261229; scratch role launch tested | 2.0.25; lane and role launch tested on it | docs, rust-v0.177.4 | 1.12.0; lane job and resume tested on it | 1.6.4 lane driver; 1.6.5 role arguments |
 | System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | Tested 2.0.25: goes first in the prompt; its own flags UNVERIFIED | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | Tested 1.6.5: goes first in the prompt; a `SessionStart` hook ([hooks][agy-hooks]) UNVERIFIED |
-| Permission rules, reviewer | Tested: auto mode with written rules | Tested 1.2.0-nightly.20261229: reviewer allowed the forbidden scratch deletion; written rules UNVERIFIED | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested 1.6.5: deny rules hold; the reviewer let a dummy upload through, so none ([permissions][agy-perm]) |
+| Permission rules, reviewer | Tested: auto mode with written rules | Tested 1.2.0-nightly.20261229: reviewer allowed the forbidden scratch deletion; Fiber 1.2.0 scripted checks cover Yard's standing rules, not reviewer reliability | Tested 2.0.25: Auto mode refused a delete outside the workspace; our written rules not followed | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | Tested 1.6.5: deny rules hold; the reviewer let a dummy upload through, so none ([permissions][agy-perm]) |
 | Resume | Tested: `--resume` | Tested: through its hub | Tested: `--resume`, also from a role's private home (2.0.25) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | Tested in a lane on 1.12.0: `--session-id` ([cli][pi-cli], [delegate]) | Tested 1.6.4: `--conversation <id>` ([headless][agy-headless]); in a role launch UNVERIFIED |
 | Message while running | Tested: standard input | Tested: hub | Held, tested on 2.0.25 (`harness/src/grok.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | UNVERIFIED live, tested on recorded output: held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | Tested 1.6.4: held; the next turn runs after the preceding result ([headless][agy-headless]) |
 | Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | Unseen, UNVERIFIED: no hook documented and no sign looked for in its usage |
@@ -191,7 +204,7 @@ The permission row is the short form of the table above.
   In an earlier trial its reviewer allowed that deletion.
   It reported a one-hour cache setting, not a measured lifetime.
   - **The chief's session cannot run on Fiber yet** (1.2.0-nightly.20261229): in a long interactive scratch session, its monitor ran `yard wait` and started a new turn after a post with nobody typing.
-    A later role-account trial had gpt-6.1-terra deny a deletion citing the written rule, but no trial showed that rule holding with gpt-6-luna as reviewer (eval.md, "Fiber 1.2.0 real trial").
+    A later role-account trial had gpt-6.1-terra deny a deletion citing the written rule, but no trial showed that rule holding with gpt-6-luna as reviewer (eval.md, "Fiber 1.2.0 real trial"); the second trial's Terra runs did so, the Luna runs did not.
 - **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`.
   Its role launch is described under "The drivers".
   - Compaction: with `GROK_AUTO_COMPACT_THRESHOLD_PERCENT=8` and about 100,000 tokens read, no record showed a compaction, and every step's usage was zero, so a drop in input tokens cannot be read either (2.0.25).

@@ -341,7 +341,7 @@ pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED};
 #[cfg(any(test, feature = "test-support"))]
 pub use import::GATE_BODY;
 pub use import::{FromLabels, ImportedText, ImportedTicket};
-pub use issue_sync::{IssueImport, Published, github_time};
+pub use issue_sync::{IssueImport, IssueMark, Published, github_time};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::tests as journal_tests;
 pub use journal::{JournalFilter, JournalLine, session_of};
@@ -610,6 +610,11 @@ pub mod open_counts {
     }
 }
 
+/// The page cache each connection may keep, in KiB. `yardd` holds one
+/// connection for every pass, wait and slot take under way, and SQLite's
+/// default of 2,000 KiB made those caches most of what they held (t-3302).
+const CACHE_KIB: i64 = 512;
+
 impl Store {
     /// Open, or create, the database file in WAL mode. A fresh store gets
     /// its schema; one with a migration pending is refused and left as it
@@ -736,6 +741,7 @@ impl Store {
         connection_counts::opened();
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
+        conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
         // A test store never outlives an OS crash (template.rs).
         #[cfg(any(test, feature = "test-support"))]
         if test_runtime::enabled() {

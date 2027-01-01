@@ -31,6 +31,7 @@ mod brief;
 pub(crate) mod edit;
 mod helpers;
 mod hold_alert;
+pub(crate) mod host_fit;
 mod moves;
 mod remote;
 mod start;

@@ -7,6 +7,8 @@ A nonlocal placement needs an account mapping for that host, identity enforcemen
 Extends roles.md section 7.
 Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
+Ticket t-3484 adds `deploy/role-machine.py add`, one administrator command for both machines (section 4); it is tested against fake machines, and its first run on a real Linux host and a real Mac is outstanding.
+Ticket t-3485 adds `deploy/role-machine.py check`, which reports what a role's setup on a machine lacks and changes nothing (section 4); it too is tested against fake machines only.
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
@@ -115,8 +117,9 @@ The worker does not execute code in a role's account itself.
 
 As built (t-3254):
 
-- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, copied from what `deploy/provision-role.py` printed on that host.
+- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, written by `deploy/role-machine.py add` from what it set up on that host (section 4).
   A role never sets it.
+  `deploy/role-machine.py check` compares it with the protected mapping on that host, and its `policy_digest` with the approved policy and the bundle installed there.
 - A start is held, with the reason, when the host has no mapping, identity enforcement is off, the mapping changed after the run's route was saved, the host has no live link, or the relay cannot be opened, which includes a runner socket owned by another uid.
   It is tried again at later ticks.
   It never runs on yardd's own machine instead.
@@ -174,6 +177,42 @@ On Linux use the existing systemd account-runner setup; on a Mac use a launchd d
 No person's home, Keychain, browser session, connectors, SSH agent or login environment is inherited.
 A harness needing an unavailable unlocked Keychain or interactive desktop login is unavailable on that account, not permission to use the person's login.
 Needed signing or app credentials require a separate explicit owner grant; placement grants none.
+
+As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role to a worker machine from yardd's machine; `deploy/INSTALL.md`, "A new target machine's role account", is its guide.
+
+- It wraps `deploy/provision-role.py` and reaches the other machine with the administrator's own SSH and sudo.
+  yardd, workers and roles get no SSH key and no new power, and nothing of the command stays installed there to call.
+- Without `--confirm` it makes every check, prints its plan and changes nothing.
+- It checks every role it was given before it changes anything for one.
+  It refuses a host without a worker, a rented host, yardd's own host, a role with no account of its own on yardd's machine, enforcement that is not on, and a tool not supported away from yardd's machine.
+  The last is asked of `yard doctor` on a private copy of the configuration with the mapping in it, so the rule stays in one place.
+- The policy is the administrator's: two root-owned files on yardd's machine, approved before the command runs.
+  The digest in the mapping is of those files.
+- The configuration comes last, once the runner listens and the worker has the role's group, so yardd never learns of an account that is not ready.
+  Only the mapping's table is added to the file the role is written in.
+  A failed `yard config check` or `yard config reload`, or an interruption, puts the old file back unless someone else changed it meanwhile; after a failed reload yardd is told to read the old one.
+- A protected note is written on the target before its account is made.
+  A second run reads it and goes on from the first step not done; an account without a note is never adopted.
+  An attempt that stopped before its mapping was written is cleared only while its home is empty.
+- It installs the activation check with all it reads, under a folder named by the digest of its files, and the role's command names that folder.
+  A role added later with another version gets its own folder, so the roles already there keep the check they have.
+- Its `yard` commands go to yardd's own socket (`YARD_URL=socket`), even when `[client] url` names the network API.
+- It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
+- It does not place the role: `yard role host` and `yard role move` do that, as before.
+
+As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells the administrator whether that setup still agrees.
+
+- It reaches the other machine as `add` does and changes nothing on either.
+  For that reason it asks `yard doctor` only for the role's line, since the full doctor writes a probe file.
+- It prints one line for each needed thing, `ok` or `FAIL` with the repair, goes on after a failure, and exits 1 when any failed.
+  When the other machine cannot be reached it says so and still checks yardd's side.
+- It covers the mapping on both sides, the account, the policy digest, the runner, the worker and its link, `.activations`, the activation check, and each tool and its sign-in.
+- Whether yard accepts the mapping, and whether the worker is connected, are yard's own answers, so those rules stay in one place.
+- It names the one settings file the runner reads, taken from the running process and not from where the guide says it should be.
+  The service manager's word is used only for a runner that is not running: a unit can be edited or loaded again while the process keeps its old file.
+  Such a change waiting for a restart is its own failure, and no copy is called disposable until it is settled.
+  Any other copy of that role's settings in a place the guide names is a failure: an administrator once edited a copy the service does not read, and nothing said so.
+- Repairs are printed, never made, and it signs in to nothing.
 
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
@@ -257,6 +296,10 @@ A slot/edit helper retains its explicit host/lane rules and shows that distinct 
 Unknown active jobs keep reservations until reconciled or explicitly abandoned.
 A host with zero lanes may still run roles; zero build capacity means build requests wait.
 Role launches obey that host's memory admission checks and per-host startup hold, not its lane count.
+`[hosts.<name>] role_sessions` is an optional cap on the role sessions running on a host at once, all roles together; unset means no cap.
+A host can take a new role session when it is connected, has no startup hold, is not past its memory limit or its cap, and is ready for the role's tool.
+Ticket t-3481 builds that assessment, which gives every reason a host is refused; `docs/contracts/roles.md`, "Whether a machine can take a role session", has the rules.
+No placement or start uses it or the cap yet: the next slices of t-3459 pick a machine by it.
 
 ## 9. What the person sees and changes
 

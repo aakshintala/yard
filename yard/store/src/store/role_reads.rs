@@ -324,6 +324,21 @@ impl Store {
         Ok(ids)
     }
 
+    /// How many role sessions run on `host`, by the route each was started
+    /// on. One whose machine is unreachable or whose stop is unconfirmed
+    /// counts; queued work and a session's helpers do not.
+    pub fn role_sessions_on(&self, host: &str) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM activations INDEXED BY activations_running
+             LEFT JOIN role_routes ON role_routes.activation = activations.id
+             LEFT JOIN activation_placements ON activation_placements.activation = activations.id
+             WHERE activations.state = 'running'
+               AND COALESCE(role_routes.host, activation_placements.host) = ?1",
+            [host],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Human session routes omit all machine words for job readers.
     pub fn session_machine_words(&self, job: &str) -> Result<String, StoreError> {
         if matches!(

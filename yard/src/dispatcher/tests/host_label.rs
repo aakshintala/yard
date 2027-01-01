@@ -16,7 +16,7 @@ const REPO: &str = "example/widgets";
 
 /// The test config, importing `yard` issues, with a second host `far-host`
 /// whose jobs run on a worker.
-fn far_config(name: &str) -> (Config, TempDir) {
+pub(super) fn far_config(name: &str) -> (Config, TempDir) {
     let dir = TempDir::new("disp", name);
     let text = crate::config::testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
@@ -39,7 +39,7 @@ fn far_config(name: &str) -> (Config, TempDir) {
 
 /// Connect `far-host`'s worker, which takes only marked tickets. The far end
 /// of its connection is returned to hold it open.
-fn connect_far(shared: &Shared) -> TcpStream {
+pub(super) fn connect_far(shared: &Shared) -> TcpStream {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let peer = listener.accept().unwrap().0;

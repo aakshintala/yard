@@ -59,6 +59,22 @@ fn each_entry_file_is_a_libtest_skip_and_the_readme_is_not() {
     );
 }
 
+/// The ticket's check runs the script as `sh`: it must still list the skips.
+#[test]
+fn started_by_sh_it_lists_the_skips() {
+    let root = setup("quarantine-skips-sh", &ENTRIES);
+    let out = hermetic::command("sh")
+        .arg(root.join("quarantine-skips.sh"))
+        .arg("yard")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "--skip\na::tests::one\n--skip\nb::two\n"
+    );
+}
+
 #[test]
 fn nextest_excludes_each_entry_by_full_name() {
     let root = setup("quarantine-skips-nextest", &ENTRIES);

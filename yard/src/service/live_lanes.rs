@@ -370,6 +370,10 @@ impl Lanes for LiveLanes {
             &idle,
             poll,
             |gate| {
+                if !gate.holds(&config) {
+                    Store::open_configured(&config, Arc::new(SystemClock))?
+                        .mark_every_issue(repo)?;
+                }
                 gate.observe(config)
                     .map_err(|error| ConductorError::from(StoreError::from(error)))
             },

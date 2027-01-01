@@ -1,11 +1,16 @@
 //! Diagnostic measurement of an idle issue sync.
 
 use super::*;
-use crate::store::{NewTicket, Published, TicketKind};
-use crate::types::{IssueNumber, Tier};
+use crate::store::{NewPost, NewTicket, PostKind, Published, TicketKind};
+use crate::types::{IssueNumber, TicketId, Tier};
 
 const REPO: &str = "example/widgets";
+const TICKETS: i64 = 3_020;
+const OPEN: i64 = 20;
 
+/// The CPU of 20 syncs of a store where no ticket's published text changes:
+/// first with nothing written between them, then with a post on a ticket
+/// committed before each, as on a busy store.
 #[test]
 #[ignore = "manual CPU measurement"]
 fn idle_issue_sync_cpu_parts() {
@@ -17,9 +22,9 @@ fn idle_issue_sync_cpu_parts() {
     let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let clock = || Arc::new(SystemClock) as Arc<dyn crate::ports::clock::Clock>;
     let store = Store::open_configured(&config, clock()).unwrap();
-    for n in 0..400 {
+    for n in 0..TICKETS {
         let title = format!("Issue {n}");
-        let body = "A seeded issue body.".to_string();
+        let body = "A seeded issue body. ".repeat(150);
         let id = store
             .new_ticket(&NewTicket {
                 github_issue: Some(IssueNumber(n + 1)),
@@ -44,7 +49,7 @@ fn idle_issue_sync_cpu_parts() {
                 },
             )
             .unwrap();
-        if n % 2 == 0 {
+        if n >= OPEN {
             store.close_ticket(id).unwrap();
         }
     }
@@ -56,22 +61,32 @@ fn idle_issue_sync_cpu_parts() {
         lane_tokens: LaneTokens::default(),
     };
     let shared = Shared::new(1);
-    let idle = Arc::new(std::sync::Mutex::new(super::sync_idle::Idle::default()));
-    {
-        let mut gate = idle.lock().unwrap();
-        let version = gate.observe(lanes.config.get()).unwrap();
-        gate.run(false, || Ok::<_, ()>(version), || Ok(true))
-            .unwrap();
-    }
-    shared
-        .issue_sync_idle
-        .lock()
-        .unwrap()
-        .insert(REPO.to_string(), idle);
-    let start = crate::cpu_time::thread().unwrap();
-    for _ in 0..20 {
+    // The full comparison after a start, and the pass its own writes wake.
+    for _ in 0..2 {
         lanes.sync_issues(REPO, false, &shared).unwrap();
     }
-    let elapsed = crate::cpu_time::thread().unwrap() - start;
-    eprintln!("400 linked tickets (200 closed), 20 idle sync calls: thread CPU total={elapsed:?}");
+    for unrelated in [false, true] {
+        let mut elapsed = std::time::Duration::ZERO;
+        for _ in 0..20 {
+            if unrelated {
+                store
+                    .new_post(&NewPost {
+                        sender: "surveyor".into(),
+                        addressee: Some("owner".into()),
+                        kind: PostKind::Post,
+                        ticket: Some(TicketId(1)),
+                        reply_to: None,
+                        body: "Unrelated update".into(),
+                    })
+                    .unwrap();
+            }
+            let start = crate::cpu_time::thread().unwrap();
+            lanes.sync_issues(REPO, false, &shared).unwrap();
+            elapsed += crate::cpu_time::thread().unwrap() - start;
+        }
+        eprintln!(
+            "{TICKETS} linked tickets ({OPEN} open), 20 idle sync calls, \
+             unrelated commit before each: {unrelated}: thread CPU total={elapsed:?}"
+        );
+    }
 }
