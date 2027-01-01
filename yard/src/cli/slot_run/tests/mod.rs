@@ -81,7 +81,7 @@ pub(super) fn steps_run_in(
                 true
             },
             ended: &|| {},
-            built: &|| {},
+            built: &|_| {},
             free: &|| note("free"),
             late: &|| false,
             dir: &|| None,
@@ -155,7 +155,7 @@ pub(super) fn copy_run(lane: &Path, copy_back: bool, script: &str) -> (i32, Vec<
             dir: &|| hold.dir(&lane.join("sub")),
             started: &|_| true,
             ended: &|| {},
-            built: &|| {},
+            built: &|_| {},
             free: &|| {
                 hold.copy_back(|| Ok::<_, String>(()));
                 let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
