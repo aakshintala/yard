@@ -56,12 +56,12 @@ pub(super) fn content() -> String {
         .collect()
 }
 
-/// Replace the complete file: Fiber reads it on every decision.
+/// Replace the complete file: Fiber reads it on every decision. The temporary
+/// file sits beside `.fiber`, not in it, so a start's home check never sees it.
 pub(super) fn install(home: &Path) -> Result<(), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = home.join(".fiber");
-    let target = dir.join("rules");
-    let temp = dir.join(format!(
+    let target = home.join(".fiber/rules");
+    let temp = home.join(format!(
         ".yard-rules-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)

@@ -150,6 +150,7 @@ It goes by a list of what may be there; it refuses anything else and names it, a
   A missing login, provider extension or hub each fails the start in its own words.
 - The reviewer and the sandbox are on for every role start, whatever the home says, and `--yolo` is never used.
 - Before start or resume Yard atomically installs its exact global rules, after checking any existing file; an unexpected rule is refused and named, never overwritten.
+  Its temporary file is written in the role's home beside `.fiber`, never inside it, so a concurrent start's check never refuses it; the rename onto `rules` stays atomic on that one file system.
   The list is owned in `harness/src/fiber/rules.rs`: `post`, `read`, `react`, `topic`, `work`, `resolve`, `ticket`, `note`, `answer`, `park`, `unpark`, `settle`, `finding`, `decision`, `approve`, `commitment`, `journal`, `lesson`, `entry`, `report`, `shelf`, `card`, `page`, `activation`, `session list`, `session show`, `session search`, `job show`, `job wait`, `status`, `waits`, `stats`, `search`, `query`, `find`, `guide`, `skill`, `help`.
   These standalone `yard` commands skip the reviewer, including with `unconfined: true`; yardd still checks their authority.
   A new command is reviewed until added to the list.

@@ -396,6 +396,7 @@ mod tests {
             (".fiber/SYSTEM.md", ""),
             (".fiber/APPEND_SYSTEM.md", ""),
             (".fiber/rules", ""),
+            (".fiber/.yard-rules-1-0", ""),
             (".fiber/skills/review/SKILL.md", ".fiber/skills"),
             (".fiber/docs/skills/review/SKILL.md", ".fiber/docs"),
             (".agents/skills/review/SKILL.md", ".agents/skills/review"),
