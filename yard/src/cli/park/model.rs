@@ -19,6 +19,7 @@ pub(in crate::cli) fn unpark_to_model(
     command: &Command,
     store: &Store,
     config: &Config,
+    stdin: &mut dyn Read,
     guard: Guard<'_>,
 ) -> Result<Output, CliError> {
     let Command::Unpark(UnparkArgs {
@@ -26,6 +27,8 @@ pub(in crate::cli) fn unpark_to_model(
         by,
         model: Some(asked),
         why,
+        ruling,
+        ruling_file,
         ..
     }) = command
     else {
@@ -33,17 +36,35 @@ pub(in crate::cli) fn unpark_to_model(
     };
     let by = named(by)?;
     check_unpark_flags(command)?;
-    // A role's move names its reason as a bare unpark does: `--why`.
-    ruling_given(config, by, "unpark", why.is_some())?;
+    let ruling = ruling_text(ruling.as_deref(), ruling_file.as_deref(), stdin)?;
+    // A role's move names its reason: `--ruling` or `--ruling-file`, or, for
+    // a bare move, `--why`.
+    ruling_given(config, by, "unpark", why.is_some() || ruling.is_some())?;
     let choose = |report: &ParkReport| {
         let parked = parked_job(store, config, *ticket, report)?;
         let entry = chosen(config, report, parked.list, asked)?;
         rules(store, *ticket, parked, entry, config)?;
         Ok((parked.list, entry.recorded()))
     };
-    let row = store.unpark_to_model(*ticket, by, why.as_deref(), choose, guard)?;
-    let text = event_line(&row);
-    Output::new(row, text)
+    let Some(ruling) = ruling else {
+        let row = store.unpark_to_model(*ticket, by, why.as_deref(), choose, guard)?;
+        let text = event_line(&row);
+        return Output::new(row, text);
+    };
+    let ruled = crate::store::Ruled {
+        kind: crate::store::DecisionKind::Role,
+        ruling: &ruling,
+        doc: None,
+        body: None,
+        not_a_gap: false,
+        proof: None,
+    };
+    let decision = store.unpark_to_model_ruled(*ticket, by, ruled, choose, guard)?;
+    let text = format!(
+        "{} recorded; {ticket} may run again on {asked}",
+        decision.name()
+    );
+    Output::new(decision, text)
 }
 
 /// The entry of `step`'s list `asked` names: the one entry of model
@@ -128,14 +149,35 @@ fn rules(
     // role's explicit choice.
     let barred = config.models.review_family == crate::config::ReviewFamily::Different;
     let authors = store.author_families(ticket).map_err(|e| e.to_string())?;
+    let quota = store.quota_view(&config.quota).map_err(|e| e.to_string())?;
     if reviews && barred && authors.contains(&entry.family) {
+        // The entries of the step's list that would run: another family's,
+        // under no quota bar.
+        let mut working: Vec<String> = Vec::new();
+        if let Some(step) = config.models.of(parked.list) {
+            for other in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                let usable = !authors.contains(&other.family)
+                    && quota
+                        .bar(&other.provider(), other.quota_key.as_deref())
+                        .is_none();
+                if usable && !working.contains(&other.recorded()) {
+                    working.push(other.recorded());
+                }
+            }
+        }
+        let would_work = match working.is_empty() {
+            true => format!(
+                "the {} list holds no entry of another family that can run",
+                parked.list
+            ),
+            false => format!("the entries that would work: {}", working.join(", ")),
+        };
         return Err(format!(
-            "the family rule: {} is of family {}, which wrote the change",
+            "the family rule: {} is of family {}, which wrote the change; {would_work}",
             entry.recorded(),
             entry.family
         ));
     }
-    let quota = store.quota_view(&config.quota).map_err(|e| e.to_string())?;
     if let Some(why) = quota.bar(&entry.provider(), entry.quota_key.as_deref()) {
         return Err(format!("the quota rule: {why}"));
     }
