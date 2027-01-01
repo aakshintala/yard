@@ -414,3 +414,57 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
         .unwrap_err();
     assert!(err.to_string().contains("no kept output named"), "{err}");
 }
+
+#[test]
+fn job_output_of_a_job_that_is_not_a_helper_names_the_command_that_reads_it() {
+    // t-3448: a check job is read by `job log`, a model job (a build or a
+    // fix, say) by `session show` with its job key; an id no job has keeps
+    // "no helper job".
+    let dir = crate::testing::TempDir::new("slot-host", "not-a-helper");
+    let mut config =
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
+    config.hosts = slot_host_tests::config(&dir, &["box"], 2).hosts;
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (server, _peers) = slot_host_tests::server(config.clone(), &[("box", &[&repo], false)]);
+    let store = Store::open_configured(&config, server.clock.clone()).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
+    let run = store.start_run(ticket, "box").unwrap();
+    let caller = Caller {
+        actor: actor::Actor::Admin,
+        token: Presented::None,
+    };
+    let refusal = |job: i64| match server.job_output(job, None, &caller) {
+        Err(CliError::Service(text)) => text,
+        Err(CliError::Store(error)) => error.to_string(),
+        other => panic!("job {job}: expected a refusal, got {:?}", other.map(|_| ())),
+    };
+    let build = store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let check = store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Check)
+        .unwrap();
+    let fix = store
+        .new_job(run, ticket, crate::ports::job_runner::JobKind::Fix)
+        .unwrap();
+    let (build_id, check_id, fix_id) = (build.id.0, check.id.0, fix.id.0);
+    assert_eq!(
+        refusal(build_id),
+        format!(
+            "job {build_id} is a build job: `yard session show {}` reads its session",
+            build.key
+        )
+    );
+    assert_eq!(
+        refusal(check_id),
+        format!("job {check_id} is a check job: `yard job log {check_id}` reads it")
+    );
+    assert_eq!(
+        refusal(fix_id),
+        format!(
+            "job {fix_id} is a fix job: `yard session show {}` reads its session",
+            fix.key
+        )
+    );
+    assert!(refusal(999).contains("no helper job 999"));
+}
