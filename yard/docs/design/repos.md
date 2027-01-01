@@ -1,4 +1,3 @@
-<!-- Index made by yard/scripts/split_docs.py. A branch that conflicts here runs `python3 yard/scripts/split_docs.py carry`. -->
 
 # A second repo: what yard needs to carry a large one
 

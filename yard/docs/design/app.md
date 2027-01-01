@@ -1,4 +1,3 @@
-<!-- Index made by yard/scripts/split_docs.py. A branch that conflicts here runs `python3 yard/scripts/split_docs.py carry`. -->
 
 # The Yard app: Mac, iPhone and planned Linux desktop
 
