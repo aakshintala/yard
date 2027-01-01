@@ -548,3 +548,41 @@ fn session_and_role_commands_write_words_not_machine_json() {
         assert!(output.text.contains("queued"), "{}", output.text);
     }
 }
+
+/// A cap counted from queued work or another machine's sessions would refuse a
+/// machine with room, and one that missed a session would overfill it.
+#[test]
+fn a_hosts_role_sessions_are_the_running_ones_on_it() {
+    let store = setup();
+    let [routed, placed, _waiting] = ["t-1", "t-2", "t-3"].map(|ticket| {
+        let id = crate::store::testing::ticket(&store, ticket, &[]).id;
+        let subject = Subject::parse(&format!("due:{id}")).unwrap();
+        store
+            .start_activation("flywheel", subject, "owner")
+            .unwrap()
+    });
+    let mapping = RoleMapping {
+        account: Some("private-account".into()),
+        runner: Some("private/socket".into()),
+        remote: None,
+        granted: true,
+    };
+    store
+        .bind_role_route(&routed, &mapping, "lane-host")
+        .unwrap();
+    let connection = crate::store::testing::connection(&store);
+    connection
+        .execute(
+            "UPDATE activation_placements SET host = 'old-host' WHERE activation = ?1",
+            [placed.id],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE activations SET state = 'running', started_at = 1 WHERE id IN (?1, ?2)",
+            [routed.id, placed.id],
+        )
+        .unwrap();
+    let on = |host| store.role_sessions_on(host).unwrap();
+    assert_eq!(["lane-host", "old-host", "empty-host"].map(on), [1, 1, 0]);
+}
