@@ -211,6 +211,12 @@ pub(super) fn old_sign_ins(store: &Store, config: &Config) -> Result<(), StoreEr
 /// there for the attempt, by a name that changes only once an attempt is
 /// recorded: asked again after a lost link or a restart, the runner answers
 /// for the same attempt and starts no other.
+/// The key a placed role's check is stored under: a pass counts only on that
+/// machine, for that account, under that policy.
+pub(crate) fn machine_key(host: &str, account: &str, policy_digest: &str) -> String {
+    format!("{host}/{account}/{policy_digest}")
+}
+
 fn target_holds(
     store: &Store,
     config: &Config,
@@ -257,7 +263,7 @@ fn target_holds(
             format!("the version of {tool} cannot be read {place}"),
         )));
     };
-    let key = format!("{host}/{account}/{policy_digest}");
+    let key = machine_key(host, account, policy_digest);
     let kept = store.tool_check(&key, tool)?;
     if kept.passed.as_ref() == Some(version) {
         return Ok(None);
@@ -444,6 +450,17 @@ fn record(
     )
 }
 
+/// The number in a `--version` line: the line's first word, or its second
+/// when the first is the tool's own name (`fiber 1.2.0 (5cfc3f3)`). `None`
+/// when the line has no such word (`fiber` alone).
+fn version_number<'a>(version: &'a str, tool: &str) -> Option<&'a str> {
+    let mut words = version.split_whitespace();
+    match words.next()? {
+        first if first == tool => words.next(),
+        first => Some(first),
+    }
+}
+
 /// Apply a completed check's report to its place, where `roles` use the tool. Callers must first verify
 /// that the version checked is still installed on that place.
 fn record_report(
@@ -461,8 +478,11 @@ fn record_report(
     };
     // A report of another tool or version says nothing of this one. A run
     // that reached no session reports no version, and passes nothing.
-    let same =
-        |said: &String| version == said || version.split_whitespace().next() == Some(said.as_str());
+    let same = |said: &String| {
+        version == said
+            || version.split_whitespace().next() == Some(said.as_str())
+            || version_number(version, tool) == Some(said.as_str())
+    };
     let ran = report.version.as_ref();
     let other = report.driver != tool || ran.is_some_and(|said| !same(said));
     if other || (report.result == "passed" && ran.is_none()) {
