@@ -646,7 +646,7 @@ class Check(Command):
         self.result(role, "worker link", problem, fix)
 
     def activations(self, role, table):
-        if not table.get("activations") or not table.get("charter"):
+        if not table.get("activations", True) or not table.get("charter"):
             return self.result(role, ".activations", note="not needed: the role has no activations or no charter")
         # As `activation_dir` in src/activations.rs has it.
         top = Path(self.config).parent.joinpath(table["charter"]).parent / ".activations"

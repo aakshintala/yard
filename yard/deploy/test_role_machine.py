@@ -747,8 +747,8 @@ class RoleMachineTests(unittest.TestCase):
         def unlink(name):
             return lambda: self.far.path(name).unlink()
 
-        def activated():
-            config("[roles.alpha]", '[roles.alpha]\nactivations = true\ncharter = "charters/alpha.md"')()
+        def activated(setting=""):
+            config("[roles.alpha]", '[roles.alpha]\n%scharter = "charters/alpha.md"' % setting)()
             self.home.refused.add("activations")
         cases = {
             "no mapping here": (lambda: self.home.put("/etc/yard/yard.toml", CONFIG),
@@ -794,6 +794,8 @@ class RoleMachineTests(unittest.TestCase):
                         "sudo systemctl restart yard-worker"),
             "activations": (activated, "yardd cannot write /etc/yard",
                             "sudo install -d -o yard -g yard -m 0750 /etc/yard/charters/.activations"),
+            "activations explicit": (lambda: activated("activations = true\n"), "yardd cannot write /etc/yard",
+                                     "sudo install -d -o yard -g yard -m 0750 /etc/yard/charters/.activations"),
             "tool missing": (lambda: self.far.installed.remove("pi"), "tool pi: not installed", "install pi in"),
             "not signed in": (self.signed_out, "tool claude: not signed in",
                               "sudo -u yard-role-alpha -H claude login"),
@@ -810,6 +812,19 @@ class RoleMachineTests(unittest.TestCase):
                 failed = [line for line in said if line.startswith("FAIL")]
                 self.assertTrue([line for line in failed if reason in line.split(". Fix: ")[0]
                                  and fix in line.split(". Fix: ")[1]], "\n".join(said))
+
+    def test_check_skips_activations_only_when_disabled_or_without_charter(self):
+        for settings in ('activations = false\ncharter = "charters/alpha.md"',
+                         'activations = true', ''):
+            with self.subTest(settings=settings):
+                self.added()
+                path = "/etc/yard/yard.toml"
+                text = self.home.path(path).read_text()
+                self.home.put(path, text.replace("[roles.alpha]", "[roles.alpha]\n" + settings, 1))
+                self.home.refused.add("activations")
+                code, said = self.check()
+                self.assertEqual(code, 0, "\n".join(said))
+                self.assertIn("ok   alpha .activations: not needed: the role has no activations or no charter", said)
 
     def leave_group(self):
         self.far.group("yard-role-alpha").gr_mem.clear()
