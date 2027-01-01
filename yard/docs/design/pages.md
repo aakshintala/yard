@@ -366,6 +366,7 @@ A filled page that still holds a query or `from` where a figure belongs is refus
 
 Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and charts draw in the app's theme.
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
+A zero-total donut whose slices can be pressed keeps its legend under those words, so a name can still be held.
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a kit chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 The app's own labelled upright bars draw their figures directly from the page's numbers.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.

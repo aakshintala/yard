@@ -52,7 +52,8 @@ fn bounds((start, end): Arc) -> [f32; 4] {
     [low.0, low.1, high.0 - low.0, high.1 - low.1].map(|n| n as f32 * SIDE / 100.0)
 }
 
-/// `marks`, when the slices can be pressed, also says which are dimmed.
+/// `marks`, when the slices can be pressed, also says which are dimmed. With every slice at 0 there
+/// is no ring, and the legend stays when its lines can be pressed.
 pub(super) fn draw(
     slices: &[Bar],
     format: Option<Format>,
@@ -63,7 +64,7 @@ pub(super) fn draw(
 ) -> El {
     // Scaling first avoids overflowing the total even for very large finite figures.
     let max = slices.iter().map(|s| s.value).fold(0.0_f64, f64::max);
-    if max == 0.0 {
+    if max == 0.0 && (marks.is_none() || slices.is_empty()) {
         return weak("No figures", k);
     }
     let total: f64 = slices.iter().map(|s| s.value / max).sum();
@@ -88,7 +89,11 @@ pub(super) fn draw(
     for (i, slice) in slices.iter().enumerate() {
         let dims = marks.is_some_and(|marks| marks.dims(&slice.name));
         let color = if dims { dimmed(colors[i]) } else { colors[i] };
-        let share = slice.value / max / total;
+        let share = if max > 0.0 {
+            slice.value / max / total
+        } else {
+            0.0
+        };
         let start = angle;
         // Each arc is at most a half circle, including the single-slice case.
         for _ in 0..2 {
@@ -130,6 +135,7 @@ pub(super) fn draw(
     }
     let chart = el().w(SIDE).h(SIDE).label(labels.join("; ")).shape(shape);
     let chart = match marks {
+        Some(_) if max == 0.0 => weak("No figures", k),
         Some(marks) => chart
             .role("group")
             .children(slice_marks(slices, &arcs, labels, marks, at)),

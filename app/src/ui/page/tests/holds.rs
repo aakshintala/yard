@@ -271,6 +271,23 @@ fn a_pointer_holds_the_slice_under_it_and_nothing_beside_the_ring() {
 }
 
 #[test]
+fn a_donut_with_nothing_spent_keeps_its_legend_to_press() {
+    let rows = [
+        ("Wed", "opus", 1.0),
+        ("Thu", "opus", 0.0),
+        ("Thu", "sol", 0.0),
+    ];
+    let mut rt = drawn(&page(&rows, json!([days(json!({})), donut()])), MAC, false);
+    tap(&mut rt, "page.0.mark.1");
+    assert!(held(&rt, "Thu") && has(&rt, "No figures"));
+    assert!(keyed(&rt, "page.1.mark.0").is_none(), "no ring to press");
+    assert_eq!(pressed(&rt, "sol: $0.00 (0%)"), Some(false));
+    tap(&mut rt, "page.1.entry.1");
+    assert!(held(&rt, "Thu") && held(&rt, "sol"));
+    assert_eq!(pressed(&rt, "sol: $0.00 (0%)"), Some(true));
+}
+
+#[test]
 fn holds_combine_move_and_clear_and_new_figures_keep_those_still_in_the_rows() {
     let all = json!({"type": "table", "id": "all", "of": "runs", "filter": false, "columns": [
         {"id": "usd", "title": "Every run", "kind": "number", "format": "money"}]});
