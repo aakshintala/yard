@@ -1,8 +1,7 @@
 # Pages: charts, tables and screens a role describes
 
-Status: step 1 in build, step 3 built on the Mac, step 4 built; of step 2, a role can post a page, the Mac app draws it, and every other reader gets its plain form.
-On iPhone and iPad the app shows the plain form until the figures under "Apple runtime figures for the inspection slice" are measured on a real iPhone and recorded there.
-Of step 3, roles keep named pages, `yardd` fills the ones being read, and the Mac app shows them under Pages; the iPhone shows none until it is measured ("Pages in the app").
+Status: step 1 in build, step 3 built, step 4 built; of step 2, a role can post a page, the Mac, iPhone and iPad apps draw it, and other readers get its plain form.
+Of step 3, roles keep named pages, `yardd` fills the ones being read, and the app shows them under Pages ("Pages in the app").
 
 A **page** is one JSON file of parts and figures.
 It holds no code and no formulas.
@@ -123,7 +122,7 @@ It points to `briefs/spend-page.md`, which holds the whole spend dashboard ready
 
 `yard query` does not read `post_pages`.
 
-On the Mac the app draws the page under the message's text, or in the question's card above its options, in place of the plain form.
+The app draws the page under the message's text, or in the question's card above its options, in place of the plain form, on the Mac, iPhone and iPad.
 
 - It reads each page once, after its thread, and draws the figures it was posted with.
   Until the page is read, and when it cannot be read or is of a version the app does not know, the plain form stays.
@@ -233,7 +232,7 @@ A role gets a short guide, `briefs/pages.md`, with worked examples.
 
 ## Pages in the app
 
-Built (t-3347): the Mac app has a Pages place, reached from a Pages row under "Yard" in the left column and on Home, between Tickets and System.
+Built (t-3347, t-3466): the Mac, iPhone and iPad app has a Pages place, reached from a Pages row under "Yard" in the left column and on Home, between Tickets and System.
 
 - The place lists the named pages, each with its name and role, and opens one in the same card.
 - An open page shows its own title once in the bar, with the role that owns it, the age of its figures and Reload; before the page is read it uses the name.
@@ -246,8 +245,7 @@ Built (t-3347): the Mac app has a Pages place, reached from a Pages row under "Y
 - Reload reads at once; it cannot make `yardd` fill more than once a minute.
 - New figures keep the search text, filters, sort, open folds and scroll position.
 - With `[console] pages = false`, `GET /api/nav` says `pages` is false: the row is not drawn and nothing is read.
-- The iPhone app draws no Pages row and reads no page until its figures are recorded under "Apple runtime figures for the inspection slice".
-  They are unmeasured now.
+- On iPhone and iPad the app offers and reads Pages as on the Mac.
 
 ### The spend dashboard
 
@@ -281,7 +279,7 @@ Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and chart
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
-The Mac app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
+The Mac, iPhone and iPad app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
 A link in a named page opens nothing until the Pages place can show its address and ask, as a page on a post does.
 
 A page fills its space up to 1,200 points, aligned left, inside a wrapper up to 1,232 points; text, notes and Markdown are at most 720 points wide.
@@ -372,12 +370,22 @@ If those two comparable estimates or a verified no-page build are unavailable, l
 
 ### Apple runtime figures for the inspection slice
 
+A release `page-viewer` copy was measured on a real iPhone on 2026-12-31, in three rounds timed inside the app, not at the screen.
+
+| Measure | Round 1 | Round 2 | Round 3 |
+|---|---:|---:|---:|
+| First draw, report, ms (target under 100) | 66.2 | 63.3 | 65.9 |
+| First draw, spending, ms (target under 100) | 105.7 | 107.4 | 63.3 |
+| Frames over 16.667 ms of 300, ten pages (target none) | 14 | 15 | 18 |
+| Slowest frame, ms | 24.9 | 24.1 | 27.1 |
+| Median frame, ms | 8.361 | 8.360 | 8.353 |
+| Ten pages minus none, decimal MB (target under 30) | 26.9 | 27.2 | 27.0 |
+
 The iPhone simulator's first-draw and scrolling figures, the actual Mac installed bundle size, and actual App Store download sizes remain unmeasured.
 Simulator RSS without draw/scroll callback logs does not establish the memory target.
-Pages stays hidden on the iPhone until its real-device figures are recorded here.
 
 Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured.
-If the iPhone misses these, pages ship on the Mac first and the owner is told.
+The iPhone missed two targets on 2026-12-31; pages are on there by decision, and t-3464 works on the misses.
 
 A scroll miss is measured twice more on the same build.
 A late frame (a counted interval over 16.667 ms) at the same offset in two of the three runs, or more than one late frame in any run, gets a ticket to find the cause.
@@ -389,8 +397,8 @@ The test viewer's miss blocks nothing; the release targets are measured again on
 1. The format, the check and the guide, with queries filling parts, tried blind by our own models.
    Drawing on the Mac and iPhone, measured.
 2. Pages in messages, and the four card properties.
-   Built: storing a page with a post, its plain form for every reader, and drawing it in threads on the Mac.
-   Not built: drawing it on iPhone and iPad, which waits for the real-device figures, and the card properties.
+   Built: storing a page with a post, its plain form for every reader, and drawing it in threads on the Mac, iPhone and iPad.
+   Not built: the card properties.
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
    Built.

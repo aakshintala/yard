@@ -81,6 +81,12 @@ pub fn hold_end<C: Clock + ?Sized>(clock: &C, until: Timestamp) -> String {
     if day.start == until {
         return day.date();
     }
+    full_end(clock, until)
+}
+
+/// [`hold_end`] with the time written even at midnight: `2027-01-07 12:00 am
+/// PST`, the full time a date hold ends at, as the reply to setting one prints.
+pub fn full_end<C: Clock + ?Sized>(clock: &C, until: Timestamp) -> String {
     let local = until.0 + clock.utc_offset_ms(until);
     let of_day = local.rem_euclid(DAY_MS);
     let minutes = of_day / 60_000;
@@ -140,6 +146,11 @@ impl Store {
     /// [`hold_end`] on the store's clock.
     pub fn hold_end(&self, until: Timestamp) -> String {
         hold_end(&*self.clock, until)
+    }
+
+    /// [`full_end`] on the store's clock.
+    pub fn full_end(&self, until: Timestamp) -> String {
+        full_end(&*self.clock, until)
     }
 }
 

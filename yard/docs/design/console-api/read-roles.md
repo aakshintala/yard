@@ -21,6 +21,14 @@ Fixture: `fixtures/skills.json`.
 | `skills[].description` | string | Its description | the pack's index |
 | `skills[].bytes` | int | The size of its `SKILL.md` | the pack's index |
 
+### GET /api/skills/{name}/text
+
+Returns `name` and `text`, what the skill's `SKILL.md` says at the version last read, without its front matter.
+It is read only: no endpoint changes a skill's text.
+A name not in the collection, or no collection, returns 404; a collection that cannot be read returns 500.
+
+Fixture: `fixtures/skill_text.json`.
+
 ### GET /api/roles
 
 Built by t-3059: [role-machines.md](../role-machines.md), section 9's placement reads separate selected and actual machines, including unreachable, waiting-for-machine and stop-pending states.
@@ -167,10 +175,11 @@ A decision post's `decision` is the first `D-<ticket>-<n>` its body names that t
 
 ### GET /api/status
 
-The payload also includes `github`: entries for `agents` and `reviewer`, each `{app, allowance, routes}`.
+The payload also includes `github`: entries for `agents` and `reviewer`, each `{app, account, allowance, routes}`, one per owner account seen in the last hour or with a current allowance.
+An App with no such account has one entry, with `account` null; rows logged before accounts were kept show only there.
 `allowance` is `{remaining, limit, reset}` with reset in Unix seconds, or null with no current figure.
-Only the newest complete installation-token `core` response supplies it, and it expires at reset.
-`routes` contains `{app, method, route, count, caller}` for the last hour, aggregated in SQL, largest count first (ties by app, method, route, caller).
+Only the account's newest complete installation-token `core` response supplies it, and it expires at reset.
+`routes` contains `{app, account, method, route, count, caller}` for the last hour, aggregated in SQL, largest count first (ties by app, account, method, route, caller).
 `caller` names the part of yard that requested it when known, otherwise null.
 Retries count; `gh-token` handout rows do not.
 The sibling `github_callers` and `github_tickets` arrays aggregate across apps and routes for the last hour, with `{name, charged, unchanged, unanswered}`: `charged` counts non-304 responses as a conservative proxy, `unchanged` counts 304s, and `unanswered` counts requests with no response.

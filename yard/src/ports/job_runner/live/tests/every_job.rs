@@ -88,6 +88,33 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
     );
 }
 
+#[test]
+fn fiber_role_gets_network_instruction_without_changing_other_sessions() {
+    let setup = Setup::new("fiber-role-network");
+    let mut config = setup.harnessed(&[]);
+    let fiber = config.harness.table.remove("claude").unwrap();
+    config.harness.table.insert("fiber".into(), fiber);
+    let runner = LiveJobRunner::new(config);
+    let spec = activation(&setup);
+    let order = runner.prepare(&spec).unwrap();
+    let section = order.every_job.unwrap();
+    assert!(
+        section.contains("For every `yard` command, set `unconfined: true`"),
+        "{section}"
+    );
+    assert!(
+        section.contains("Keep the sandbox on for all other commands"),
+        "{section}"
+    );
+    let mut warm = spec.clone();
+    warm.activation.as_mut().unwrap().warm_up = true;
+    assert!(runner.prepare(&warm).unwrap().every_job.is_none());
+    let claude = LiveJobRunner::new(setup.harnessed(&[]))
+        .prepare(&spec)
+        .unwrap();
+    assert!(!claude.every_job.unwrap().contains("unconfined: true"));
+}
+
 /// A cache warm-up (t-2267) sends its one message alone, and reaches `yardd`
 /// as nobody.
 #[test]

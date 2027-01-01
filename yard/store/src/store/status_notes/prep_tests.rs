@@ -8,7 +8,9 @@ use serde_json::json;
 use super::tests::{activating, end, note_now};
 use super::*;
 use crate::store::testing::{execute, ticket};
-use crate::store::{Activation, DecisionKind, EndReason, Ended, Exit, NewPost, SubjectKind};
+use crate::store::{
+    Activation, DecisionKind, EndReason, Ended, Exit, NewPost, PostKind, SubjectKind,
+};
 use crate::values::clock::fake::FakeClock;
 
 const REPO: &str = "example/widgets";

@@ -107,6 +107,9 @@ screens! {
     Session: session,
     Setting: setting,
     Settings: settings,
+    SkillSelections: skill_selections,
+    SkillText: skill_text,
+    SkillsSettings: skills_settings,
     Sheet: sheet,
     Shelf: shelf,
     Stub: stub,
@@ -176,7 +179,10 @@ pub(crate) mod rich;
 mod rounds;
 mod row_text;
 pub(crate) mod signin;
+mod skill_selections;
+mod skill_text;
 mod skills;
+mod skills_settings;
 pub(crate) mod split;
 mod system_fuel;
 mod system_glance;
@@ -354,7 +360,16 @@ pub(crate) fn app_with(
         app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
     }
     let ordinary = daily_speed::wanted(&flags);
+    #[cfg(target_os = "ios")]
+    let speed_frames = std::rc::Rc::new(std::cell::RefCell::new(daily_speed::Frames::default()));
+    #[cfg(target_os = "ios")]
     if ordinary {
+        let frames = speed_frames.clone();
+        app = app.on_frame_observation_when(rune::FrameGate::new(true), move |event| {
+            frames.borrow_mut().observe(event);
+        });
+    }
+    if ordinary && !cfg!(target_os = "ios") {
         app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
     }
     let handle = app.handle();
@@ -377,6 +392,10 @@ pub(crate) fn app_with(
         }
         if ordinary {
             st.speed = Some(daily_speed::Tracker::new(&st).into());
+            #[cfg(target_os = "ios")]
+            {
+                st.speed_frames = Some(speed_frames);
+            }
             crate::platform::on_reports(move |found| {
                 reports.update(move |st, _| daily_speed::reported(st, &found));
             });
@@ -385,7 +404,11 @@ pub(crate) fn app_with(
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.
     .on_ready(move |_| {
-        ready.update(|st, _| {
+        #[cfg(target_os = "ios")]
+        let (wall, frame_clock) = (std::time::SystemTime::now(), std::time::Instant::now());
+        ready.update(move |st, _| {
+            #[cfg(target_os = "ios")]
+            daily_speed::ios_ready(st, wall, frame_clock);
             signin::restore(st);
         });
         keep_clock_fresh(clock.clone());

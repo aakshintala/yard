@@ -148,6 +148,14 @@ impl Pack {
             .map_err(|error| error.to_string())
     }
 
+    /// What `skill` says, without the front matter the index was read from.
+    pub(crate) fn said(&self, skill: &Skill) -> Result<String, String> {
+        let bytes = self.bytes(skill_file(&skill.files)?)?;
+        let text =
+            String::from_utf8(bytes).map_err(|_| format!("its {SKILL_FILE} is not UTF-8 text"))?;
+        Ok(below_front_matter(&text).to_string())
+    }
+
     /// What a brief is given of `pin`. An `always` skill whose text cannot
     /// be read is named as a `useful` one, so the job can still open it.
     pub(crate) fn text(&self, pin: &Pin) -> SkillText {
@@ -341,6 +349,25 @@ fn described(folder: &str, bytes: Vec<u8>) -> Result<(String, u64), String> {
         return Err(format!("its {SKILL_FILE} names it {name:?}"));
     }
     Ok((field("description")?, size))
+}
+
+/// `text` from the line after its front matter; all of it when it has none.
+fn below_front_matter(text: &str) -> &str {
+    let mut lines = text.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return text;
+    };
+    if first.trim_start_matches('\u{feff}').trim_end() != "---" {
+        return text;
+    }
+    let mut at = first.len();
+    for line in lines {
+        at += line.len();
+        if line.trim_end() == "---" {
+            return text[at..].trim_start_matches(['\r', '\n']);
+        }
+    }
+    text
 }
 
 fn front_matter(text: &str) -> Option<String> {

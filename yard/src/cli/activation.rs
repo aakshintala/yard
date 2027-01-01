@@ -309,6 +309,49 @@ pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
     })
 }
 
+/// `activation hand-up --only` (t-3448): the named reminders, alerts or stopped
+/// tickets go to the normal model. A commitment its role closed by reading a
+/// helper job is closed already: named here, it is set aside, not refused.
+fn hand_up_named(store: &Store, id: i64, why: &str, only: &[String]) -> Result<Output, CliError> {
+    let (closed, open): (Vec<&String>, Vec<&String>) = only.iter().partition(|name| {
+        name.strip_prefix("C-")
+            .and_then(|n| n.parse::<i64>().ok())
+            .and_then(|n| store.commitment(n).ok())
+            .is_some_and(|commitment| commitment.closed_by_read())
+    });
+    let already = match closed.is_empty() {
+        true => String::new(),
+        false => format!(
+            "{} closed already: its role read the helper job",
+            closed
+                .iter()
+                .map(|name| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    if open.is_empty() {
+        return Output::new(store.activation(id)?, already);
+    }
+    let open: Vec<String> = open.into_iter().cloned().collect();
+    let whole = store.hand_up_members(id, why, &open)?;
+    let mut text = match whole {
+        true => format!(
+            "A-{id} hands up: {}; a normal-model run follows a clean exit",
+            why.trim()
+        ),
+        false => format!(
+            "A-{id} hands up {}: {}; go on with the others",
+            open.join(", "),
+            why.trim()
+        ),
+    };
+    if !already.is_empty() {
+        text = format!("{already}\n{text}");
+    }
+    Output::new(store.activation(id)?, text)
+}
+
 pub(super) fn activation_command(
     command: &ActivationCommand,
     store: &Store,
@@ -454,19 +497,7 @@ pub(super) fn activation_command(
                 )
             })?;
             if !only.is_empty() {
-                let whole = store.hand_up_members(id, why, only)?;
-                let text = match whole {
-                    true => format!(
-                        "A-{id} hands up: {}; a normal-model run follows a clean exit",
-                        why.trim()
-                    ),
-                    false => format!(
-                        "A-{id} hands up {}: {}; go on with the others",
-                        only.join(", "),
-                        why.trim()
-                    ),
-                };
-                return Output::new(store.activation(id)?, text);
+                return hand_up_named(store, id, why, only);
             }
             match corrected {
                 true => store.hand_up_corrected(id, why)?,

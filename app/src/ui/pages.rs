@@ -80,10 +80,6 @@ pub(super) fn open(st: &mut State) {
 
 /// Pages as it was left, for Back.
 pub(super) fn again(st: &mut State) {
-    // Not offered on iPhone until pages are measured there (pages.md).
-    if st.device.phone {
-        return;
-    }
     super::open_place(st, Screen::Pages(Pages));
     read(st);
 }
@@ -240,9 +236,9 @@ fn off(st: &State) -> bool {
 }
 
 /// A diagram of the page, over the window.
-pub(super) fn layer(st: &State, k: &Kit, size: (f32, f32), layer: &mut Vec<El>) {
+pub(super) fn layer(st: &State, k: &Kit, size: (f32, f32), safe: [f32; 4], layer: &mut Vec<El>) {
     if on_screen(st) && !off(st) && drawn(st).is_some() {
-        layer.extend(PageView::full_screen(st, page, page_mut, k, size));
+        layer.extend(PageView::full_screen(st, page, page_mut, k, size, safe));
     }
 }
 

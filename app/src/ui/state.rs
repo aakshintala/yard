@@ -38,6 +38,8 @@ pub struct State {
     pub(super) attempt: u64,
     /// Bumped by every read of Settings; only the newest lands.
     pub(super) settings_read: u64,
+    /// The newest read of the skills; an older one that lands later changes nothing.
+    pub(super) skills_read: u64,
     /// The newest read of Settings that has landed; lets a test wait for one.
     #[cfg(test)]
     pub(crate) settings_landed: u64,
@@ -193,6 +195,9 @@ pub struct State {
     pub(super) app_measure: Option<std::rc::Rc<std::cell::RefCell<app_measure::Timing>>>,
     /// The figures of ordinary use, off in a measuring run and a `--data-dir` copy.
     pub(super) speed: Option<std::cell::RefCell<daily_speed::Tracker>>,
+    /// iOS observes confirmed frames without waking the app to access its state.
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) speed_frames: Option<std::rc::Rc<std::cell::RefCell<daily_speed::Frames>>>,
     /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
     pub(super) last: last::Last,
 }
@@ -265,6 +270,8 @@ impl State {
             #[cfg(target_os = "macos")]
             app_measure: None,
             speed: None,
+            #[cfg(any(target_os = "ios", test))]
+            speed_frames: None,
             last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
@@ -300,6 +307,7 @@ impl State {
             hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
+            skills_read: 0,
             #[cfg(test)]
             settings_landed: 0,
             #[cfg(test)]

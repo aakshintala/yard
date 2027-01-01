@@ -134,6 +134,26 @@ pub(crate) struct Why {
     pub(crate) host: Option<String>,
     #[serde(default)]
     pub(crate) detail: Option<String>,
+    #[serde(default)]
+    pub(crate) cause: Option<String>,
+}
+
+/// Plain words for a wait on a rented host, shared by its ticket and System.
+pub(crate) fn rental_wait(reason: &str, cause: Option<&str>, host: Option<&str>) -> Option<String> {
+    let machine = host.map_or_else(|| "the machine".to_owned(), str::to_owned);
+    let words = match (reason, cause) {
+        ("host_waking", Some("setup")) => format!("Waiting for {machine} to finish setup."),
+        ("host_waking", Some("updating")) => format!("Waiting for {machine} to finish updating."),
+        ("host_waking", _) => format!("Waiting for {machine} to wake."),
+        ("host_spend", Some("price")) => {
+            format!("Waiting for {machine}: its price is unavailable or needs approval.")
+        }
+        ("host_spend", _) => format!(
+            "Waiting for {machine}: its monthly spending limit does not leave enough to run."
+        ),
+        _ => return None,
+    };
+    Some(words)
 }
 
 /// One phase's tickets now, and how long its waiting ones have waited.
@@ -438,6 +458,9 @@ pub(crate) struct Host {
     pub(crate) past: Vec<String>,
     #[serde(default = "yes")]
     pub(crate) connected: bool,
+    /// Optional details from a server that knows rented machines.
+    #[serde(default)]
+    pub(crate) rental: Option<Rental>,
     /// When it connected, or when it went away.
     #[serde(default)]
     pub(crate) since: Option<i64>,
@@ -462,7 +485,23 @@ pub(crate) struct Host {
     pub(crate) last_seen: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct Rental {
+    pub(crate) state: String,
+    pub(crate) spent_usd: Option<f64>,
+    pub(crate) limit_usd: f64,
+    pub(crate) disk_kept_until: Option<String>,
+}
+
 impl Host {
+    pub(crate) fn asleep(&self) -> bool {
+        self.rental.as_ref().is_some_and(|r| r.state == "asleep")
+    }
+
+    pub(crate) fn waking(&self) -> bool {
+        self.rental.as_ref().is_some_and(|r| r.state == "waking")
+    }
+
     /// Its name as people see it. `name` stays the key conditions are matched by.
     pub(crate) fn shown(&self) -> &str {
         self.display_name.as_deref().unwrap_or(&self.name)
@@ -623,6 +662,61 @@ pub(crate) struct Trouble {
 mod tests {
     use super::*;
     use crate::fixtures::{Fake, Passkeys};
+
+    #[test]
+    fn rental_fields_are_additive_and_old_servers_remain_readable() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        value["hosts"][0].as_object_mut().unwrap().remove("rental");
+        let old: System = serde_json::from_value(value.clone()).unwrap();
+        assert!(old.hosts[0].rental.is_none());
+        value["hosts"][0]["rental"] = serde_json::json!({
+            "state": "asleep", "spent_usd": null, "limit_usd": 40.0, "disk_kept_until": "2027-01-15"
+        });
+        let new: System = serde_json::from_value(value.clone()).unwrap();
+        // A client compiled against the old host shape ignores the additive field.
+        #[derive(Deserialize)]
+        struct OldSystem {
+            hosts: Vec<OldHost>,
+        }
+        #[derive(Deserialize)]
+        struct OldHost {
+            name: String,
+            connected: bool,
+        }
+        let old_client: OldSystem = serde_json::from_value(value).unwrap();
+        assert_eq!(old_client.hosts[0].name, "box");
+        assert!(old_client.hosts[0].connected);
+        assert!(new.hosts[0].asleep());
+        assert_eq!(new.hosts[0].rental.as_ref().unwrap().spent_usd, None);
+    }
+
+    #[test]
+    fn rented_host_waits_explain_the_cause() {
+        assert_eq!(
+            rental_wait("host_waking", Some("setup"), Some("box")).as_deref(),
+            Some("Waiting for box to finish setup.")
+        );
+        assert_eq!(
+            rental_wait("host_waking", Some("updating"), None).as_deref(),
+            Some("Waiting for the machine to finish updating.")
+        );
+        assert_eq!(
+            rental_wait("host_waking", Some("starting"), None).as_deref(),
+            Some("Waiting for the machine to wake.")
+        );
+        assert_eq!(
+            rental_wait("host_spend", Some("price"), None).as_deref(),
+            Some("Waiting for the machine: its price is unavailable or needs approval.")
+        );
+        assert_eq!(
+            rental_wait("host_spend", Some("limit"), None).as_deref(),
+            Some(
+                "Waiting for the machine: its monthly spending limit does not leave enough to run."
+            )
+        );
+        assert_eq!(rental_wait("other", None, None), None);
+    }
 
     #[test]
     fn a_quota_reads_the_served_rate_per_day() {

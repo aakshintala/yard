@@ -1,0 +1,25 @@
+skill-text "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "diagnose" 68 14 306 21 bg=#e0e0e0 ink=#202020
+skill-text-body "" 0 48 390 208 bg=#e0e0e0 ink=#202020
+- "Diagnose" 16 56 358 24 bg=#e0e0e0 ink=#202020
+- "Find the cause before you change any code." 16 92 358 22 bg=#e0e0e0 ink=#202020
+- "Steps" 16 138 358 24 bg=#e0e0e0 ink=#202020
+- "1." 16 172 32 22 bg=#e0e0e0 ink=#606060
+- "Make the failure happen again." 48 172 326 22 bg=#e0e0e0 ink=#202020
+- "2." 16 199 32 22 bg=#e0e0e0 ink=#606060
+- "Write down one guess at a time." 48 199 326 22 bg=#e0e0e0 ink=#202020
+- "3." 16 225 32 22 bg=#e0e0e0 ink=#606060
+- "Test it with \u{2066}\u{202f}\u{202f}\u{2066}cargo test\u{2069}\u{202f}\u{202f}\u{2069}." 48 225 326 22 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-recent "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#e0e0e0 ink=#606060
+bar-recent-count "" 161 785 16 16 bg=#e0e0e0 ink=#806000
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Recent" 132 813 36 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

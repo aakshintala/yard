@@ -41,6 +41,14 @@ impl LiveJobRunner {
             order.harness = self.config.harness.serving(model);
             harness_of(&order)?;
         }
+        // The activation check uses this same launch, not a separate prompt.
+        if spec.kind == JobKind::Activation
+            && !order.warm_up
+            && order.harness.as_ref().is_some_and(|h| h.name == "fiber")
+            && let Some(section) = &mut order.every_job
+        {
+            section.push_str("\nFor every `yard` command, set `unconfined: true` on Fiber's shell tool so it can reach yardd. The reviewer still judges the call. Keep the sandbox on for all other commands.\n");
+        }
         refuse(&order, refused, "the job")?;
         Ok(order)
     }

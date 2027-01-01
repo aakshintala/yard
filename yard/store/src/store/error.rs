@@ -188,7 +188,10 @@ pub enum StoreError {
     /// `files/` beside the database could not be read or written.
     #[error("files: {0}")]
     Files(String),
-    #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
+    #[error(
+        "\"{0}\" is not a trigger; the forms are: {forms}; for example at:2027-01-07T09:00",
+        forms = commitments::TRIGGER_FORMS
+    )]
     BadTrigger(String),
     #[error(
         "at:{0} is skipped: the clocks go forward past it and never read it; name another \
@@ -221,6 +224,10 @@ pub enum StoreError {
     NotFired(String),
     #[error("the text is blank")]
     BlankCommitmentText,
+    #[error(
+        "\"its role read it\" is the text yard writes when a read closes a commitment; say how this one was finished"
+    )]
+    ReservedCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
     CommitmentTextTooLong(usize),
     #[error("commitment C-{0} does not exist")]

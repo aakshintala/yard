@@ -1,0 +1,64 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 438 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-pages "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Pages"
+- "Pages" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-system "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
+- "System" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+skill-selections "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Chief" 368 50 708 21 bg=#e0e0e0 ink=#202020
+skill-search "" 372 88 648 28 bg=#e0e0e0 ink=#808080
+skill-list "" 300 120 792 592 bg=#e0e0e0 ink=#202020
+- "2 on · adds about 0 tokens" 356 120 680 42 bg=#e0e0e0 ink=#202020
+- "code-review" 388 178 77 20 bg=#e0e0e0 ink=#202020
+- "Read" 961 178 31 20 bg=#e0e0e0 ink=#202020
+- "Review a change against the repo's standards and its ticket." 388 210 616 12 bg=#e0e0e0 ink=#606060
+- "Off" 429 236 19 13 bg=#e0e0e0 ink=#606060
+- "When useful" 501 236 77 13 bg=#e0e0e0 ink=#202020
+- "Always" 619 236 44 13 bg=#e0e0e0 ink=#606060
+- "diagnose" 388 283 56 20 bg=#e0e0e0 ink=#202020
+- "Read" 961 283 31 20 bg=#e0e0e0 ink=#202020
+- "Find a bug's cause before changing code." 388 315 616 12 bg=#e0e0e0 ink=#606060
+- "Off" 429 341 19 13 bg=#e0e0e0 ink=#202020
+- "When useful" 501 341 77 13 bg=#e0e0e0 ink=#606060
+- "Always" 619 341 44 13 bg=#e0e0e0 ink=#606060
+- "retired" 388 388 40 20 bg=#e0e0e0 ink=#202020
+- "Not in the collection" 388 420 616 12 bg=#e0e0e0 ink=#606060
+- "Off" 412 446 19 13 bg=#e0e0e0 ink=#606060
+- "Always" 468 446 44 13 bg=#e0e0e0 ink=#202020

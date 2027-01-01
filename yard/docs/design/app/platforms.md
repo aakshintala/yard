@@ -124,6 +124,24 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 | The Settings row | "Text size", changed on the row itself: a minus button, the size, a plus button. It opens no screen. The size is that of the app's row text at the step, in points, with the device's own size left out, rounded: 11, 13, 15, 17, 20, 23 and 26. Each press applies at once. Minus is disabled at the smallest step and plus at the largest. Pressing the size is "Actual size". The buttons have 44-point targets on touch, are reached by keyboard and are named "Smaller text" and "Larger text"; the size is read as "Text size, <n> points". When the text is too large for one line, the control wraps under the label. Settings' foot takes at most a third of the window's height and scrolls past that, so at the largest text the rows above it keep their room |
 | Layouts | A layout that changes with text size, such as a wide table that gives way to cards, decides by whether its content fits at the size drawn, never by a fixed scale |
 
+### Skills
+
+The owner chooses which skills each role and job type uses, on iPhone and the Mac, in Settings, How Yard runs, "Skills".
+The reads and the write are in console-api.md (`GET /api/skills`, `GET /api/skills/{name}/text`, `POST /api/skills/set`).
+
+| Item | Rule |
+|---|---|
+| No collection | The page says "No skill collection is set up" and nothing else |
+| The list | "Roles" first, by display name, then the job types in plain words ("Build", "Code review"). Repos that share a pipeline are one group whose heading names them all, since a change there is a change for each |
+| A row | The role or job type, how many skills are on, and what they add: "2 on · adds about 3,000 tokens". The tokens are the bytes of the skills set to "Always" divided by four, to the nearest hundred: one used "When useful" is loaded only if the job asks for it. A skill missing from the collection counts as on and adds nothing |
+| Opening a row | Every skill of the collection with its description and a control "Off", "When useful", "Always". The search field narrows the list by name or description; with no hit it says "No skills match" |
+| Turning one on by its name | Pressing the name of a skill that is off picks "When useful" |
+| A change | Sent at once with the owner's passkey, with no Save button. The row shows the new value while it is out and takes no other change; done, the foot says "From the next job". A refused or failed one puts the control back, and the foot names the skill and says why |
+| A change made elsewhere | Shown at the next read: on opening the page, and after each change |
+| A skill not in the collection | Listed while it is selected, with "Not in the collection" for its description. Its control holds only "Off" and the value it has, and there is no text to read |
+| "Read" | Opens the skill's text, read only: nothing in the app edits it. A failed read says so with "Retry" |
+| Text size, VoiceOver and keyboard | When a choice would be cut in a third of the line, the choices stand one over the other. VoiceOver reads the control as "Use <skill>" with its choices and which is chosen, "Read" as "Read <skill>", and the name of a skill that is off as "Use <skill> when useful". The keyboard reaches each of them |
+
 ### Tables
 
 A table drawn from Markdown, wherever one is drawn (a thread, a channel entry, a Direct message and its Select text, a ticket, a session, a Markdown file, a question card, an answer, the standing report), fits its columns to the text's width at every window width.

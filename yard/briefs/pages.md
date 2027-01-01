@@ -6,7 +6,7 @@ To send a page with a message or question, give `--page` the unfilled file, besi
 
     yard post --from <role> --to owner --kind post --page page.json --text-file message.md
 
-The page is checked and filled once with your role's rights, and its figures never change after. The post is refused, and nothing is written, if the page is invalid, any query or part fails, or the filled page is over 512 KiB: run `yard page fill` to see which part failed. Say the point in the post's text too: the Mac app draws the page under it (above the options of a question), while `yard read`, notifications and the iPhone app show the page as plain text after it. A lane cannot post a page.
+The page is checked and filled once with your role's rights, and its figures never change after. The post is refused, and nothing is written, if the page is invalid, any query or part fails, or the filled page is over 512 KiB: run `yard page fill` to see which part failed. Say the point in the post's text too: the Mac, iPhone and iPad app draws the page under it (above the options of a question), while `yard read` and notifications show the page as plain text after it. A lane cannot post a page.
 
 Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend; the page's note may label it once for the whole page. Count runs with no recorded cost separately; do not assume they cost nothing.
 

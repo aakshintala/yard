@@ -30,6 +30,17 @@ fn rate_headers_and_authentication_are_kept_for_each_answer() {
     let h = harness(&stub, "rate-headers");
     h.code_host.fetch_pr(REPO, PrNumber(7)).unwrap();
     let calls = h.store.github_calls(Timestamp(0)).unwrap();
+    let routes = h.store.github_route_counts().unwrap();
+    assert!(
+        routes
+            .iter()
+            .any(|r| r.route == "/repos/{owner}/{repo}/pulls/{pull_number}"
+                && r.account.as_deref() == Some("example"))
+    );
+    assert!(routes.iter().any(
+        |r| r.route == "/app/installations/{installation_id}/access_tokens"
+            && r.account.as_deref() == Some("example")
+    ));
     let call = &calls[2].1;
     assert_eq!(
         (
@@ -595,7 +606,7 @@ fn a_call_log_that_cannot_be_written_does_not_fail_the_call_and_is_reported_once
     let github = LiveGitHub::new(
         live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
-        Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
+        Box::new(|_, _| Err(StoreError::NoTicket(TicketId(1)))),
     )
     .with_warn(Box::new(move |message| {
         warnings.borrow_mut().push(message.to_string())

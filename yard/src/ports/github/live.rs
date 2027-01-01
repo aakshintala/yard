@@ -139,7 +139,7 @@ pub(crate) struct LiveConfig {
 
 /// Called once for every request sent, retries included. A failure is
 /// reported on stderr once; it never fails the call.
-pub(crate) type CallLog = Box<dyn Fn(&GithubCall) -> Result<(), StoreError>>;
+pub(crate) type CallLog = Box<dyn Fn(&GithubCall, Option<&str>) -> Result<(), StoreError>>;
 
 use crate::values::tokens::{App, Holdings, Token};
 

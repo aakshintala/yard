@@ -159,7 +159,7 @@ fn main_history_is_hourly_and_selected_attempt_failures_are_cached() {
     let second = LiveGitHub::new(
         live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
-        Box::new(|_| Ok(())),
+        Box::new(|_, _| Ok(())),
     )
     .with_cache(h.code_host.cache.clone());
     let next = second.main_reading(REPO);

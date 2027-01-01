@@ -144,6 +144,11 @@ where
 }
 
 fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
+    #[cfg(target_os = "ios")]
+    let first_view = s
+        .measure
+        .as_ref()
+        .is_some_and(|m| m.borrow_mut().view_start());
     let k = super::theme::kit(cx.system_dark());
     let (w, h) = cx.window_size();
     let [top, right, bottom, left] = cx.safe_area();
@@ -158,7 +163,9 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
                 body = body.child(PageView::view(
                     s, get, get_mut, &k, width, s.zone, None, true,
                 ));
-                if let Some(full) = PageView::full_screen(s, get, get_mut, &k, (w, h)) {
+                if let Some(full) =
+                    PageView::full_screen(s, get, get_mut, &k, (w, h), [top, right, bottom, left])
+                {
                     layers.push(full);
                 }
             }
@@ -178,7 +185,14 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
         .key("page-viewer.scroll")
         .on_scroll_offset(move |pos| reach.set(pos))
         .child(body);
-    rune_kit::root(scroll, layers)
+    let root = rune_kit::root(scroll, layers);
+    #[cfg(target_os = "ios")]
+    if first_view {
+        if let Some(m) = &s.measure {
+            m.borrow().milestone("view_end");
+        }
+    }
+    root
 }
 
 fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
@@ -236,6 +250,10 @@ pub fn run(source: PageSource, device: super::Device) {
             *m.borrow_mut() = Measure::new(false);
         }
         let mut viewer = Viewer::load(&source, device.zone);
+        #[cfg(target_os = "ios")]
+        if let Some(m) = &init_meter {
+            m.borrow().milestone("load_end");
+        }
         if let Some(m) = &init_meter {
             m.borrow_mut().set_scrolling(viewer.pages.len() == 10);
         }
