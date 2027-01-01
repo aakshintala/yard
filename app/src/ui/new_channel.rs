@@ -55,7 +55,7 @@ struct Sent {
 
 /// Opens the sheet over the screen drawn.
 pub(crate) fn open(st: &mut State) {
-    let roles = roles(st);
+    let roles = roles(home::nav_now(st));
     let sheet = NewChannel {
         name: TextEdit::default(),
         scope: TextEdit::default(),
@@ -70,8 +70,8 @@ pub(crate) fn open(st: &mut State) {
     super::push(st, Screen::NewChannel(sheet));
 }
 
-fn roles(st: &State) -> Vec<(String, String, bool)> {
-    let Some(nav) = home::nav_now(st) else {
+fn roles(nav: Option<&crate::client::nav::Nav>) -> Vec<(String, String, bool)> {
+    let Some(nav) = nav else {
         return Vec::new();
     };
     let names = nav.display_names();

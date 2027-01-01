@@ -432,11 +432,10 @@ pub(in crate::ui) fn nav_landed(st: &mut State) {
     {
         shown.direct.retain(|d| !nav.retired.contains_key(&d.role));
         shown.triage.clone_from(&nav.triage);
-        if let Place::Channel(topics::Channel::Work(slug), _) = &c.place
-            && let Some(incoming) = nav.works.iter().find(|w| &w.slug == slug)
-            && let Some(work) = shown.works.iter_mut().find(|w| &w.slug == slug)
-        {
-            work.answers.clone_from(&incoming.answers);
+        for work in &mut shown.works {
+            if let Some(incoming) = nav.works.iter().find(|w| w.slug == work.slug) {
+                work.answers.clone_from(&incoming.answers);
+            }
         }
         shown.roles = nav.roles;
         shown.retired = nav.retired;

@@ -63,6 +63,56 @@ fn untagged_channel_composer_shows_the_routed_role_and_tags_override_it() {
 }
 
 #[test]
+fn redirected_draft_follows_destination_and_its_refreshed_answering_role() {
+    for size in [PHONE, (834.0, 1194.0), MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["triage"] = json!("surveyor");
+        for role in ["flywheel", "switchyard"] {
+            nav["roles"][role]["takes_activations"] = json!(true);
+        }
+        for work in nav["works"].as_array_mut().unwrap() {
+            if work["slug"] == "identities" {
+                work["answers"] = json!("flywheel");
+            }
+            if work["slug"] == "eval" {
+                work["answers"] = json!("switchyard");
+            }
+        }
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = opened(&fake, size, "channel-identities");
+        assert!(texts(&rt).contains(&"New thread goes to flywheel".into()));
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        typed(&mut rt, "#gen");
+        crate::ui_tests::tap(&mut rt, "choice-general");
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"New thread goes to surveyor".into()));
+        typed(&mut rt, " #eval");
+        crate::ui_tests::tap(&mut rt, "choice-eval");
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"New thread goes to switchyard".into()));
+        rt.update(|st, _| {
+            for (_, screen) in &mut st.screens {
+                if let Screen::Home(home) = screen
+                    && let home::Read::Ready(lists) = &mut home.read
+                {
+                    lists
+                        .nav
+                        .works
+                        .iter_mut()
+                        .find(|w| w.slug == "eval")
+                        .unwrap()
+                        .answers = Some("flywheel".into());
+                }
+            }
+            nav_landed(st);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"New thread goes to flywheel".into()));
+    }
+}
+
+#[test]
 fn channel_entry_shows_names_from_its_root_on_both_devices() {
     let fake = Arc::new(Fake::console());
     let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(

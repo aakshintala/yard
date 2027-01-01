@@ -25,15 +25,16 @@ pub(super) struct Edit {
 /// Opens the Settings of the channel `slug` over the screen drawn, from the newest nav that has
 /// it: Home's, else the open page's.
 pub(in crate::ui) fn open(st: &mut State, slug: &str) {
-    let found = |nav: &nav::Nav| nav.works.iter().find(|w| w.slug == slug).cloned();
-    let work = home::nav_now(st).and_then(found).or_else(|| {
+    let found = |nav: &nav::Nav| nav.works.iter().any(|w| w.slug == slug);
+    let nav = home::nav_now(st).filter(|nav| found(nav)).or_else(|| {
         st.screens.iter().find_map(|(_, s)| match s {
-            Screen::Channel(c) => c.nav.as_ref().and_then(found),
+            Screen::Channel(c) => c.nav.as_ref().filter(|nav| found(nav)),
             _ => None,
         })
     });
-    let Some(work) = work else { return };
-    let roles = super::roles(st);
+    let Some(nav) = nav else { return };
+    let work = nav.works.iter().find(|w| w.slug == slug).unwrap().clone();
+    let roles = super::roles(Some(nav));
     let sheet = NewChannel {
         name: TextEdit::new(work.name.clone()),
         scope: TextEdit::new(work.scope.clone()),

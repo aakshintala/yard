@@ -192,6 +192,66 @@ fn new_channel_fields_do_not_edit_settings_underneath() {
 }
 
 #[test]
+fn settings_uses_the_open_channels_nav_when_home_lacks_the_channel() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["roles"]["flywheel"]["name"] = json!("Lantern");
+    nav["roles"]["flywheel"]["takes_activations"] = json!(true);
+    nav["works"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|w| w["slug"] == "identities")
+        .unwrap()["answers"] = json!("flywheel");
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = home(&fake, PHONE);
+    click(&mut rt, "channel-identities");
+    rt.update(|st, _| {
+        for (_, screen) in &mut st.screens {
+            if let Screen::Home(home) = screen
+                && let home::Read::Ready(lists) = &mut home.read
+            {
+                lists.nav.works.retain(|w| w.slug != "identities");
+                lists.nav.roles.clear();
+                lists.nav.direct.clear();
+            }
+        }
+    });
+    settings_filled(&mut rt);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|s| s.contains("Who answers here: Lantern"))
+    );
+    click(&mut rt, "channel-answers-picker");
+    assert!(has(&rt, "channel-answers-flywheel"));
+    assert!(!texts(&rt).iter().any(|s| s.contains("Not set up")));
+}
+
+#[test]
+fn settings_keeps_and_identifies_a_removed_answering_role() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["works"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|w| w["slug"] == "identities")
+        .unwrap()["answers"] = json!("removed-role");
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = home(&fake, PHONE);
+    click(&mut rt, "channel-identities");
+    settings_filled(&mut rt);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|s| s.contains("removed-role · Not set up"))
+    );
+    click(&mut rt, "channel-answers-picker");
+    assert!(has(&rt, "channel-answers-removed-role"));
+}
+
+#[test]
 fn settings_identifies_an_inactive_answering_role_and_can_clear_it() {
     for size in [PHONE, (834.0, 1194.0), MAC] {
         let fake = Arc::new(Fake::console());

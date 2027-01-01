@@ -119,7 +119,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
 
 /// Explain only an unaddressed channel route; a tag wins over the channel setting.
 fn recipient(c: &Channel) -> Option<String> {
-    let Place::Channel(channel, _) = &c.place else {
+    let Place::Channel(_, _) = &c.place else {
         return None;
     };
     let draft = c.draft.sending(&c.names);
@@ -128,14 +128,14 @@ fn recipient(c: &Channel) -> Option<String> {
     }
     let nav = c.nav.as_ref()?;
     nav.triage.as_ref()?;
-    let answer = match channel {
-        crate::client::topics::Channel::Work(slug) => nav
+    let answer = match draft.work.as_deref() {
+        Some(slug) => nav
             .works
             .iter()
-            .find(|work| &work.slug == slug)?
+            .find(|work| work.slug == slug)?
             .answers
             .as_deref(),
-        crate::client::topics::Channel::General => None,
+        None => None,
     };
     let role = match answer {
         None => nav.triage.as_deref(),
