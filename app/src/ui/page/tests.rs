@@ -9,7 +9,7 @@ use rune::{
 
 use super::PageView;
 use crate::client::page::{Part, check};
-use crate::ui_tests::{MAC, PHONE};
+use crate::ui_tests::{MAC, PHONE, hold_chips};
 
 /// Every basic part as filling leaves it, two of them with their query's error.
 const FILLED: &str = r#"{"v":1,"title":"Spending","note":"List price","queries":{"cost":"SELECT 1"},
@@ -42,6 +42,7 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
 }
 
 fn drawn_with_panels(page: &str, size: (f32, f32), dark: bool, panels: bool) -> Runtime<Shown> {
+    crate::ui::post_actions::set_phone(size.0 == PHONE.0);
     let page = check(page.as_bytes()).unwrap();
     let spec = AppSpec::<Shown>::new(
         "Page",
@@ -121,6 +122,7 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
         .collect()
 }
 
+mod holds;
 mod layout;
 mod shared_rows;
 mod table_tests;

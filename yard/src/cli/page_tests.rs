@@ -150,3 +150,41 @@ fn a_named_page_changes_only_for_its_own_role_and_only_to_a_checked_page() {
     page_as(&store, "admin", &["remove", "spend"]).unwrap();
     assert_eq!(store.live_pages().unwrap(), vec![]);
 }
+
+/// A page whose charts cannot filter each other is kept, and its author told.
+#[test]
+fn check_and_put_name_the_parts_that_will_not_filter_each_other() {
+    let dir = TempDir::new("page", "unlinked");
+    let path = dir.join("page.json");
+    let mut store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(1)))).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), Path::new("")).unwrap();
+    store.set_routing(config.park_routing()).unwrap();
+    let own = |id: &str| json!({"type":"bar_chart","id":id,"from":{"query":"q","name":"day","value":"usd"}});
+    let linked = |id: &str| json!({"type":"bar_chart","id":id,"of":"q","by":"day","sum":"usd"});
+    let fold = json!({"type":"fold","id":"more","title":"More","parts":[own("b")]});
+    let line = "These will not filter each other, as each uses its own from: a, b. Parts that read the same rows with of do.";
+    for (parts, warned) in [
+        (json!([own("a"), fold]), true),
+        (json!([own("a")]), false),
+        (json!([linked("a"), linked("b")]), false),
+        (json!([{"type":"text","text":"Hello"}]), false),
+    ] {
+        let queries = if parts[0]["type"] == "text" {
+            json!({})
+        } else {
+            json!({"q":"SELECT 'Mon' AS day, 1 AS usd"})
+        };
+        let page = json!({"v":1,"title":"Spend","queries":queries,"parts":parts});
+        std::fs::write(&path, page.to_string()).unwrap();
+        let file = path.to_str().unwrap();
+        for args in [vec!["check", file], vec!["put", "spend", file]] {
+            let text = page_as(&store, "surveyor", &args).unwrap().text;
+            assert_eq!(
+                text.lines().last() == Some(line),
+                warned,
+                "{args:?}: {text}"
+            );
+            assert_eq!(text.contains("will not filter"), warned, "{text}");
+        }
+    }
+}

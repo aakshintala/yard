@@ -214,7 +214,7 @@ Prove this leaf has no reverse imports before packaging it.
 | `RepoOf` | `conditions.rs::role_of`: lower the Repo/Ticket selector beside IDs; store still resolves it through SQL. |
 | `BARE_TOKEN_ROLES` | `tokens.rs`: lower this authority vocabulary, unchanged; don't move permission enforcement out of the transaction. |
 | `DEFAULT_SPLIT_LINES`, `DEFAULT_WORKFLOW_DIFF_MAX_LINES`, `Limits::DEFAULT` | `split.rs`, `parks/routing.rs`, `stop_notice.rs`: lower shared defaults/Limits with pipeline values, avoiding duplicate defaults. |
-| `route_check::reasons`, `testing::{ROLES, full, only, parse}` | `parks/tests.rs`, `conditions.rs`, `dispatch_stops.rs`, `roles.rs`, `host_serving.rs`, `role_sheet/tests.rs` and configured-open tests: config's route-completeness tests stay with config/assembly; store fixtures take explicit valid routing. Preserve the exhaustive reason check in its new owner. Done in t-3034. |
+| `testing::{ROLES, full, only, parse}` | `parks/tests.rs`, `conditions.rs`, `dispatch_stops.rs`, `roles.rs`, `host_serving.rs`, `role_sheet/tests.rs` and configured-open tests: config's route-completeness tests stay with config/assembly; store fixtures take explicit valid routing. Preserve the exhaustive reason check in its new owner. Done in t-3034. |
 
 Configured opening must keep this order: acquire the database share; supply configured roles before migration; lock/copy/migrate; read effective settings; validate/install routing; install forms, hints, redaction and other options; backfill routing, alert old records, seed milestones.
 t-3034 built this: `settings/opening.rs` holds the order, the last-successful settings fallback stays shared across reads, and the lock, backup, marker and migration primitives stay below the boundary.

@@ -4,6 +4,7 @@
 //!
 //! Holds: the `data` rows, the check of parts that read them, and the grouping that writes each
 //! part's figures into it. Edit it for how a part groups shared rows, together with `yardd`'s.
+//! The app alone also holds a column to one value ([`Hold`]) and groups only the matching rows.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -32,6 +33,14 @@ pub(super) struct SharedRows {
 pub(crate) struct SharedSum {
     of: String,
     sum: String,
+}
+
+/// A column of shared rows held to one value, for every part that reads the same rows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Hold {
+    pub of: String,
+    pub column: String,
+    pub value: String,
 }
 
 pub(super) type Data = BTreeMap<String, SharedRows>;
@@ -71,12 +80,74 @@ fn reads(part: &Part) -> Vec<&str> {
             items: Some(items), ..
         } => items
             .iter()
-            .filter_map(|item| match &item.value {
-                Figure::Shared(sum) => Some(sum.of.as_str()),
+            .filter_map(|item| match (&item.value, &item.shared) {
+                (Figure::Shared(sum), _) | (_, Some(sum)) => Some(sum.of.as_str()),
                 _ => None,
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Whether holds on its rows change `part`: it reads some, draws them and does not opt out.
+pub(crate) fn filters(part: &Part) -> bool {
+    match part {
+        Part::BarChart { filter, error, .. }
+        | Part::LineChart { filter, error, .. }
+        | Part::DonutChart { filter, error, .. }
+        | Part::Table { filter, error, .. }
+        | Part::Stats { filter, error, .. } => {
+            filter.is_none() && error.is_none() && !reads(part).is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// Whether `hold` leaves rows out of `part`. One that groups by the held column keeps them all.
+pub(crate) fn narrows(part: &Part, hold: &Hold) -> bool {
+    let (by, split) = match part {
+        Part::BarChart { by, split, .. } | Part::LineChart { by, split, .. } => (by, split),
+        Part::DonutChart { by, .. } | Part::Table { by, .. } => (by, &None),
+        _ => (&None, &None),
+    };
+    let own = [by, split].into_iter().flatten().any(|c| *c == hold.column);
+    !own && filters(part) && reads(part).contains(&hold.of.as_str())
+}
+
+impl Page {
+    /// Whether the held value is still in its rows.
+    pub(crate) fn has(&self, hold: &Hold) -> bool {
+        let cells = self.data.get(&hold.of);
+        let mut cells = cells.and_then(|rows| rows.column(&hold.column).ok());
+        cells.as_mut().is_some_and(|cells| {
+            cells.any(|cell| matches!(cell, Cell::String(value) if *value == hold.value))
+        })
+    }
+
+    /// `part` with the figures of the rows that match `holds`, or None when they change nothing.
+    /// Figures that cannot be drawn become its error.
+    pub(crate) fn held(&self, part: &Part, holds: &[Hold]) -> Option<Part> {
+        let holds: Vec<&Hold> = holds.iter().filter(|hold| narrows(part, hold)).collect();
+        if holds.is_empty() {
+            return None;
+        }
+        let mut part = part.clone();
+        if let Err(reason) = group(&mut part, &self.data, &holds) {
+            fail(&mut part, reason);
+        }
+        Some(part)
+    }
+}
+
+fn fail(part: &mut Part, reason: String) {
+    if let Part::BarChart { error, .. }
+    | Part::LineChart { error, .. }
+    | Part::DonutChart { error, .. }
+    | Part::Table { error, .. }
+    | Part::Stats { error, .. } = part
+    {
+        // The reason filling gave, as of a failed query, says more.
+        error.get_or_insert(reason);
     }
 }
 
@@ -239,28 +310,21 @@ pub(super) fn draw(
             .find(|name| !data.contains_key(*name));
         let grouped = match missing {
             Some(name) if filled => Err(format!("of names no query or data: {name}")),
-            _ => group(part, data),
+            _ => group(part, data, &[]),
         };
         if let Err(reason) = grouped {
             if !filled {
                 return Err(format!("{path}: {reason}"));
             }
-            if let Part::BarChart { error, .. }
-            | Part::LineChart { error, .. }
-            | Part::DonutChart { error, .. }
-            | Part::Table { error, .. }
-            | Part::Stats { error, .. } = part
-            {
-                // The reason filling gave, as of a failed query, says more.
-                error.get_or_insert(reason);
-            }
+            fail(part, reason);
         }
     }
     Ok(())
 }
 
-/// Write the unfiltered groups of `part`'s rows into it. Rows not in `data` yet change nothing.
-fn group(part: &mut Part, data: &Data) -> Result<(), String> {
+/// Write the groups of `part`'s rows that match `holds` into it. Rows not in `data` yet change
+/// nothing.
+fn group(part: &mut Part, data: &Data, holds: &[&Hold]) -> Result<(), String> {
     match part {
         Part::BarChart {
             of: Some(of),
@@ -275,7 +339,7 @@ fn group(part: &mut Part, data: &Data) -> Result<(), String> {
             let Some(rows) = data.get(of) else {
                 return Ok(());
             };
-            let chart = rows.chart(by, sum, split.as_deref())?;
+            let chart = rows.chart(by, sum, split.as_deref(), &rows.kept(of, holds)?)?;
             if split.is_some() {
                 if chart.1.iter().any(|s| s.values.iter().any(|v| *v < 0.0)) {
                     return Err("stacked values must be nonnegative".into());
@@ -297,7 +361,7 @@ fn group(part: &mut Part, data: &Data) -> Result<(), String> {
             ..
         } => {
             if let Some(rows) = data.get(of) {
-                let chart = rows.chart(by, sum, split.as_deref())?;
+                let chart = rows.chart(by, sum, split.as_deref(), &rows.kept(of, holds)?)?;
                 (*labels, *series) = (Some(chart.0), Some(chart.1));
             }
         }
@@ -311,9 +375,17 @@ fn group(part: &mut Part, data: &Data) -> Result<(), String> {
             let Some(rows) = data.get(of) else {
                 return Ok(());
             };
-            let groups = rows.groups(by, &[sum])?;
+            let mut groups = largest_first(rows.groups(by, &[sum], &[])?);
             if groups.len() > SLICES {
                 return Err(format!("chart exceeds {SLICES} slices"));
+            }
+            if !holds.is_empty() {
+                // A slice keeps its place, and so its colour, whatever is held.
+                let kept = rows.groups(by, &[sum], &rows.kept(of, holds)?)?;
+                let mut kept: HashMap<_, _> = kept.into_iter().collect();
+                for (name, sums) in &mut groups {
+                    *sums = kept.remove(name).unwrap_or_else(|| vec![0.0]);
+                }
             }
             if groups.iter().any(|(_, sums)| sums[0] < 0.0) {
                 return Err("slice value must be finite and nonnegative".into());
@@ -322,7 +394,7 @@ fn group(part: &mut Part, data: &Data) -> Result<(), String> {
                 name,
                 value: sums[0],
             };
-            *slices = Some(largest_first(groups).into_iter().map(bar).collect());
+            *slices = Some(groups.into_iter().map(bar).collect());
         }
         Part::Table {
             of: Some(of),
@@ -332,9 +404,10 @@ fn group(part: &mut Part, data: &Data) -> Result<(), String> {
             ..
         } => {
             if let Some(rows) = data.get(of) {
+                let kept = rows.kept(of, holds)?;
                 *shown = Some(match by {
-                    Some(by) => rows.grouped_rows(columns, by)?,
-                    None => rows.listed(columns)?,
+                    Some(by) => rows.grouped_rows(columns, by, &kept)?,
+                    None => rows.listed(columns, &kept)?,
                 });
             }
         }
@@ -342,10 +415,13 @@ fn group(part: &mut Part, data: &Data) -> Result<(), String> {
             items: Some(items), ..
         } => {
             for item in items {
-                if let Figure::Shared(sum) = &item.value
+                if let Figure::Shared(sum) = &item.value {
+                    item.shared = Some(sum.clone());
+                }
+                if let Some(sum) = &item.shared
                     && let Some(rows) = data.get(&sum.of)
                 {
-                    let values = rows.numbers(&sum.sum)?;
+                    let values = rows.numbers(&sum.sum, &rows.kept(&sum.of, holds)?)?;
                     // `sum` of no numbers is -0, which would be shown.
                     let total = values.iter().fold(0.0, |total, value| total + value);
                     item.value = Figure::Number(finite(total)?);
@@ -404,10 +480,24 @@ impl SharedRows {
             .collect()
     }
 
-    /// A summed column: NULL adds nothing.
-    fn numbers(&self, name: &str) -> Result<Vec<f64>, String> {
+    /// Which rows match every hold on them, as `of` names them.
+    fn kept(&self, of: &str, holds: &[&Hold]) -> Result<Vec<bool>, String> {
+        let mut kept = vec![true; self.rows.len()];
+        for hold in holds.iter().filter(|hold| hold.of == of) {
+            for (kept, value) in kept.iter_mut().zip(self.texts(&hold.column)?) {
+                *kept &= value == Some(hold.value.as_str());
+            }
+        }
+        Ok(kept)
+    }
+
+    /// A summed column: NULL adds nothing, and neither does a row that is not `kept`. An empty
+    /// `kept` keeps them all.
+    fn numbers(&self, name: &str, kept: &[bool]) -> Result<Vec<f64>, String> {
         self.column(name)?
-            .map(|cell| match cell {
+            .enumerate()
+            .map(|(row, cell)| match cell {
+                Cell::Number(_) if kept.get(row) == Some(&false) => Ok(0.0),
                 Cell::Number(number) => Ok(*number),
                 Cell::Null(()) => Ok(0.0),
                 _ => Err(format!("column {name} must hold numbers")),
@@ -416,11 +506,16 @@ impl SharedRows {
     }
 
     /// Each value of `by`, as it first appears, with the sum of each column.
-    fn groups(&self, by: &str, sums: &[&str]) -> Result<Vec<(String, Vec<f64>)>, String> {
+    fn groups(
+        &self,
+        by: &str,
+        sums: &[&str],
+        kept: &[bool],
+    ) -> Result<Vec<(String, Vec<f64>)>, String> {
         let names = self.texts(by)?;
         let columns = sums
             .iter()
-            .map(|sum| self.numbers(sum))
+            .map(|sum| self.numbers(sum, kept))
             .collect::<Result<Vec<_>, _>>()?;
         let (mut found, mut places) = (Vec::new(), HashMap::new());
         let mut totals: Vec<Vec<f64>> = Vec::new();
@@ -442,15 +537,16 @@ impl SharedRows {
 
     /// The labels and series of a chart: one series for each value of
     /// `split`, or one named for the summed column. Both come as they first
-    /// appear, and a pair with no row is 0.
+    /// appear, and a pair with no row that is `kept` is 0.
     fn chart(
         &self,
         by: &str,
         sum: &str,
         split: Option<&str>,
+        kept: &[bool],
     ) -> Result<(Vec<String>, Vec<Series>), String> {
         let labels = self.texts(by)?;
-        let values = self.numbers(sum)?;
+        let values = self.numbers(sum, kept)?;
         let splits = match split {
             Some(split) => self.texts(split)?,
             None => vec![Some(sum); values.len()],
@@ -487,8 +583,17 @@ impl SharedRows {
         Ok((names, series))
     }
 
-    /// A table's row for each value of `by`.
-    fn grouped_rows(&self, columns: &[Column], by: &str) -> Result<Vec<Row>, String> {
+    /// A table's row for each value of `by` that a `kept` row has.
+    fn grouped_rows(
+        &self,
+        columns: &[Column],
+        by: &str,
+        kept: &[bool],
+    ) -> Result<Vec<Row>, String> {
+        let names = self.texts(by)?.into_iter().zip(kept);
+        let named: HashSet<&str> = names
+            .filter_map(|(name, kept)| name.filter(|_| *kept))
+            .collect();
         let sums: Vec<&str> = columns
             .iter()
             .map(|column| column.id.as_str())
@@ -502,25 +607,26 @@ impl SharedRows {
             };
             Row::Array(columns.iter().map(cell).collect())
         };
-        Ok(largest_first(self.groups(by, &sums)?)
-            .into_iter()
-            .map(row)
-            .collect())
+        let mut groups = self.groups(by, &sums, kept)?;
+        groups.retain(|(name, _)| named.contains(name.as_str()));
+        Ok(largest_first(groups).into_iter().map(row).collect())
     }
 
-    /// The rows themselves, in the table's columns.
-    fn listed(&self, columns: &[Column]) -> Result<Vec<Row>, String> {
-        let mut rows = vec![Vec::new(); self.rows.len()];
+    /// The `kept` rows themselves, in the table's columns.
+    fn listed(&self, columns: &[Column], kept: &[bool]) -> Result<Vec<Row>, String> {
+        let mut rows = vec![Vec::new(); kept.iter().filter(|kept| **kept).count()];
         for column in columns {
             match column.kind {
-                Some(ColumnKind::Number) => self.numbers(&column.id).map(|_| ())?,
+                Some(ColumnKind::Number) => self.numbers(&column.id, kept).map(|_| ())?,
                 Some(ColumnKind::Text) => self.texts(&column.id).map(|_| ())?,
                 None if self.column(&column.id)?.any(|c| matches!(c, Cell::Bool(_))) => {
                     return Err(format!("column {} must hold text or numbers", column.id));
                 }
                 None => (),
             }
-            for (row, cell) in rows.iter_mut().zip(self.column(&column.id)?) {
+            let cells = self.column(&column.id)?.zip(kept);
+            let cells = cells.filter_map(|(cell, kept)| kept.then_some(cell));
+            for (row, cell) in rows.iter_mut().zip(cells) {
                 row.push(cell.clone());
             }
         }

@@ -26,6 +26,7 @@ The app draws that line, not the page.
 
 A page cannot approve, answer, send or change anything.
 Presses do what the app has built in: search, sort, filter, fold, and open a thread or a ticket.
+A press on a bar, a donut slice or a table row may filter the parts that share its rows ("Pressing a bar, a slice or a row to filter"); it changes only what this reader sees.
 
 One more is built in: **Ask about this**, on every part.
 It puts the part's name in a message box for the owner to finish and send.
@@ -83,7 +84,7 @@ A query is one read-only `yard query`, so a role can add a chart with no change 
 | Which rights | Those of the role that made the page, never more |
 | Formats | The part names one: money, number, percent, duration or time. No formulas: sums and shares are done in the query, and table totals by the app. The one exception is the sum over shared rows |
 | A failed query | The part keeps its last figures, with their time and the failure; shared rows stay as they last were |
-| New figures while reading | Search, filters and scroll position stay as they are |
+| New figures while reading | Search, filters, scroll position and held values still in the rows stay as they are |
 | Money | Labelled as list price, with the number of runs that recorded no cost |
 
 In a blind trial on 2026-12-30, Opus 5.6 low, Sonnet 5.6 low and Haiku 5.5 each wrote one page with written figures and one with queries, six pages in all.
@@ -94,7 +95,7 @@ The pages were not drawn.
 ### Shared rows
 
 Parts can draw from one set of rows, so the app knows that they show the same figures and can make them filter each other with no new query.
-`yardd` checks, fills and prints such parts, and the app draws them unfiltered; pressing a mark to filter is not built yet.
+`yardd` checks, fills and prints such parts, and the app filters them ("Pressing a bar, a slice or a row to filter").
 
 ```json
 {"v":1,"title":"Spend",
@@ -269,12 +270,16 @@ The app checks again before it draws.
 - Unknown parts and properties, missing values and anything over a limit are refused with the place and the reason.
 - Limits: 512 KB a file, 256 parts, 8 levels of nesting, 2,000 rows in a table or in shared rows, 16 columns, 64 points on a chart.
 - Shared rows written in the page are grouped by the check, so a wrong type or too many groups is refused; rows from a query are grouped when it is filled.
+- A page where two or more charts or tables each use their own `from` passes, and `page check` and `page put` add one line naming those parts and saying they will not filter each other.
+  Written figures do not count, and a page with at most one such part gets no line.
 - A web link shows its full address and asks before it opens.
 - Each page has a plain-text form, made by `yardd`, for notifications, `yard read` and older apps.
 - A part that cannot be drawn shows an error in its own place, and the rest of the page stays.
 - One setting, `[console] pages`, turns all pages off and leaves the text.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
+It teaches shared rows first, so that a new page filters by default, and keeps `from` for figures that share no rows with anything else.
+It asks the same of the charts in an HTML file, with crossfilter2 put inside the file, since the file may load nothing from outside.
 
 ## Pages in the app
 
@@ -289,7 +294,7 @@ Built (t-3347, t-3466): the Mac, iPhone and iPad app has a Pages place, reached 
   A failed read is tried again after 10 seconds and leaves the figures shown.
   Leaving the page stops its reads, so `yardd` stops filling it.
 - Reload reads at once; it cannot make `yardd` fill more than once a minute.
-- New figures keep the search text, filters, sort, open folds and scroll position.
+- New figures keep the search text, filters, sort, open folds and scroll position, and each held value still in the rows.
 - With `[console] pages = false`, `GET /api/nav` says `pages` is false: the row is not drawn and nothing is read.
 - On iPhone and iPad the app offers and reads Pages as on the Mac.
 - Every chart and table has a separate panel in Pages and in full-screen pages, but not in a post, whose border already encloses the page.
@@ -304,19 +309,59 @@ It shows:
 
 - today's spend, the average of the last 7 days, cost per merged pull request, and how many merged;
 - a bar for each day;
-- spend by model and by kind of work;
+- spend and runs with no recorded cost, by model and by kind of work, over the 8 days the bars show;
 - what is left of each subscription.
 
-The last 7 days end yesterday, so a day in progress does not lower the average.
+The bars and those two tables read one query, `runs`, with `of`, so pressing a day, a model or a kind of work filters the other two.
+Its rows are one per day, model and kind of work, and a day with no spend has one row with neither, so its bar stays.
+The big numbers, the trend and the quota have their own queries and never change with a press.
+An app without shared rows refuses the page, so it is published only once the owner's apps draw them.
+
+The last 7 days end yesterday, so a day in progress does not lower the average; the bars and the two tables also count today.
 Cost per merged pull request is everything spent in those 7 days, on any work, over the tickets merged in them.
 Its note says the money is US dollars at list price and explains the runs with no recorded cost.
 Its queries read the views `spend`, `merges` and `quota` (`../contracts.md`, "Query views for figures"), which count as Reports and System do.
 
 What it costs `yardd` while open: one fill took 138 ms of CPU, the mean of 20, and there is at most one a minute, so about 0.23% of one core.
-That was measured on 2026-12-31 on the box, in a test build with SQLite optimised, on a made-up store of 235 MB holding 50,000 job runs, 300,000 events and 3,000 merges, with no role runs in it.
+That was measured on 2026-12-31, before the page shared its rows, on the box, in a test build with SQLite optimised, on a made-up store of 235 MB holding 50,000 job runs, 300,000 events and 3,000 merges, with no role runs in it.
 Closed, it costs nothing.
 The live store was not measured.
 Its views need no migration; the migration for named pages took 2.3 ms on a 458 MB copy of a test store (t-3345).
+
+## Pressing a bar, a slice or a row to filter
+
+Built for bars (t-3522): single, stacked, flat and dense ones, and a stacked chart's legend.
+Built for donuts and tables (t-3523): a donut's slices and the lines of its legend, and the rows of a table with `by`.
+
+- A press holds the `by` column of the bar, slice or row, or for a legend entry the `split` column, to that value for every part with the same `of`.
+  Parts on other rows, and parts with `"filter": false`, never change, and the marks of such a part cannot be pressed.
+- A part that groups by the held column keeps all its marks: the held one keeps its colour and the others dim.
+  Every other part is summed again from the matching rows.
+- One value is held for each column, and holds on different columns combine.
+  A press on another mark moves the hold; a press on the held one lets go.
+- A line above the first part that can filter shows each hold as a chip, pressed to let go of it, and "Show all".
+  With nothing held it reads "Press a bar or a row to filter", at the same height.
+  A page with nothing to press has no such line.
+- A panel that leaves rows out names the holds beside its title, or under it when there is no room.
+  A heading names those of the charts and tables under it that have no title of their own, on a post as well.
+- Bars stay in place at 0 when no row matches, and the scale follows the filtered figures.
+  A table with `by` drops values with no matching row, and says "No rows" when none is left; stats show 0.
+- Line charts are filtered but cannot be pressed.
+- The press area is a bar's whole slot at full plot height, or its whole row when flat.
+  A pointer presses the donut slice under it, and nothing in the ring's hole or its corners; a slice too thin to press is pressed in the legend.
+  Rows, legend entries and chips are at least 28 points high on the Mac and 44 on iPhone and iPad.
+- To a screen reader each bar, slice, legend entry and grouped table row is a button with its name and figures, and says whether it is pressed.
+  Tab reaches it, and Space and Enter press it.
+- A table's own search, filters, sort and totals work on the rows it shows, filter no other part, and are kept through a press.
+- Columns of panels, table widths and the room for a stacked chart's readout go by the unfiltered page, so a press does not move a panel to another column.
+- New figures keep a hold while its value is still in the rows and drop it otherwise.
+- Holds are the app's own state: they are not sent or saved, `yardd` is asked for nothing, and they go when the page closes.
+  They work the same in the Pages place, in full screen and on a post.
+
+Measured on 2027-01-01 on the box, in a release build drawn headless, with 2,000 shared rows and 12 panels: a press took a median of 13 to 16 ms to new figures, by how busy the box was, against an aim of under 16 ms.
+Grouping the rows took 1.2 ms of it and drawing the rest.
+The first press took 17 to 20 ms, over the aim, as the page goes from unfiltered to filtered for the first time.
+Test `a_press_on_the_largest_rows_reports_its_time` prints these.
 
 ## What the app checks and draws so far
 
@@ -330,11 +375,13 @@ A filled page that still holds a query or `from` where a figure belongs is refus
 
 Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and charts draw in the app's theme.
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
+A zero-total donut whose slices can be pressed keeps its legend under those words, so a name can still be held.
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a kit chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 The app's own labelled upright bars draw their figures directly from the page's numbers.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
 Upright single bars show values above positive and zero bars or below negative bars when every value fits its slot with four points to spare; they use a zero line without a value axis or grid.
 Otherwise the value axis remains and hovering gives the bar's name and value above the plot while the other bars dim.
+The app draws every bar that can be pressed itself, upright or flat, with the same look and readout; the kit still draws the others.
 Bars occupy 70% of their slots up to 72 points; upright charts are 200 points tall from 600 points wide, otherwise 160.
 Stacked bars name every series under the pointer and line charts use the kit's hover readout; figures remain in accessibility labels.
 The Mac, iPhone and iPad app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
@@ -381,7 +428,7 @@ A diagram is Mermaid text the app builds, drawn with `rune-mermaid`.
 An error takes its place if the boxes or links drawn differ in number from the page's.
 A press opens it over the whole window, in a layer the screen showing the page adds, where it zooms.
 
-New figures for an open page keep search text, filters, sort, open folds and scroll position.
+New figures for an open page keep search text, filters, sort, open folds and scroll position, and each held value still in the rows.
 
 ## What the tests showed
 

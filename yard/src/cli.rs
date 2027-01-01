@@ -569,11 +569,10 @@ pub(crate) fn reads_only(command: &Command) -> bool {
     }
 }
 
-/// `yard config check`: where each park reason goes under the config file,
-/// set beside where it went before the repo's role, and who takes each repo's
-/// CI wait, stall and churn alerts while their key is unset. Exit code 1 when
-/// any park route moved. With `--against`, also what the file changes
-/// against that one.
+/// `yard config check`: whether the config file loads, and who takes each
+/// repo's CI wait, stall and churn alerts while their key is unset. Exit code
+/// 0 when it loads, 1 when it does not. With `--against`, also what the file
+/// changes against that one.
 ///
 /// Reads the file `--config` names and nothing else, kept out of [`run_in`],
 /// whose frame it would grow past clippy's stack limit.
@@ -583,12 +582,14 @@ fn config_check(cli: &Cli, against: Option<&Path>) -> Result<Output, CliError> {
         CliError::Usage("give --config <yard.toml>: the file to check".to_string())
     })?;
     let (config, file) = Config::load_with_file(path)?;
-    let (mut text, found) = crate::config::route_check::report(&config);
+    let mut text = format!("config ok: {} repos", config.repos.len());
     let alerts = crate::config::route_check::repo_alerts(&config);
     for alert in &alerts {
         text.push_str(&format!("\n{alert}"));
     }
-    let mut value = json!({ "changed": found, "alerts": alerts });
+    // `changed` is always empty. A yardd built before t-3534 takes the output
+    // of the build it is asked to deploy for a check's only if the key is there.
+    let mut value = json!({ "changed": [], "alerts": alerts });
     if let Some(live) = against {
         use crate::config::diff;
         let changes = diff::changes(&diff::read_live(live)?, &file);
@@ -596,9 +597,7 @@ fn config_check(cli: &Cli, against: Option<&Path>) -> Result<Output, CliError> {
         text.push_str(&diff::text(&changes));
         value["against"] = serde_json::to_value(changes)?;
     }
-    let mut output = Output::new(value, text)?;
-    output.code = u8::from(!found.is_empty());
-    Ok(output)
+    Output::new(value, text)
 }
 
 /// Run the command: by asking the yardd the config names, or with
@@ -703,7 +702,7 @@ fn run_in_inner(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Outpu
         }) => return card_command(command),
         // Reads the file `--config` names and nothing else: the check runs
         // before a deploy, with no yardd, token or store, on a candidate
-        // config (parks.md section 2, D-1064-3).
+        // config (docs/design/parks/takers.md).
         Command::Config {
             command: ConfigCommand::Check { against },
         } => return config_check(cli, against.as_deref()),

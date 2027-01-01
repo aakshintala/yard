@@ -1,6 +1,6 @@
 //! Shared page text, failure and figure presentation.
 
-use rune::{El, col, text};
+use rune::{El, text};
 use rune_kit::{Callout, Kit};
 
 use crate::client::page::Format;
@@ -23,15 +23,6 @@ pub(super) fn failed(reason: &str, k: &Kit) -> El {
 
 pub(super) fn unfilled(k: &Kit) -> El {
     failed("No figures: this page has not been filled", k)
-}
-
-/// `body` under a chart's label outside a panel.
-pub(super) fn titled(label: &Option<String>, body: El, k: &Kit) -> El {
-    let mut all = col().w_full().gap(12.0);
-    if let Some(label) = label {
-        all = all.child(weak(label, k));
-    }
-    all.child(body)
 }
 
 /// `code` as a Markdown block, fenced by more backticks than it holds in a row.

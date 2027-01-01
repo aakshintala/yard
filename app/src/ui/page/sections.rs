@@ -24,7 +24,7 @@ pub(super) fn prepare(parts: &[Part], at: &str, sections: &mut HashMap<String, (
                 let key = format!("{at}.{i}");
                 if let Part::Table { rows, .. } = &parts[i + 1] {
                     let count = rows.as_ref().map_or(0, Vec::len).min(21) as f32;
-                    let estimate = 72.0 + (count * 32.0).min(420.0);
+                    let estimate = 72.0 + (count * table::row_height(&parts[i + 1])).min(420.0);
                     let (column, height) = *sections
                         .entry(key)
                         .or_insert_with(|| (usize::from(heights[1] < heights[0]), estimate));
@@ -103,7 +103,7 @@ where
                     .table_content_heights
                     .get(&format!("{at}.{}", index + 1))
                     .copied()
-                    .unwrap_or(rows.len() as f32 * 32.0);
+                    .unwrap_or(rows.len() as f32 * table::row_height(&parts[index + 1]));
                 last_box[column] = Some((key, (content + self.k.text_size(30.0) - 430.0).max(0.0)));
             }
         }
@@ -134,6 +134,7 @@ where
             let draw = Draw {
                 width,
                 table_extra: extra,
+                after: &parts[index + 1..],
                 ..*self
             };
             let section = col()
@@ -151,10 +152,11 @@ where
                 })
                 .on_layout_tx(move |s: &mut S, [_, _, _, height], tx| {
                     let view = get_mut(s);
+                    let held = !view.holds.is_empty();
                     let unchanged = view
                         .section_heights
                         .get(&measure_key)
-                        .is_some_and(|old| (old - height).abs() < 0.5)
+                        .is_some_and(|old| table::settled(*old, height, held))
                         && (view.table_growth.get(&measure_key).copied().unwrap_or(0.0) - extra)
                             .abs()
                             < 0.5;

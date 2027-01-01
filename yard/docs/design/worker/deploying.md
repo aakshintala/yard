@@ -200,6 +200,8 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
      - It passed: the drain begins.
        Any failure ends the deploy as failed with nothing changed, and the chief's post gives the reason.
      - It may go five minutes without progress, unpacking and clean-up included; a process of it coming or going, or using the processor, is progress (`src/service/rehearse/progress.rs`).
+       A process too short-lived to be seen by a reading counts too, through the parent that waited for it.
+       A rehearsal that cuts itself off says what it was doing and the last reading: each process or thread id with its count.
        Past four times five minutes on the clock it is killed however it moves.
        The command ends itself five seconds sooner, so that its report of what took so long is read.
        At five minutes without progress yardd kills it and every process it started, whatever state they are in.

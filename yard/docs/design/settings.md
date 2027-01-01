@@ -249,7 +249,7 @@ A file can load and still be wrong: a block added one line early moves a line in
 A reload names the changed keys, but only once they are in force, and for a list only the list.
 
 It needs no `yardd`, token or store.
-The new file is loaded and checked as without `--against`, and the park-route output and its exit 1 are unchanged.
+The new file is loaded and checked as without `--against`: it prints `config ok` and the repo alert lines, and exits 1 only when it does not load.
 After them come the differences, or `no change`; they never change the exit code.
 `--json` carries the same facts under `against`.
 

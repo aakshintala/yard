@@ -1,10 +1,13 @@
-//! The one store connection that blocked requests read through (t-3488).
+//! One store connection shared by threads that wait long: blocked requests
+//! have one (t-3488), and message deliveries another (t-3530).
 //!
 //! Holds: [`SharedReads`]: a `yard wait` or `yard slot take` is held for as
 //! long as its caller waits, and each store connection keeps its own parsed
-//! copy of the schema, so such a request keeps no connection of its own.
+//! copy of the schema, so such a request keeps no connection of its own. Nor
+//! does a delivery that waits on a worker.
 //!
-//! Edit it for: What a request reads while it is blocked.
+//! Edit it for: What a request or a delivery uses the store through while it
+//! waits.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

@@ -12,12 +12,22 @@ use rune_kit::{
     TextInput,
 };
 
+use super::holds::{pressable, target};
 use super::{Draw, figure_with_money, weak, wrapped};
 use crate::client::page::{Cell, Column, ColumnKind, Format, Part, Row};
 use crate::profile::Zone;
 
 /// The tallest a table's box gets before its rows scroll.
 const HEIGHT: f32 = 430.0;
+
+/// The height a row of `part` is taken to have until it is drawn.
+pub(super) fn row_height(part: &Part) -> f32 {
+    if pressable(part) {
+        target().max(32.0)
+    } else {
+        32.0
+    }
+}
 
 /// What the reader has done to one table.
 pub(super) struct TableUi {
@@ -298,7 +308,9 @@ where
     F: for<'a> Fn(&'a S) -> &'a super::PageView + Copy + 'static,
     G: for<'a> Fn(&'a mut S) -> &'a mut super::PageView + Copy + 'static,
 {
-    pub(super) fn table(&self, part: &Part, at: &str) -> El {
+    /// `part` shows its rows for what is held, and `full` all of them, which set its widths and
+    /// how it writes money so that a press changes neither.
+    pub(super) fn table(&self, part: &Part, full: &Part, at: &str) -> El {
         let Part::Table {
             columns,
             rows: Some(rows),
@@ -307,10 +319,19 @@ where
             sort,
             group,
             totals,
+            of,
+            by,
             ..
         } = part
         else {
             unreachable!("only a filled table is drawn");
+        };
+        let Part::Table {
+            rows: Some(full_rows),
+            ..
+        } = full
+        else {
+            unreachable!("filtering keeps a part's kind");
         };
         let k = self.k;
         let (get, get_mut) = (self.get, self.get_mut);
@@ -340,7 +361,7 @@ where
                 if !matches!(c.format, Some(Format::Money)) {
                     return false;
                 }
-                let values: Vec<f64> = rows
+                let values: Vec<f64> = full_rows
                     .iter()
                     .filter_map(|row| match cell(row, columns, i) {
                         Some(Cell::Number(n)) => Some(*n),
@@ -381,9 +402,14 @@ where
             }
         }
 
+        // The rows of a grouped table, pressed to hold the value in its `by` column.
+        let marks = self.marks(part, of, by).and_then(|marks| {
+            let by = columns.iter().position(|c| Some(&c.id) == by.as_ref())?;
+            Some((by, marks))
+        });
         let lines: Rc<[Line]> = lines(columns, rows, ui, group, totals, self.zone, &whole).into();
 
-        let widths = fit_widths(part, self.width, self.zone, k);
+        let widths = fit_widths(full, self.width, self.zone, k);
         let width: f32 = widths.iter().sum();
         let gap = (self.width - width).max(0.0) / columns.len().saturating_sub(1).max(1) as f32;
         let header: Vec<TableColumn> = columns
@@ -461,18 +487,19 @@ where
         let (keys, drawn) = (Rc::clone(&lines), Rc::clone(&lines));
         let (keys_at, kit) = (at.to_owned(), k.clone());
         let measure_at = at.to_owned();
+        let titles: Vec<String> = columns.iter().map(|c| c.title.clone()).collect();
         let body = col()
             .w_full()
             .key(format!("{at}.body"))
             .growth(GrowthSpec::default())
             .virtual_rows_key_with(
                 lines.len(),
-                32.0,
+                row_height(part),
                 move |_: &S, i, emit: &mut dyn FnMut(&str)| emit(&keys[i].key(&keys_at)),
                 move |_: &S, i| {
                     let k = &kit;
                     let line = &drawn[i];
-                    let (texts, strong) = match line {
+                    let (texts, mark) = match line {
                         Line::Group(name) => {
                             let name = if name.is_empty() { "None" } else { name };
                             return col().w_full().py(8.0).fill(k.c.layer_01).child(
@@ -481,9 +508,12 @@ where
                                     .color(k.c.text_base),
                             );
                         }
-                        Line::Row(_, texts) => (texts, false),
-                        Line::Totals(texts) => (texts, true),
+                        Line::Row(_, texts) => (texts, marks.as_ref()),
+                        Line::Totals(texts) => (texts, None),
                     };
+                    let strong = matches!(line, Line::Totals(_));
+                    let dims = mark.is_some_and(|(by, marks)| marks.dims(&texts[*by]));
+                    let color = if dims { k.c.text_faint } else { k.c.text_base };
                     let mut all = row()
                         .w_full()
                         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
@@ -495,7 +525,7 @@ where
                         } else {
                             font
                         };
-                        let text = wrapped(t.clone()).font(font).color(k.c.text_base);
+                        let text = wrapped(t.clone()).font(font).color(color);
                         let mut cell = col()
                             .py(6.0)
                             .pl(if i > 0 && !number { gap } else { 0.0 })
@@ -505,21 +535,32 @@ where
                         }
                         all = all.child(c.size_el(cell, None));
                     }
-                    all
+                    let Some((by, marks)) = mark else {
+                        return all;
+                    };
+                    let figures = titles.iter().zip(texts).enumerate();
+                    let figures: Vec<String> = figures
+                        .filter(|(i, _)| i != by)
+                        .map(|(_, (title, text))| format!("{title} {text}"))
+                        .collect();
+                    let said = format!("{}: {}", texts[*by], figures.join(", "));
+                    marks.press(all.min_h(target()).center_y(), &texts[*by], said)
                 },
             )
             .on_layout_tx(move |s: &mut S, [_, _, _, height], tx| {
-                let heights = &mut get_mut(s).table_content_heights;
+                let view = get_mut(s);
+                let held = !view.holds.is_empty();
+                let heights = &mut view.table_content_heights;
                 if heights
                     .get(&measure_at)
-                    .is_some_and(|old| (old - height).abs() < 0.5)
+                    .is_some_and(|old| settled(*old, height, held))
                 {
                     tx.live_only();
                 } else {
                     heights.insert(measure_at.clone(), height);
                 }
             });
-        let scroll = if rows.len() > 20 {
+        let scroll = if full_rows.len() > 20 {
             col().w_full().max_h(HEIGHT + self.table_extra).scroll_xy()
         } else {
             col().w_full().scroll_x()
@@ -617,6 +658,12 @@ where
         }
         fold.build(k)
     }
+}
+
+/// Whether a measured height leaves the `old` one, which places the panels under it, as it is.
+/// While a value is held it only grows, so that a press never moves them up.
+pub(super) fn settled(old: f32, height: f32, held: bool) -> bool {
+    (old - height).abs() < 0.5 || (held && height < old)
 }
 
 fn choice_key(prefix: &str, value: Option<&str>) -> String {

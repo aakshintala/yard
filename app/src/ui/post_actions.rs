@@ -158,6 +158,12 @@ pub(super) fn phone() -> bool {
     SHOWN.with(|s| s.borrow().phone)
 }
 
+/// Says which device a part drawn on its own, with no app around it, is on.
+#[cfg(test)]
+pub(super) fn set_phone(phone: bool) {
+    SHOWN.with(|s| s.borrow_mut().phone = phone);
+}
+
 /// Watches the selection in post `at`'s text: Quote is offered while some of it is selected.
 pub(super) fn selected(at: At) -> impl Fn(&mut State, &rune::SelectionChange, &mut Tx) + 'static {
     move |st, change, _| match change.selection().map(|s| s.text()) {

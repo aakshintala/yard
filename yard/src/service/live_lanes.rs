@@ -739,19 +739,21 @@ impl Lanes for LiveLanes {
             .map_err(store_error)?
             .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket).map_err(store_error)?.repo;
+        let host = ticket_host(&store, &self.config.get(), ticket).map_err(store_error)?;
+        let at_review = crate::ports::job_runner::remote::at_review_worker(&store, &job.0);
+        // The worker can take long to answer, and the connection would hold
+        // its own parsed copy of the schema until then (t-3530).
+        drop(store);
+        // A review job on the review worker is reached there.
+        if at_review {
+            return self
+                .review_jobs(&self.config.get(), &repo)
+                .map_err(store_error)?
+                .send(job, text);
+        }
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)
             .map_err(store_error)?;
-        let host = &ticket_host(&store, &self.config.get(), ticket).map_err(store_error)?;
-        let lanes = self.jobs(host, live.jobs)?;
-        // A review job on the review worker is reached there.
-        let routed = ReviewRouter {
-            lanes: &*lanes,
-            review: self
-                .review_jobs(&self.config.get(), &repo)
-                .map_err(store_error)?,
-            store: &store,
-        };
-        routed.send(job, text)
+        self.jobs(&host, live.jobs)?.send(job, text)
     }
 
     fn clear_build(
