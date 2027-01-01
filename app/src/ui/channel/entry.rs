@@ -23,6 +23,7 @@ pub(super) fn day(at: i64) -> String {
 }
 
 /// "14:05".
+#[cfg(test)]
 pub(super) fn hm(at: i64) -> String {
     crate::ui::when(at)
         .rsplit(' ')
@@ -57,7 +58,7 @@ pub(super) fn marked_sign(id: u64, k: &Kit) -> El {
 }
 
 /// The reply bubble opens the thread; an actionable or marked root has one even without replies.
-fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
+fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool, now: i64) -> Option<El> {
     if r.replies == 0 && !r.needs_you() && !r.marked {
         return None;
     }
@@ -71,12 +72,13 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
         1 => "1 reply".to_owned(),
         n => format!("{n} replies"),
     };
+    let time = crate::time::row(r.last_at, now, crate::ui::local);
     let label = if r.replies == 0 {
         format!("{words}{}", if new { ", Unread" } else { "" })
     } else {
         format!(
             "{words}, Last reply {}{}",
-            hm(r.last_at),
+            time,
             if new { ", Unread" } else { "" }
         )
     };
@@ -121,7 +123,7 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit, phone: bool) -> Option<El> {
     );
     if r.replies > 0 {
         line = line.child(
-            text(format!("Last reply {}", hm(r.last_at)))
+            text(format!("Last reply {time}"))
                 .font(if new { k.ty.small_medium } else { k.ty.small })
                 .color(k.c.text_faint)
                 .wrap()
@@ -299,7 +301,11 @@ pub(super) fn entry_with(
         r.kind == "question" && r.needs_you(),
     );
     head = head
-        .child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint))
+        .child(
+            text(crate::time::row(r.text_at(), now, crate::ui::local))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        )
         .children(
             recipients
                 .clone()
@@ -423,7 +429,7 @@ pub(super) fn entry_with(
         body = body.child(chips);
     }
     body = body.children(tick.and_then(|t| t.said(open, k)));
-    if let Some(line) = replies(r, nav, k, phone) {
+    if let Some(line) = replies(r, nav, k, phone, now) {
         body = body.child(line);
     }
     if let Some(line) = crate::ui::conversation::row_activity(&r.activity, &r.role_machines, now) {
@@ -767,17 +773,16 @@ mod tests {
         row["id"] = 500.into();
         row["replies"] = 2.into();
         row["unread"] = true.into();
-        let expected = format!(
-            "2 replies, Last reply {}, Unread",
-            super::hm(row["last_at"].as_i64().unwrap())
-        );
+        row["last_at"] = (crate::ui_tests::NOW - 86_400_000).into();
+        let expected = "2 replies, Last reply Tue 12:00, Unread";
         let body = json!({ "topics": [row] }).to_string();
         fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let rt = opened(&fake, PHONE, "channel-eval");
         let target = element(&rt, "replies-500").unwrap();
         let bubble = element(&rt, "reply-bubble-500").unwrap();
         assert_eq!(target.role, "button");
-        assert_eq!(target.accessible_name.as_deref(), Some(expected.as_str()));
+        assert_eq!(target.accessible_name.as_deref(), Some(expected));
+        assert!(texts(&rt).contains(&"Last reply Tue 12:00".to_owned()));
         assert!(target.rect[3] >= 44.0, "{:?}", target.rect);
         assert!(
             bubble.rect[3] < target.rect[3],

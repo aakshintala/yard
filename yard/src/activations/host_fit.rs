@@ -1,6 +1,6 @@
 //! Whether a machine can take a new role session (`docs/design/
 //! role-machines.md`, section 8): its cap and the signals yard already keeps,
-//! read together. Nothing that places or starts a role asks this yet.
+//! read together. `pick_host` asks it of each machine a role lists.
 //!
 //! Edit for: what makes a machine unfit for a new role session, and the
 //! words that say so.
@@ -24,10 +24,6 @@ pub(crate) struct HostNow {
 /// `tool` says what holds the role's tool on `host`, as `tool_check::holds`
 /// does. That asks the machine and may start a check there, so it is called
 /// only when nothing else refuses the host.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "picking a machine from a role's list will ask it")
-)]
 pub(crate) fn refusals(
     store: &Store,
     config: &Config,

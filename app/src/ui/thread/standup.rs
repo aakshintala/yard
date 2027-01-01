@@ -31,6 +31,7 @@ pub(super) fn view(
     window: &[Post],
     k: &Kit,
     phone: bool,
+    now: i64,
 ) -> El {
     let summary = standup.summary.as_ref().map(|s| s.id);
     let apart = |p: &Post| p.folded || Some(p.id) == summary;
@@ -47,6 +48,7 @@ pub(super) fn view(
             &mut headed,
             k,
             phone,
+            now,
         )),
         None => head.child(
             text(if standup.ended_without_summary {
@@ -79,6 +81,7 @@ pub(super) fn view(
                 &mut headed,
                 k,
                 phone,
+                now,
             ));
         }
     }
@@ -90,6 +93,7 @@ pub(super) fn view(
         &mut headed,
         k,
         phone,
+        now,
     ))
 }
 

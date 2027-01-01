@@ -11,7 +11,7 @@ use rune_kit::markdown::MissingImage;
 use rune_kit::{Kit, Markdown};
 
 use super::entry::{entry_with, marked_sign};
-use super::{Channel, find, hm, home, mark_of};
+use super::{Channel, find, home, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{DmThread, Page, Row};
@@ -308,7 +308,7 @@ pub(super) fn message(
         }
         None => {
             let marked = c.unread_marks.contains(&p.id);
-            alone(p, marked, standing, c, k, phone)
+            alone(p, marked, standing, c, k, phone, now)
         }
     };
     let entry = fold.is_some();
@@ -335,7 +335,8 @@ fn at_of(p: &Post, standing: u64) -> At {
 }
 
 /// A message with no thread; `marked` when it holds the owner's unread mark.
-fn alone(p: &Post, marked: bool, standing: u64, c: &Channel, k: &Kit, phone: bool) -> El {
+fn alone(p: &Post, marked: bool, standing: u64, c: &Channel, k: &Kit, phone: bool, now: i64) -> El {
+    let time = crate::time::row(p.at, now, crate::ui::local);
     let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let tick = Tick::of(On::Channel, p);
     let image = crate::ui::image::has_tile(&p.files);
@@ -350,7 +351,7 @@ fn alone(p: &Post, marked: bool, standing: u64, c: &Channel, k: &Kit, phone: boo
                 .color(k.c.text_base)
                 .fit(k),
         )
-        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+        .child(text(time.clone()).font(k.ty.small).color(k.c.text_faint))
         .children(crate::ui::conversation::model_name(p, nav, k));
     // At a large text size the model's name goes to a line of its own.
     if p.model.is_some() {
@@ -398,7 +399,7 @@ fn alone(p: &Post, marked: bool, standing: u64, c: &Channel, k: &Kit, phone: boo
             28.0,
         ))
         .child(body);
-    let mut label = format!("{}, {}", home::name(&p.sender), hm(p.at));
+    let mut label = format!("{}, {time}", home::name(&p.sender));
     if let Some(model) = model_pick::written_by(p, nav) {
         label = format!("{label}, {model}");
     }

@@ -24,10 +24,10 @@ ticket-comments-heading "Comments" 16 300 358 23 bg=#000000 ink=#e0e0e0 label="C
 mark-owner "" 16 375 28 28 bg=#404040 ink=#e0e0e0
 - "Y" 26 383 8 12 bg=#404040 ink=#e0e0e0
 - "You" 54 375 24 20 bg=#000000 ink=#e0e0e0
-- "08:26" 84 379 30 12 bg=#000000 ink=#c0c0c0
+- "17 Mar 2025" 84 379 64 12 bg=#000000 ink=#c0c0c0
 - "First comment\u{a0}\u{e000}" 54 397 320 22 bg=#000000 ink=#e0e0e0
 - "Design" 54 437 43 20 bg=#000000 ink=#e0e0e0
-- "08:27" 103 441 30 12 bg=#000000 ink=#c0c0c0
+- "17 Mar 2025" 103 441 64 12 bg=#000000 ink=#c0c0c0
 - "Reply 1" 54 459 320 22 bg=#000000 ink=#e0e0e0
 phone-shell "" 32 495 326 51 bg=#000000 ink=#e0e0e0
 attach-plus "" 36 498 44 44 bg=#202020 ink=#e0e0e0 label="Attach"

@@ -3,6 +3,7 @@
 //! Edit this module when a role run is started or its session is selected.
 
 use super::brief::{run_before, session_age, start_brief, start_text};
+use super::pick_host::Picker;
 use super::tool_check;
 use super::*;
 use crate::brief::Owners;
@@ -27,7 +28,7 @@ fn keep_model_note(
     brief: &mut String,
 ) -> Result<(), String> {
     let cheaper = wake_key != wake_model::NORMAL;
-    if !cheaper {
+    if !cheaper || wake_key == wake_model::PICKED_OPUS {
         let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
         *brief = brief.replace(&note, "");
     }
@@ -70,7 +71,7 @@ pub(super) fn note_cheaper(
     text: String,
     wake_key: &str,
 ) -> Result<String, String> {
-    if wake_key == wake_model::NORMAL {
+    if wake_key == wake_model::NORMAL || wake_key == wake_model::PICKED_OPUS {
         return Ok(text);
     }
     let read = |name| crate::briefs::shared(&config.jobs.briefs, name);
@@ -447,6 +448,64 @@ fn held(
     }))
 }
 
+/// Whether the ledger marks words of the owner's on `subject` unread.
+fn owner_words_wait(store: &Store, role: &str, subject: Subject) -> Result<bool, String> {
+    let owners = Owners::fresh(store, role, subject).map_err(|error| error.to_string())?;
+    Ok(!owners.below.is_empty())
+}
+
+/// Whether the session `id` has no conversation to go on from.
+fn session_reset(store: &Store, id: i64) -> Result<bool, String> {
+    let session = store.role_session(id).map_err(|error| error.to_string())?;
+    Ok(session.job.is_none())
+}
+
+/// Places `row` when it has no machine yet, and records why it may not start
+/// now, if it may not. Returns whether it waits.
+fn waits(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    row: &Activation,
+    name: &str,
+    versions: &mut tool_check::Versions,
+    picker: &mut Picker,
+) -> Result<bool, String> {
+    let placed = store.placed(row.id).map_err(|error| error.to_string())?;
+    let no_machine = match placed {
+        Some(_) => None,
+        None => picker
+            .place(store, config, jobs, row, name, versions)
+            .map_err(|error| error.to_string())?,
+    };
+    let hold = match no_machine {
+        Some(why) => Some(super::hold_alert::Hold::new("machine", why)),
+        None => held(store, config, jobs, row, name, versions)?,
+    };
+    store
+        .hold_activation_diagnostic(
+            row.id,
+            hold.as_ref().map(|hold| {
+                (
+                    hold.cause.as_str(),
+                    hold.detail.as_str(),
+                    hold.check_version.as_deref(),
+                )
+            }),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(hold.is_some())
+}
+
+/// Whether `row` runs on the machine `before` ran on: a conversation is kept
+/// on its own, and new work of a role with a list may be placed elsewhere.
+fn same_machine(store: &Store, before: &Activation, row: &Activation) -> bool {
+    match (store.placed(before.id), store.placed(row.id)) {
+        (Ok(Some(before)), Ok(Some(row))) => before.host == row.host,
+        _ => false,
+    }
+}
+
 /// Pin the full pack for command reads and the selected skills for the brief.
 fn pin_skills(
     store: &Store,
@@ -497,6 +556,7 @@ pub(super) fn start(
     jobs: &dyn JobRunner,
     row: &Activation,
     versions: &mut tool_check::Versions,
+    picker: &mut Picker,
 ) -> Result<bool, String> {
     let role = config.role(&row.role);
     let charter_path = role
@@ -548,20 +608,7 @@ pub(super) fn start(
     let choice = wake_model::choose(store, &role, row, subject, sessions, normal)?;
     let (model, mut wake_key) = (choice.model, choice.key);
     let name = model.recorded();
-    let held = held(store, config, jobs, row, &name, versions)?;
-    store
-        .hold_activation_diagnostic(
-            row.id,
-            held.as_ref().map(|hold| {
-                (
-                    hold.cause.as_str(),
-                    hold.detail.as_str(),
-                    hold.check_version.as_deref(),
-                )
-            }),
-        )
-        .map_err(|error| error.to_string())?;
-    if held.is_some() {
+    if waits(store, config, jobs, row, &name, versions, picker)? {
         return Ok(false);
     }
     // Its route is bound only now, so a held run binds none.
@@ -596,11 +643,7 @@ pub(super) fn start(
     // of an `unsettled` end goes by that end's session, which an `improve`
     // run's restart does not share.
     let earlier_reset = match unsettled.as_ref().and_then(|earlier| earlier.session_id) {
-        Some(id) => store
-            .role_session(id)
-            .map_err(|error| error.to_string())?
-            .job
-            .is_none(),
+        Some(id) => session_reset(store, id)?,
         None => false,
     };
     // The session-age rule (`crate::session_age`): another model or
@@ -690,10 +733,7 @@ pub(super) fn start(
     // is a fresh one, which gives them (section 10, The owner's words).
     let words_unread = match &unsettled {
         Some(earlier) if earlier.tokens.unwrap_or(0) == 0 => {
-            !Owners::fresh(store, &row.role, subject)
-                .map_err(|error| error.to_string())?
-                .below
-                .is_empty()
+            owner_words_wait(store, &row.role, subject)?
         }
         _ => false,
     };
@@ -723,6 +763,7 @@ pub(super) fn start(
                 );
             let handle = before.handle.clone().map(JobHandle)?;
             (ended_well
+                && same_machine(store, before, row)
                 && age == Some(Verdict::Resume)
                 && same_model(before.model.as_deref())
                 && jobs.same_harness(&handle, &name)
@@ -743,6 +784,7 @@ pub(super) fn start(
                 && session.reset_at.is_none() =>
         {
             improve_to_adopt(store, config, jobs, &role, standup, &row.role, normal)?
+                .filter(|(run, _)| same_machine(store, run, row))
         }
         _ => None,
     };

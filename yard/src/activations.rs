@@ -14,6 +14,7 @@
 //! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
 //! sections 3, 5, 6, 7 and 8).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ mod helpers;
 mod hold_alert;
 pub(crate) mod host_fit;
 mod moves;
+pub(crate) mod pick_host;
 mod remote;
 mod start;
 #[cfg(test)]
@@ -71,10 +73,12 @@ use start::{activation_spec, note_cheaper, start};
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
-pub(crate) fn tick(
+/// `facts` says how each machine a role lists is now.
+pub(crate) fn tick_on(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
+    facts: &pick_host::Facts,
 ) -> Result<Vec<i64>, StoreError> {
     store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
@@ -121,38 +125,71 @@ pub(crate) fn tick(
     tool_check::old_sign_ins(store, config)?;
     let mut versions = tool_check::Versions::new();
     let mut started = Vec::new();
-    for row in store.startable_activations()? {
-        // A previous launch in this same batch may have tripped the hold.
-        if store.activations_held_on(&store.activation_placement(row.id)?.host)? {
-            continue;
+    let mut picker = pick_host::Picker::new(facts);
+    for row in store.unplaced_activations()? {
+        store.settle_placement(&row)?;
+    }
+    // Work no machine of its role's list can take leaves its capacity to
+    // other work, so each pass that finds some looks again for what may
+    // start without it.
+    let (mut waiting, mut tried) = (BTreeSet::new(), BTreeSet::new());
+    loop {
+        let known = waiting.len();
+        for row in store.startable_besides(&waiting)? {
+            if !tried.insert(row.id) {
+                continue;
+            }
+            // A previous launch in this same batch may have tripped the hold.
+            if let Some(placed) = store.placed(row.id)?
+                && store.activations_held_on(&placed.host)?
+            {
+                continue;
+            }
+            match start(store, config, jobs, &row, &mut versions, &mut picker) {
+                Ok(true) => {
+                    let host = store.activation_placement(row.id)?.host;
+                    if host != config.service.host {
+                        store.clear_remote_activation_holds(&row.role, &host)?;
+                    }
+                    started.push(row.id);
+                }
+                Ok(false) => {
+                    if store.placed(row.id)?.is_none() {
+                        waiting.insert(row.id);
+                    }
+                }
+                // A move asked for during this start holds it, unlaunched.
+                Err(_)
+                    if store.activation(row.id)?.state == ActivationState::Queued
+                        && store.held_by_move(&row)? => {}
+                Err(error) => {
+                    eprintln!("yardd: starting activation A-{}: {error}", row.id);
+                    if let Err(error) = start_failure::record(config, row.id, &error) {
+                        eprintln!("yardd: recording startup error of A-{}: {error}", row.id);
+                    }
+                    // Marked running, the job may have launched though the reply
+                    // was lost: the row stays running, and a later tick finds the
+                    // job by its key, or stops the key before it ends the row
+                    // (contracts.md, rule 11). Before that nothing launched.
+                    if store.activation(row.id)?.state == ActivationState::Queued {
+                        let failed = Exit::Job { succeeded: false };
+                        store.end_activation(
+                            row.id,
+                            failed,
+                            &start_failure::ended(config, row.id),
+                        )?;
+                    }
+                }
+            }
         }
-        match start(store, config, jobs, &row, &mut versions) {
-            Ok(true) => {
-                let host = store.activation_placement(row.id)?.host;
-                if host != config.service.host {
-                    store.clear_remote_activation_holds(&row.role, &host)?;
-                }
-                started.push(row.id);
-            }
-            Ok(false) => {}
-            // A move asked for during this start holds it, unlaunched.
-            Err(_)
-                if store.activation(row.id)?.state == ActivationState::Queued
-                    && store.held_by_move(&row)? => {}
-            Err(error) => {
-                eprintln!("yardd: starting activation A-{}: {error}", row.id);
-                if let Err(error) = start_failure::record(config, row.id, &error) {
-                    eprintln!("yardd: recording startup error of A-{}: {error}", row.id);
-                }
-                // Marked running, the job may have launched though the reply
-                // was lost: the row stays running, and a later tick finds the
-                // job by its key, or stops the key before it ends the row
-                // (contracts.md, rule 11). Before that nothing launched.
-                if store.activation(row.id)?.state == ActivationState::Queued {
-                    let failed = Exit::Job { succeeded: false };
-                    store.end_activation(row.id, failed, &start_failure::ended(config, row.id))?;
-                }
-            }
+        if waiting.len() == known {
+            break;
+        }
+    }
+    // What kept one from a machine earlier is not why it waits now.
+    for row in store.unplaced_activations()? {
+        if !waiting.contains(&row.id) {
+            store.hold_activation(row.id, None)?;
         }
     }
     // Reconcile held remote starts after observing all of this pass's attempts.
@@ -160,6 +197,21 @@ pub(crate) fn tick(
     // After the starts, so a session started now counts as the cache's use.
     warm::pass(store, config, jobs);
     Ok(started)
+}
+
+/// [`tick_on`] with every machine connected, read and of no known system.
+#[cfg(test)]
+pub(crate) fn tick(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+) -> Result<Vec<i64>, StoreError> {
+    let free = host_fit::HostNow {
+        connected: true,
+        unread: false,
+        memory: None,
+    };
+    tick_on(store, config, jobs, &|_| (free.clone(), None))
 }
 
 /// End `row` when it was asked to stop, its job ended, or it ran out of

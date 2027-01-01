@@ -625,7 +625,7 @@ pub(super) fn hit_key(h: &Hit) -> String {
 /// A session hit's row (console-api.md, Search, "A session's row"): the ticket's id and title or
 /// the role's name, the event's kind, when, and the snippet with the found words bold. A press
 /// opens the run's page at the event.
-pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit) -> El {
+pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit, now: i64) -> El {
     let top = match (&h.ticket, &h.role) {
         (Some(t), _) => [Some(t.clone()), h.title.clone()]
             .into_iter()
@@ -667,7 +667,7 @@ pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit) -> El {
                         .truncate(),
                 )
                 .child(
-                    text(super::when(h.at))
+                    text(crate::time::row(h.at, now, super::local))
                         .font(k.ty.small)
                         .color(k.c.text_muted),
                 ),

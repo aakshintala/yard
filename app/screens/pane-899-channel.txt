@@ -32,14 +32,14 @@ tick-75 "" 341 109 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Sent"
 mark-owner "" 36 195 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 46 203 8 12 bg=#e0e0e0 ink=#202020
 - "You" 74 195 24 20 bg=#e0e0e0 ink=#202020
-- "18:20" 105 199 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 141 199 59 12 bg=#e0e0e0 ink=#606060
+- "Sun 18:20" 105 199 51 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 164 199 59 12 bg=#e0e0e0 ink=#606060
 - "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 74 219 790 22 bg=#e0e0e0 ink=#202020
 tick-80 "" 353 228 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:21"
 mark-owner "" 106 250 16 16 bg=#e0e0e0 ink=#202020
 - "Y" 110 252 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 128 252 44 12 bg=#e0e0e0 ink=#2080e0
-- "Last reply 18:40" 178 252 82 12 bg=#e0e0e0 ink=#808080
+- "Last reply Sun 18:40" 178 252 106 12 bg=#e0e0e0 ink=#808080
 - "+1" 670 177 14 20 bg=#e0e0e0 ink=#202020
 - "👍" 710 177 9 20 bg=#e0e0e0 ink=#202020
 - "👀" 745 177 9 20 bg=#e0e0e0 ink=#202020

@@ -17,6 +17,10 @@ pub struct ParkRouting {
     /// Local role runner and each role's configured default placement.
     pub role_host: String,
     pub role_hosts: BTreeMap<String, String>,
+    /// The machines of each role that has a list, in its order: new work is
+    /// placed on one of them by the engine, and no choice by hand names
+    /// another.
+    pub role_lists: BTreeMap<String, Vec<String>>,
     /// Each role and other configured machine, with why the role may not be
     /// placed there (`docs/design/role-machines.md`, section 1).
     pub remote_hosts: BTreeMap<(String, String), Result<(), String>>,
@@ -93,6 +97,7 @@ impl Default for ParkRouting {
             outside_posts: false,
             role_host: String::new(),
             role_hosts: BTreeMap::new(),
+            role_lists: BTreeMap::new(),
             remote_hosts: BTreeMap::new(),
             roles: Vec::new(),
             set_up: Vec::new(),

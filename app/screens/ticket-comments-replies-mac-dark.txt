@@ -67,10 +67,10 @@ ticket-comments-heading "Comments" 340 341 712 23 bg=#000000 ink=#e0e0e0 label="
 mark-owner "" 340 416 28 28 bg=#404040 ink=#e0e0e0
 - "Y" 350 424 8 12 bg=#404040 ink=#e0e0e0
 - "You" 378 416 24 20 bg=#000000 ink=#e0e0e0
-- "08:26" 408 420 30 12 bg=#000000 ink=#c0c0c0
+- "17 Mar 2025" 408 420 64 12 bg=#000000 ink=#c0c0c0
 - "First comment\u{a0}\u{e000}" 378 438 674 22 bg=#000000 ink=#e0e0e0
 - "Design" 378 478 43 20 bg=#000000 ink=#e0e0e0
-- "08:27" 427 482 30 12 bg=#000000 ink=#c0c0c0
+- "17 Mar 2025" 427 482 64 12 bg=#000000 ink=#c0c0c0
 - "Reply 1" 378 500 674 22 bg=#000000 ink=#e0e0e0
 reply "" 358 582 676 51 bg=#000000 ink=#c0c0c0
 reply-model "" 909 643 69 24 bg=#000000 ink=#e0e0e0 label="Model: Auto, effort: Auto"

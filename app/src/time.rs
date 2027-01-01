@@ -50,6 +50,41 @@ pub(crate) fn format_local(t: LocalTime) -> String {
     )
 }
 
+/// A post or row time, grouped by local calendar days rather than elapsed hours.
+pub(crate) fn row(at: i64, now: i64, zone: fn(i64) -> LocalTime) -> String {
+    row_with_cycle(
+        at,
+        now,
+        zone,
+        cfg!(test) || rune::system_hour_cycle().is_24_hour(),
+    )
+}
+
+fn row_with_cycle(at: i64, now: i64, zone: fn(i64) -> LocalTime, hour24: bool) -> String {
+    let t = zone(at);
+    let today = zone(now);
+    let day =
+        |ms: i64, t: LocalTime| (ms.div_euclid(1000) + i64::from(t.offset)).div_euclid(86_400);
+    let date = day(at, t);
+    let age = day(now, today) - date;
+    let hm = if hour24 {
+        format!("{:02}:{:02}", t.hour, t.minute)
+    } else {
+        let hour = (t.hour + 11) % 12 + 1;
+        let period = if t.hour < 12 { "AM" } else { "PM" };
+        format!("{hour}:{:02} {period}", t.minute)
+    };
+    match age {
+        ..=0 => hm,
+        1..=6 => {
+            const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+            format!("{} {hm}", DAYS[date.rem_euclid(7) as usize])
+        }
+        _ if t.year == today.year => format!("{} {hm}", self::date(t)),
+        _ => format!("{} {}", self::date(t), t.year),
+    }
+}
+
 /// The day of a clock reading: "2 Dec".
 pub(crate) fn date(t: LocalTime) -> String {
     format!("{} {}", t.day, MONTHS[(t.month - 1) as usize])
@@ -88,6 +123,27 @@ mod tests {
         assert_eq!(at(119 * min), is("1 h", "1 hour"));
         assert_eq!(at(1439 * min), is("23 h", "23 hours"));
         assert_eq!(at(3 * 1440 * min + min), is("3 d", "3 days"));
+    }
+
+    #[test]
+    fn row_times_follow_local_calendar_boundaries() {
+        let utc = |at| LocalTime::at_offset(at, 0);
+        // 2027-01-08 00:01 UTC.
+        let now = 1_799_366_460_000;
+        assert_eq!(row(now, now, utc), "00:01");
+        assert_eq!(row_with_cycle(now, now, utc, false), "12:01 AM");
+        assert_eq!(
+            row_with_cycle(now - 120_000, now, utc, false),
+            "Thu 11:59 PM"
+        );
+        assert_eq!(row(now - 120_000, now, utc), "Thu 23:59");
+        assert_eq!(row(now - 6 * 86_400_000, now, utc), "Sat 00:01");
+        assert_eq!(row(now - 7 * 86_400_000, now, utc), "1 Jan 00:01");
+        assert_eq!(row(now - 8 * 86_400_000, now, utc), "31 Dec 2026");
+        let new_year = 1_798_761_660_000; // 2027-01-01 00:01 UTC
+        assert_eq!(row(new_year - 120_000, new_year, utc), "Thu 23:59");
+        let east = |at| LocalTime::at_offset(at, 3600);
+        assert_eq!(row(new_year - 120_000, new_year, east), "00:59");
     }
 
     #[test]

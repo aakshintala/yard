@@ -1635,6 +1635,7 @@ mod cargo_tests;
 mod memory;
 mod rented;
 mod role_machines;
+pub(super) use role_machines::new_work;
 mod role_tools;
 mod roles;
 mod sleep;

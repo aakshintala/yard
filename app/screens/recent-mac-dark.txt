@@ -57,23 +57,23 @@ recent-list "" 300 89 792 623 bg=#000000 ink=#e0e0e0
 mark-owner "" 316 107 36 36 bg=#404040 ink=#e0e0e0
 - "Y" 330 119 8 12 bg=#404040 ink=#e0e0e0
 - "You" 362 107 23 20 bg=#000000 ink=#e0e0e0
-- "in #design" 389 112 620 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1013 112 62 12 bg=#000000 ink=#c0c0c0
+- "in #design" 389 112 653 12 bg=#000000 ink=#e0e0e0
+- "12:48" 1047 112 28 12 bg=#000000 ink=#c0c0c0
 unread-latest-14 "Channel reply" 362 133 713 20 bg=#000000 ink=#e0e0e0
 - "Replying to: Channel reply" 362 159 713 12 bg=#000000 ink=#e0e0e0
 - "Flywheel" 362 208 56 20 bg=#000000 ink=#e0e0e0
-- "in General" 422 213 588 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1013 213 62 12 bg=#000000 ink=#c0c0c0
+- "in General" 422 213 621 12 bg=#000000 ink=#e0e0e0
+- "12:48" 1047 213 28 12 bg=#000000 ink=#c0c0c0
 unread-latest-13 "General message" 362 234 713 20 bg=#000000 ink=#e0e0e0
 - "Replying to: General message" 362 260 713 12 bg=#000000 ink=#e0e0e0
 - "Flywheel" 362 309 55 20 bg=#000000 ink=#e0e0e0
-- "Direct" 421 314 588 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1013 314 62 12 bg=#000000 ink=#c0c0c0
+- "Direct" 421 314 622 12 bg=#000000 ink=#e0e0e0
+- "12:48" 1047 314 28 12 bg=#000000 ink=#c0c0c0
 - "Direct reply" 362 335 713 20 bg=#000000 ink=#e0e0e0
 - "Replying to: Direct reply" 362 361 713 12 bg=#000000 ink=#e0e0e0
 mark-owner "" 316 410 36 36 bg=#404040 ink=#e0e0e0
 - "Y" 330 422 8 12 bg=#404040 ink=#e0e0e0
 - "You" 362 410 23 20 bg=#000000 ink=#e0e0e0
-- "Direct" 389 415 620 12 bg=#000000 ink=#e0e0e0
-- "2 Dec 12:48" 1013 415 62 12 bg=#000000 ink=#c0c0c0
+- "Direct" 389 415 653 12 bg=#000000 ink=#e0e0e0
+- "12:48" 1047 415 28 12 bg=#000000 ink=#c0c0c0
 - "Direct message" 362 436 713 20 bg=#000000 ink=#e0e0e0

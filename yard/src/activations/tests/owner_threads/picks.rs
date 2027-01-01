@@ -10,6 +10,116 @@ fn pick(h: &Harness, root: i64, model: &str, effort: &str) {
 }
 
 #[test]
+fn fiber_to_picked_opus_and_back_starts_fresh_without_cheaper_notes() {
+    let mut h = threads();
+    role(&mut h).model = Some(
+        toml::from_str("model = 'fiber/codex/test'\nfamily = 'openai'\neffort = 'medium'").unwrap(),
+    );
+    role(&mut h).owner_threads = Some(toml::from_str("start = 'model'\nopus = { model = 'claude-opus-test', family = 'anthropic', effort = 'low' }").unwrap());
+    h.jobs.resumable();
+    let root = h.post(OWNER, ROLE, PostKind::Post, None);
+    let first = started(&h, "fiber/codex/test");
+    let prior = answer(&mut h, first, root);
+    settle(&h, first);
+    pick(&h, root, "opus", "high");
+    h.post(OWNER, ROLE, PostKind::Post, Some(root));
+    let opus = started(&h, "claude-opus-test");
+    assert_eq!(h.row(opus).model.as_deref(), Some("claude-opus-test:high"));
+    assert!(!h.row(opus).resumed);
+    assert!(brief(&h).contains(&format!("P-{prior}")));
+    assert!(!brief(&h).contains("The owner picked this model"));
+    let (restored, _, _) = crate::activations::restore(&h.store, &h.config, opus).unwrap();
+    assert!(!restored.contains("The owner picked this model"));
+    assert!(h.store.hand_up_activation(opus, "A ruling.").is_err());
+    let opus_post = answer(&mut h, opus, root);
+    settle(&h, opus);
+    pick(&h, root, "auto", "auto");
+    h.post(OWNER, ROLE, PostKind::Post, Some(root));
+    let again = started(&h, "fiber/codex/test");
+    assert!(!h.row(again).resumed);
+    assert!(brief(&h).contains(&format!("P-{opus_post}")));
+    settle(&h, again);
+}
+
+#[test]
+fn start_opus_uses_the_entry_when_configured() {
+    let mut h = threads();
+    role(&mut h).model =
+        Some(toml::from_str("model = 'fiber/codex/test'\nfamily = 'openai'").unwrap());
+    role(&mut h).owner_threads = Some(
+        toml::from_str(
+            "start = 'opus'\nopus = { model = 'claude-opus-test', family = 'anthropic' }",
+        )
+        .unwrap(),
+    );
+    h.post(OWNER, ROLE, PostKind::Post, None);
+    let id = started(&h, "claude-opus-test");
+    settle(&h, id);
+}
+
+#[test]
+fn a_message_switches_a_running_fiber_thread_to_opus_and_back() {
+    let mut h = threads();
+    role(&mut h).model =
+        Some(toml::from_str("model = 'fiber/codex/test'\nfamily = 'openai'").unwrap());
+    role(&mut h).owner_threads = Some(
+        toml::from_str(
+            "start = 'model'\nopus = { model = 'claude-opus-test', family = 'anthropic' }",
+        )
+        .unwrap(),
+    );
+    h.jobs.resumable();
+    let root = h.post(OWNER, ROLE, PostKind::Post, None);
+    let mut run = started(&h, "fiber/codex/test");
+    for (pick, model) in [("opus", "claude-opus-test"), ("auto", "fiber/codex/test")] {
+        h.store.with_pick(Some(pick.into()), None, || {
+            h.post(OWNER, ROLE, PostKind::Post, Some(root))
+        });
+        let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+        assert!(
+            crate::sends::as_sent(&h.config.jobs.briefs, &send.text)
+                .contains("a following run takes this")
+        );
+        h.store.answer_send(send.id, harness::Sent::Sent).unwrap();
+        settle(&h, run);
+        run = started(&h, model);
+        assert!(!h.row(run).resumed);
+    }
+    settle(&h, run);
+}
+
+#[test]
+fn stored_opus_without_an_entry_still_runs_the_fiber_model() {
+    let mut h = threads();
+    role(&mut h).model =
+        Some(toml::from_str("model = 'fiber/codex/test'\nfamily = 'openai'").unwrap());
+    role(&mut h).owner_threads = Some(toml::from_str("start = 'model'").unwrap());
+    let root = h.store.with_pick(Some("opus".into()), None, || {
+        h.post(OWNER, ROLE, PostKind::Post, None)
+    });
+    let id = started(&h, "fiber/codex/test");
+    let role = h.config.role(ROLE);
+    let normal = role
+        .model
+        .as_ref()
+        .unwrap()
+        .get(crate::types::Tier::Normal)
+        .first()
+        .unwrap();
+    let next = crate::activations::next_thread_model(
+        &h.store,
+        &role,
+        ROLE,
+        root,
+        h.row(id).session_id,
+        normal,
+    )
+    .unwrap();
+    assert_eq!(next.model, "fiber/codex/test");
+    settle(&h, id);
+}
+
+#[test]
 fn ticket_comment_runs_take_the_recorded_threads_model_and_effort() {
     for recorded in [false, true] {
         let mut h = threads();

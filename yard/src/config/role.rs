@@ -170,6 +170,13 @@ pub(crate) struct Role {
     /// Default execution machine; absent means `[service] host`.
     #[serde(default)]
     pub(crate) host: Option<String>,
+    /// The machines new work may be placed on, first choice first, instead
+    /// of `host` (role-machines.md section 1).
+    #[serde(default)]
+    pub(crate) hosts: Option<Vec<String>>,
+    /// The system a machine of `hosts` must report.
+    #[serde(default, deserialize_with = "role_hosts::needs")]
+    pub(crate) needs: Vec<HostKind>,
     /// The account this role's sessions and plain helpers run in, through
     /// that account's own runner. Unset preserves the local shared account.
     #[serde(default)]
@@ -305,15 +312,20 @@ pub(crate) struct OwnerThreads {
     pub(crate) start: String,
     pub(crate) haiku: Option<Step>,
     pub(crate) sonnet: Option<Step>,
+    pub(crate) opus: Option<Step>,
     /// Cache lifetime for covered owner threads, independent of wake cache.
     pub(crate) prompt_cache: Option<String>,
 }
 
 impl OwnerThreads {
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&'static str, &Step)> {
-        [("haiku", &self.haiku), ("sonnet", &self.sonnet)]
-            .into_iter()
-            .filter_map(|(key, step)| step.as_ref().map(|step| (key, step)))
+        [
+            ("haiku", &self.haiku),
+            ("sonnet", &self.sonnet),
+            ("opus", &self.opus),
+        ]
+        .into_iter()
+        .filter_map(|(key, step)| step.as_ref().map(|step| (key, step)))
     }
 }
 
@@ -414,6 +426,8 @@ impl Default for Role {
             keep_cache_warm_minutes: None,
             wake_cache: WakeCache::default(),
             host: None,
+            hosts: None,
+            needs: Vec::new(),
             account: None,
             runner: None,
             machines: BTreeMap::new(),
@@ -589,7 +603,22 @@ impl Role {
                     "[roles.{name}] owner_threads.prompt_cache is {value:?}: it is \"5m\" or \"1h\""
                 ));
             }
-            if owner.start != "opus" && !owner.entries().any(|(key, _)| key == owner.start) {
+            if owner.opus.is_some()
+                && self.model.as_ref().is_some_and(|step| {
+                    Tier::ALL
+                        .iter()
+                        .flat_map(|tier| step.get(*tier))
+                        .any(|model| model.model.starts_with("claude-"))
+                })
+            {
+                return Err(format!(
+                    "[roles.{name}] owner_threads.opus is not allowed when model is Claude"
+                ));
+            }
+            if owner.start != "opus"
+                && owner.start != "model"
+                && !owner.entries().any(|(key, _)| key == owner.start)
+            {
                 return Err(format!(
                     "[roles.{name}] owner_threads.start {:?} has no entry",
                     owner.start
@@ -640,6 +669,7 @@ impl Role {
                 "[roles.{name}] account is {account:?}: it is the name of a user of this host"
             ));
         }
+        self.check_hosts(name)?;
         for (host, machine) in &self.machines {
             machine
                 .check()

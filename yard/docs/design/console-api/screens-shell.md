@@ -37,7 +37,7 @@ Days are calendar days in the device's time zone, never a count of hours.
 | Today | "04:10" |
 | One to six calendar days before today | The weekday and the time, "Fri 04:10" |
 | Seven or more calendar days before today, in this calendar year | The date and the time, "28 Nov 04:10" |
-| A day in an earlier calendar year | The date with the year and no time, "28 Nov 2025" |
+| Seven or more calendar days before today, in an earlier calendar year | The date with the year and no time, "28 Nov 2025" |
 
 The month is its three-letter English name and the day has no leading zero.
 A post from this weekday last week is seven days old and so reads as a date, never as a bare weekday.

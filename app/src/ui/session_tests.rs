@@ -235,6 +235,10 @@ fn searched(
 #[test]
 fn the_sessions_chip_searches_only_sessions_and_a_hit_opens_its_run_at_the_event() {
     let fake = Arc::new(Fake::console());
+    let mut hits: serde_json::Value =
+        serde_json::from_str(crate::fixtures::sessions::SEARCH).unwrap();
+    hits["hits"][0]["at"] = crate::ui_tests::NOW.into();
+    fake.serve("/api/sessions/search?q=parser", hits.to_string());
     let mut rt = searched(&fake, PHONE, true, Some("pick-kind-3"), "parser");
     assert!(shows(&rt, "Kind: Sessions"), "{:?}", texts(&rt));
     assert!(
@@ -251,6 +255,13 @@ fn the_sessions_chip_searches_only_sessions_and_a_hit_opens_its_run_at_the_event
         assert!(has(&rt, key), "no {key}");
     }
     assert!(shows(&rt, "Surveyor"), "{:?}", texts(&rt));
+    let times: Vec<_> = rt
+        .elements()
+        .iter()
+        .filter(|e| e.path.contains("result-s14-1/"))
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(times.iter().any(|t| t == "12:00"), "{times:?}");
 
     rt.click("result-s12-2");
     rt.frame(1.0 / 60.0);

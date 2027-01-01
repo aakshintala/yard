@@ -52,8 +52,8 @@ recent-filter-needs "" 507 40 80 44 bg=#e0e0e0 ink=#202020 label="Needs you"
 - "Needs you" 519 56 56 12 bg=#e0e0e0 ink=#202020
 recent-unread-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
 - "Surveyor" 362 107 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 422 112 687 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 1113 112 62 12 bg=#e0e0e0 ink=#808080
+- "in #console" 422 112 720 12 bg=#e0e0e0 ink=#606060
+- "13:43" 1147 112 28 12 bg=#e0e0e0 ink=#808080
 - "A line." 362 133 813 20 bg=#e0e0e0 ink=#202020
 - "Replying to: Row 40" 362 159 813 12 bg=#e0e0e0 ink=#202020
 - "Mark unread" 760 147 78 16 bg=#e0e0e0 ink=#202020

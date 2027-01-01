@@ -29,6 +29,7 @@ mod owner_messages;
 mod owner_threads;
 mod pass;
 mod patient_sweeps;
+mod pick_host;
 mod post_edits;
 mod prompt_cache;
 mod reminders;

@@ -288,6 +288,18 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
         .map_err(|error| error.to_string())?
         .wake_model;
     // Which note a cheaper run has: an owner's thread adds to the plain one.
+    let picks = store.run_picks(id).map_err(|error| error.to_string())?;
+    let picked_opus = picks.as_ref().is_some_and(|picks| {
+        picks.picked
+            && picks
+                .normal
+                .as_ref()
+                .is_some_and(|normal| normal != &picks.opus)
+            && row.model.as_deref().is_some_and(|model| {
+                crate::ports::job_runner::live::model_id(model)
+                    == crate::ports::job_runner::live::model_id(&picks.opus)
+            })
+    });
     let wake_key = match (
         cheaper,
         store
@@ -295,6 +307,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
             .map_err(|error| error.to_string())?,
     ) {
         (false, _) => wake_model::NORMAL,
+        (true, Some(_)) if picked_opus => wake_model::PICKED_OPUS,
         (true, Some(_))
             if store
                 .run_picks(id)

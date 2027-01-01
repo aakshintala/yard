@@ -150,9 +150,14 @@ impl Dispatcher {
             .activation_jobs()
             .map_err(|error| error.to_string())
             .and_then(|jobs| match activating {
-                true => crate::activations::tick(&self.store, &self.config, &*jobs)
-                    .map(drop)
-                    .map_err(|error| error.to_string()),
+                true => crate::activations::tick_on(&self.store, &self.config, &*jobs, &|host| {
+                    (
+                        super::hosts::role_host_now(&self.config, &self.shared, host),
+                        super::kinds::host_kind(&self.config, &self.shared, host),
+                    )
+                })
+                .map(drop)
+                .map_err(|error| error.to_string()),
                 false => crate::activations::poll_caller_helpers(&self.store, &*jobs),
             });
         if let Err(error) = result {

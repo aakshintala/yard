@@ -39,11 +39,12 @@
 - `[roles.<name>.owner_threads]` also accepts optional `prompt_cache`, `5m` or `1h`; invalid values fail config load.
   It overrides wake cache for covered threads on each model and those sessions use the harness TTL for size-independent resume, including after a recorded `5m` run.
   Absent the key, existing cache and session-age rules apply.
-- `[roles.<name>.owner_threads]` (roles.md section 1): optional, with required `start` (`opus`, or a supplied `haiku` or `sonnet`) and those two optional model steps.
-  `opus` names the role's own model and cannot be an entry.
+- `[roles.<name>.owner_threads]` (roles.md section 1): optional, with required `start` (`model`, `opus`, or a supplied `haiku` or `sonnet`) and optional `haiku`, `sonnet` and `opus` model steps.
+  `model` names the role's own model; `opus` names its entry when present, otherwise the role's own model.
+  An `opus` entry is refused when the role's model is Claude.
   Unknown keys, missing start entries, non-Claude names (not beginning `claude-`), and entries refused as role models fail config load.
   It is independent of `wake_models`.
-  It picks the model of the owner's own threads (roles.md section 10, "Owner threads"); migration `202612261300_owner_threads` keeps a run's thread in `activations.owner_thread` (the root post) with the role's `model` then in `owner_normal`, and such a session's `wake_key` is `owner.haiku` or `owner.sonnet`.
+  It picks the model of the owner's own threads (roles.md section 10, "Owner threads"); migration `202612261300_owner_threads` keeps a run's thread in `activations.owner_thread` (the root post) with the role's `model` then in `owner_normal`, and such a session's `wake_key` names its owner-thread entry.
 - The owner's thread picks (console-api.md, "Model picks"; migration `202612272141_thread_picks`).
   `thread_picks` holds one row for each thread root the owner set a pick on: `model` and `effort`, each `auto` until set.
   Run selection reads it (roles.md section 10, "The owner's pick").
@@ -236,7 +237,9 @@
   A host that runs in process takes it in `[hosts.<name>]`.
 - `[hosts.<name>] ci_released` (default half the host's lane cap in effect, rounded down), for any host, a worker's too: the most of its tickets that may wait on GitHub's checks without a lane; 0 lets none give its lane up (`docs/design/worker.md`, section 6a).
 - `[hosts.<name>] role_sessions` (default none: no cap), for any host, a worker's too: the most role sessions that may run on it at once, all roles together; 0 lets none start.
-  Only the assessment in `roles.md`, "Whether a machine can take a role session", reads it: no placement or start obeys it yet (`docs/design/role-machines.md`, section 8).
+  Only the placing of new work of a role with a `hosts` list obeys it (`docs/design/role-machines.md`, section 8).
+- `[roles.<name>] hosts` (default none) is the ordered list of hosts the role's new work may be placed on, in place of `host`; `needs` (default none) is the system each must report, `linux` or `macos`.
+  `docs/design/role-machines.md`, section 1, "A list of machines", has what load refuses.
 - `yard config reload` (admin only, under every `enforce` value; it needs `yardd`; `docs/design/settings.md`) makes `yardd` read its config file again and puts it in force in one step.
   The file is loaded and given a start's checks (the places it names, its key credentials, its worker tokens, review trust); a failure is printed and changes nothing.
   A file that changes `database`, `[service] socket`, `[service] worker_listen`, `[console] listen` or `[console] time_zone`, or that adds or removes the whole `[github]` table (named `github`; this comes before the key checks), is refused, naming the key and saying a restart is needed.

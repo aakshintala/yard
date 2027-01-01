@@ -343,10 +343,15 @@ impl Config {
                     (
                         name.clone(),
                         self.role(name)
-                            .host
-                            .unwrap_or_else(|| self.service.host.clone()),
+                            .first_host()
+                            .unwrap_or(&self.service.host)
+                            .to_string(),
                     )
                 })
+                .collect(),
+            role_lists: roles
+                .iter()
+                .filter_map(|name| Some((name.clone(), self.role(name).hosts?)))
                 .collect(),
             set_up: self
                 .roles
@@ -1164,12 +1169,17 @@ impl Config {
                     )));
                 }
             }
-            if let Some(host) = &role.host
-                && !config.hosts.contains_key(host)
+            for (key, host) in role
+                .host
+                .iter()
+                .map(|host| ("host", host))
+                .chain(role.hosts.iter().flatten().map(|host| ("hosts", host)))
             {
-                return Err(serde::de::Error::custom(format!(
-                    "[roles.{name}] host {host:?} names no configured host"
-                )));
+                if !config.hosts.contains_key(host) {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles.{name}] {key} {host:?} names no configured host"
+                    )));
+                }
             }
             let role_part = config
                 .shared_charters
@@ -1421,11 +1431,17 @@ impl Config {
         super::role_tools::check(&config, &super::role_tools::declared)
             .map_err(serde::de::Error::custom)?;
         for (name, role) in config.roles.iter().flatten() {
-            if let Some(host) = &role.host
-                && host != &config.service.host
-                && let Some(why) = config.remote_role_refusal(name, host)
-            {
-                return Err(serde::de::Error::custom(format!("[roles.{name}] {why}")));
+            for host in role.host.iter().chain(role.hosts.iter().flatten()) {
+                // What another machine runs is known once its worker reports it.
+                let why = if host == &config.service.host {
+                    role.unmet_need(HostKind::of(own_os()))
+                        .map(|why| format!("hosts {host:?}: {why}"))
+                } else {
+                    config.remote_role_refusal(name, host)
+                };
+                if let Some(why) = why {
+                    return Err(serde::de::Error::custom(format!("[roles.{name}] {why}")));
+                }
             }
         }
         if config.identity.enforce == Enforce::On && in_process {

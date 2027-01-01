@@ -5,6 +5,22 @@ use crate::config::Config;
 use crate::values::host_names::shown_host;
 use serde_json::Value;
 
+/// The words for where a role's new work goes, from its `machines` read:
+/// its default machine or its list; `None` when the read has neither.
+pub(in crate::cli) fn new_work(machines: &Value) -> Option<String> {
+    if let Some(list) = machines["hosts"].as_array() {
+        let hosts = list.iter().filter_map(Value::as_str).map(str::to_string);
+        return Some(listed(hosts));
+    }
+    let host = machines["default_host"].as_str()?;
+    Some(format!("default {host}"))
+}
+
+fn listed(hosts: impl Iterator<Item = String>) -> String {
+    let hosts: Vec<String> = hosts.collect();
+    format!("new work on the first free of {}", hosts.join(", "))
+}
+
 pub(super) fn lines(
     config: &Config,
     status: &Result<Value, String>,
@@ -34,10 +50,12 @@ pub(super) fn lines(
             .ok()
             .and_then(|s| s["role_machines"].as_array())
             .and_then(|roles| roles.iter().find(|r| r["role"] == name));
-        let selected = saved
-            .and_then(|r| r["machines"]["default_host"].as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| shown_host(configured));
+        let machines = saved
+            .and_then(|r| new_work(&r["machines"]))
+            .unwrap_or_else(|| match &settings.hosts {
+                Some(list) => listed(list.iter().map(|host| shown_host(host))),
+                None => format!("default {}", shown_host(configured)),
+            });
         for machine in config
             .host_order()
             .into_iter()
@@ -64,7 +82,7 @@ pub(super) fn lines(
             } else {
                 "legacy shared account".to_string()
             };
-            lines.push(format!("role {name}, machine {}: default {selected}; {connected}; startup {hold}; mapping {mapping}; harness readiness unknown (use the account tool checks; connectivity is not readiness)", shown_host(machine)));
+            lines.push(format!("role {name}, machine {}: {machines}; {connected}; startup {hold}; mapping {mapping}; harness readiness unknown (use the account tool checks; connectivity is not readiness)", shown_host(machine)));
             if let Some(remedy) = reading.and_then(|r| r["role_hold"]["remedy"].as_str()) {
                 lines.push(format!("  remedy: {remedy}"));
             }
@@ -122,6 +140,10 @@ mod tests {
         assert!(text.contains("remedy: resume this machine"));
         assert!(!text.contains("running"));
         assert!(text.contains("Claude sign-in was made 2026-12-01, 31 days ago"));
+        let status = Ok(json!({"role_machines": [{"role": "flywheel",
+            "machines": {"default_host": null, "hosts": ["box", "mac"]}}]}));
+        let text = lines(&config, &status, Some("flywheel"), Some(host)).unwrap();
+        assert!(text[0].contains(": new work on the first free of box, mac; unknown;"));
         assert!(lines(&config, &status, Some("missing"), None).is_err());
         assert!(lines(&config, &status, None, Some("missing")).is_err());
     }

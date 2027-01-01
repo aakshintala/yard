@@ -105,7 +105,14 @@ fn standing(m: &InThread, choices: &[Choice]) -> (String, bool, bool) {
         .as_ref()
         .or(m.selected_host.as_ref())
         .cloned()
-        .unwrap_or_else(|| "unknown".into());
+        .unwrap_or_else(|| {
+            if m.hosts.is_empty() {
+                "unknown"
+            } else {
+                "not placed yet"
+            }
+            .into()
+        });
     let unheard = |s: &Machines| {
         s.state.as_deref() == Some("unknown")
             && s.blocking_reason

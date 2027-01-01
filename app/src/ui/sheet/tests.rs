@@ -1124,4 +1124,15 @@ fn the_sheet_shows_the_default_the_placements_and_where_each_activation_runs() {
     ] {
         assert!(words.iter().any(|w| w == line), "{line}: {words:?}");
     }
+
+    role["machines"]["default_host"] = serde_json::Value::Null;
+    role["machines"]["hosts"] = serde_json::json!(["box", "mac"]);
+    fake.serve("/api/roles/flywheel", role.to_string());
+    let words = texts(&sheet(&fake, "flywheel"));
+    let list = "New work: first free of box, mac";
+    assert!(words.iter().any(|w| w == list), "{words:?}");
+    assert!(
+        !words.iter().any(|w| w.contains("Default machine")),
+        "{words:?}"
+    );
 }

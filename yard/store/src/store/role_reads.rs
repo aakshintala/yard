@@ -81,6 +81,14 @@ impl Store {
                 Some("startup failure hold; use yard activation resume --host"),
             ),
             ActivationState::Queued if row.held.is_some() => ("blocked", row.held.as_deref()),
+            ActivationState::Queued
+                if host.is_none() && self.routing.role_lists.contains_key(&row.role) =>
+            {
+                (
+                    "queued",
+                    Some("no machine chosen yet: one of the role's hosts takes it when it starts"),
+                )
+            }
             ActivationState::Queued if remote && !connected => (
                 "waiting for machine",
                 Some("machine unreachable; no fallback host is chosen"),
@@ -190,10 +198,22 @@ impl Store {
             let row = self.activation(id)?;
             Ok(json!({"activation": id, "subject": row.subject, "machines": self.activation_machines(&row)?}))
         }).collect::<Result<Vec<_>, StoreError>>()?;
-        Ok(
-            json!({"default_host": shown_host(&self.role_default_host(role)?),
-            "placements": placements, "active": active}),
-        )
+        let mut value = json!({"placements": placements, "active": active});
+        self.add_new_work_hosts(role, &mut value)?;
+        Ok(value)
+    }
+
+    /// Where `role`'s new work goes: `default_host`, or for a role with a list
+    /// a null one and the list as `hosts`, since no one machine is its default.
+    fn add_new_work_hosts(&self, role: &str, value: &mut Value) -> Result<(), StoreError> {
+        match self.routing.role_lists.get(role) {
+            Some(list) => {
+                value["default_host"] = Value::Null;
+                value["hosts"] = list.iter().map(|host| shown_host(host)).collect();
+            }
+            None => value["default_host"] = json!(shown_host(&self.role_default_host(role)?)),
+        }
+        Ok(())
     }
 
     /// Recent jobs, bounded in SQL; explicit helper placements win over the
@@ -389,8 +409,8 @@ impl Store {
         Ok(json!({"roles": roles, "helpers": helpers}))
     }
 
-    /// Everything that still ties one role to one machine: its default, its
-    /// queued and running sessions, open helpers, threads placed there (idle
+    /// Everything that still ties one role to one machine: its default, or its
+    /// place in the role's list (a role with a list has no default), its queued and running sessions, open helpers, threads placed there (idle
     /// ones too), moves to or from it and jobs lost there.
     pub fn role_work_on(&self, role: &str, host: &str) -> Result<Value, StoreError> {
         let mut sessions = Vec::new();
@@ -438,8 +458,12 @@ impl Store {
             "SELECT l.key FROM role_lost_jobs l JOIN role_moves m ON m.id = l.move
              WHERE l.reconciled_at IS NULL AND m.role = ?1 AND m.from_host = ?2 ORDER BY l.key",
         )?;
+        let (default, listed) = match self.routing.role_lists.get(role) {
+            Some(list) => (false, list.iter().any(|listed| listed == host)),
+            None => (self.role_default_host(role)? == host, false),
+        };
         Ok(
-            json!({"default": self.role_default_host(role)? == host, "sessions": sessions,
+            json!({"default": default, "listed": listed, "sessions": sessions,
             "helpers": helpers, "threads": threads, "moves": moves, "lost": lost}),
         )
     }
@@ -472,10 +496,12 @@ impl Store {
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
                 )
                 .optional()?;
-            let selected = placement
-                .as_ref()
-                .map(|p| p.0.clone())
-                .unwrap_or(self.role_default_host(role)?);
+            // New work of a role with a list has no machine until it starts.
+            let selected = match &placement {
+                Some(placement) => Some(placement.0.clone()),
+                None if self.routing.role_lists.contains_key(*role) => None,
+                None => Some(self.role_default_host(role)?),
+            };
             let subject_ids = self.conn.prepare(
                 "SELECT id FROM activations WHERE role = ?1 AND state IN ('queued', 'running')
                  AND subject_kind IN ('topic', 'post')
@@ -489,12 +515,12 @@ impl Store {
                     Ok(json!({"activation": id, "machines": self.activation_machines(&row)?}))
                 })
                 .collect::<Result<Vec<_>, StoreError>>()?;
-            values.push(
-                json!({"role": role, "default_host": shown_host(&self.role_default_host(role)?),
+            let mut value = json!({"role": role,
                 "saved_override": placement.as_ref().map(|p| shown_host(&p.0)),
-                "selected_host": shown_host(&selected), "generation": placement.map(|p| p.1),
-                "sessions": sessions}),
-            );
+                "selected_host": selected.as_deref().map(shown_host), "generation": placement.map(|p| p.1),
+                "sessions": sessions});
+            self.add_new_work_hosts(role, &mut value)?;
+            values.push(value);
         }
         Ok(json!(values))
     }

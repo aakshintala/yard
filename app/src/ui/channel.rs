@@ -23,7 +23,7 @@ use crate::client::nav::Nav;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::client::works::Change;
-use entry::{day, hm};
+use entry::day;
 
 pub(in crate::ui) use unread::{dwell, nav_landed, seek};
 

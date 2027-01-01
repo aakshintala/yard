@@ -267,7 +267,9 @@ fn alert_batch_answered_after_startable_read_does_not_launch() {
     let [row] = h.store.startable_activations().unwrap().try_into().unwrap();
     h.post(ROLE, "", PostKind::Post, Some(post));
     let versions = &mut Default::default();
-    assert!(!start(&h.store, &h.config, &h.jobs, &row, versions).unwrap());
+    let free = |_: &str| unreachable!("the run has its machine");
+    let picker = &mut crate::activations::pick_host::Picker::new(&free);
+    assert!(!start(&h.store, &h.config, &h.jobs, &row, versions, picker).unwrap());
     assert!(h.jobs.started().is_empty());
     assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
 }

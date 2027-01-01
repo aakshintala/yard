@@ -78,7 +78,8 @@ pub struct FakeJobRunner {
     /// What its runner on another machine says of a tool.
     target: RefCell<Option<TargetTool>>,
     /// Why that runner cannot be asked, when it cannot.
-    unaskable: RefCell<Option<String>>,
+    /// The end of the keys that fail, `""` for every key, and why.
+    unaskable: RefCell<Option<(String, String)>>,
     /// What that runner says of a tool's check, and each attempt asked for:
     /// the tool, the version and the attempt's name.
     target_check: RefCell<Option<Result<TargetCheck, String>>>,
@@ -521,7 +522,13 @@ impl FakeJobRunner {
     /// Make every ask of another machine's runner fail with `why`.
     #[cfg(test)]
     pub(crate) fn unaskable(&self, why: &str) {
-        *self.unaskable.borrow_mut() = Some(why.to_string());
+        self.unaskable_by("", why);
+    }
+
+    /// [`FakeJobRunner::unaskable`] for the keys that end in `end` alone.
+    #[cfg(test)]
+    pub(crate) fn unaskable_by(&self, end: &str, why: &str) {
+        *self.unaskable.borrow_mut() = Some((end.to_string(), why.to_string()));
     }
 
     /// Make another machine's runner answer every ask about a check with
@@ -896,13 +903,13 @@ impl JobRunner for FakeJobRunner {
         }
     }
 
-    fn target_tool(&self, _: &str, _: &str, _: &str) -> Result<Option<TargetTool>, PortError> {
+    fn target_tool(&self, key: &str, _: &str, _: &str) -> Result<Option<TargetTool>, PortError> {
         match self.unaskable.borrow().clone() {
-            Some(message) => Err(PortError::Failed {
+            Some((end, message)) if key.ends_with(&end) => Err(PortError::Failed {
                 port: "job runner",
                 message,
             }),
-            None => Ok(self.target.borrow().clone()),
+            _ => Ok(self.target.borrow().clone()),
         }
     }
 

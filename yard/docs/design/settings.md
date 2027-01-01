@@ -295,7 +295,7 @@ The worker rereads its two ceilings on a signal (worker.md); every other key tak
 |---|---|
 | `test_slots`, `test_slot_threads` | `[hosts.<name>]` only, for any host, a worker's too: ci-throughput.md section 5 and worker.md section 6. A host with `test_slots = 0` (default) does not split its checks |
 | `ci_released` | `[hosts.<name>]` only, for any host, a worker's too: worker.md section 6a. The most tickets waiting on GitHub's checks without a lane; default half the lane cap in effect, 0 for none |
-| `role_sessions` | `[hosts.<name>]` only, for any host, a worker's too: role-machines.md section 8. The most role sessions running on the host at once; default no cap. Nothing obeys it yet |
+| `role_sessions` | `[hosts.<name>]` only, for any host, a worker's too: role-machines.md section 8. The most role sessions running on the host at once; default no cap. Only new work of a role with a `hosts` list obeys it |
 | `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings; until that command exists, `yard status` does |
 
 ## Pause outlives a restart
