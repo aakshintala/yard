@@ -46,7 +46,7 @@ channel-list "" 301 89 318 408 bg=#e0e0e0 ink=#202020
 - "Yard" 355 249 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 397 253 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 253 28 12 bg=#e0e0e0 ink=#808080
-- "to you" 501 253 32 12 bg=#e0e0e0 ink=#606060
+- "@ you" 501 253 33 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 273 248 67 bg=#e0e0e0 ink=#202020
 - "F" 370 350 6 12 bg=#e0e0e0 ink=#202020
 - "Y" 413 350 8 12 bg=#e0e0e0 ink=#202020
@@ -57,7 +57,7 @@ mark-owner "" 317 384 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 392 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 384 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 388 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor, flywheel" 423 388 108 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor, flywheel" 423 388 109 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 408 248 45 bg=#e0e0e0 ink=#202020
 tick-70 "" 452 439 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 - "F" 370 463 6 12 bg=#e0e0e0 ink=#202020
@@ -93,7 +93,7 @@ mark-owner "" 644 270 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 654 278 8 12 bg=#e0e0e0 ink=#202020
 - "You" 682 270 24 20 bg=#e0e0e0 ink=#202020
 - "11:10" 712 274 24 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 741 274 59 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor" 741 274 59 12 bg=#e0e0e0 ink=#606060
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 682 292 394 45 bg=#e0e0e0 ink=#202020
 tick-10 "" 851 323 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
 - "Reply" 667 363 29 12 bg=#e0e0e0 ink=#202020

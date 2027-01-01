@@ -51,7 +51,7 @@ channel-list "" 301 89 590 532 bg=#e0e0e0 ink=#202020
 - "Yard" 355 440 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 397 444 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 444 28 12 bg=#e0e0e0 ink=#808080
-- "to you" 501 444 32 12 bg=#e0e0e0 ink=#606060
+- "@ you" 501 444 33 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 464 520 22 bg=#e0e0e0 ink=#202020
 - "Y" 413 496 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 431 496 44 12 bg=#e0e0e0 ink=#2080e0
@@ -61,7 +61,7 @@ mark-owner "" 317 530 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 538 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 530 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 534 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor, flywheel" 423 534 108 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor, flywheel" 423 534 109 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 554 520 22 bg=#e0e0e0 ink=#202020
 tick-70 "" 671 562 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 585 16 16 bg=#e0e0e0 ink=#202020

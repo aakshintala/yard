@@ -156,7 +156,7 @@ A post by a role that lists models then names the model that wrote it, "· Sonne
 Where the header is too narrow, as at the largest text sizes, the name goes to a line of its own.
 A post that names its model is never grouped under the one before: each has its header.
 
-In a thread and a channel entry, after the time and model, show the post's `for` names as "to a, b", then its `fyi` names as "fyi a, b", in secondary text and in its accessible label.
+In a thread and a channel entry, after the time and model, show the post's `for` names as "@ a, b", then its `fyi` names as "fyi a, b", in secondary text and in its accessible label.
 Use role labels, falling back to ids; `owner` is "you" and `all` is "everyone".
 Empty lists show nothing, including when an older server sends neither field.
 In a Direct thread omit both lists when they name only its role and the owner; if another role is named, show all names.

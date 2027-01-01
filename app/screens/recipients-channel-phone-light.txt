@@ -11,7 +11,7 @@ mark-owner "" 16 568 28 28 bg=#e0e0e0 ink=#202020
 - "You" 54 568 24 20 bg=#e0e0e0 ink=#202020
 - "needs you" 92 572 55 12 bg=#e0e0e0 ink=#806000
 - "11:10" 160 572 24 12 bg=#e0e0e0 ink=#808080
-- "to you, unknown-role · fyi flywheel" 192 572 180 12 bg=#e0e0e0 ink=#606060
+- "@ you, unknown-role · fyi flywheel" 192 572 181 12 bg=#e0e0e0 ink=#606060
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 592 320 45 bg=#e0e0e0 ink=#202020
 tick-10 "" 296 623 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:11"
 - "+3" 130 647 14 12 bg=#e0e0e0 ink=#808080

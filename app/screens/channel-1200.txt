@@ -52,7 +52,7 @@ mark-owner "" 332 345 28 28 bg=#e0e0e0 ink=#202020
 - "You" 370 345 24 20 bg=#e0e0e0 ink=#202020
 - "needs you" 408 349 55 12 bg=#e0e0e0 ink=#806000
 - "11:10" 476 349 24 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 508 349 59 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor" 508 349 59 12 bg=#e0e0e0 ink=#606060
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 370 369 790 22 bg=#e0e0e0 ink=#202020
 tick-10 "" 910 377 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:11"
 - "+3" 446 401 14 12 bg=#e0e0e0 ink=#808080
@@ -63,7 +63,7 @@ mark-owner "" 332 435 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 443 8 12 bg=#e0e0e0 ink=#202020
 - "You" 370 435 24 20 bg=#e0e0e0 ink=#202020
 - "11:50" 402 439 26 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 435 439 59 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor" 435 439 59 12 bg=#e0e0e0 ink=#606060
 - "If I answer in two places, which counts?\u{a0}\u{e000}" 370 459 790 22 bg=#e0e0e0 ink=#202020
 tick-75 "" 637 467 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
 - "2 replies" 402 491 44 12 bg=#e0e0e0 ink=#2080e0
@@ -74,7 +74,7 @@ mark-owner "" 332 553 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 561 8 12 bg=#e0e0e0 ink=#202020
 - "You" 370 553 24 20 bg=#e0e0e0 ink=#202020
 - "Sun 18:20" 402 557 51 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 461 557 59 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor" 461 557 59 12 bg=#e0e0e0 ink=#606060
 - "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 370 577 790 22 bg=#e0e0e0 ink=#202020
 tick-80 "" 650 586 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:21"
 mark-owner "" 402 608 16 16 bg=#e0e0e0 ink=#202020
@@ -87,7 +87,7 @@ mark-owner "" 332 672 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 680 8 12 bg=#e0e0e0 ink=#202020
 - "You" 370 672 24 20 bg=#e0e0e0 ink=#202020
 - "12:40" 402 676 28 12 bg=#e0e0e0 ink=#808080
-- "to design" 438 676 48 12 bg=#e0e0e0 ink=#606060
+- "@ design" 438 676 49 12 bg=#e0e0e0 ink=#606060
 - "The page on localhost still talks about passkeys that can't work there." 370 696 790 22 bg=#e0e0e0 ink=#202020
 - "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 370 730 790 67 bg=#e0e0e0 ink=#202020
 - "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…\u{a0}\u{e000}" 370 809 790 67 bg=#e0e0e0 ink=#202020
