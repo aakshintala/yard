@@ -318,6 +318,24 @@ class RentedSetupTests(unittest.TestCase):
         run("check")
         dropin = self.root / "etc/systemd/system/yard-runner.service.d/lane-user.conf"
         self.assertEqual(dropin.read_text(), "[Unit]\nWants=user@1002.service\nAfter=user@1002.service\n")
+        units = self.root / "etc/systemd/system"
+        settled = units / "yard-disk-settled.service"
+        self.assertEqual(settled.read_text(),
+                         "[Unit]\nDescription=Wait for the rented machine's disk to settle\n"
+                         "[Service]\nType=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=500\n"
+                         "ExecStart=/bin/bash -c 'for i in {1..480}; do grep -Eq \"^[^ ]+ [^ ]+ [^ ]+ [^ ]+ /(etc|usr|var/lib/yard[^ ]*) .* ascii-lazyfs\" /proc/self/mountinfo || { echo \"settled after $i s\"; exit 0; }; sleep 1; done; echo \"not settled after 480 s\"'\n")
+        for name in ("user@1002.service.d", "yard-runner.service.d"):
+            disk_dropin = units / name / "yard-disk-settled.conf"
+            expected = "[Unit]\nWants=yard-disk-settled.service\nAfter=yard-disk-settled.service\n"
+            self.assertEqual(disk_dropin.read_text(), expected)
+            disk_dropin.write_text("wrong\n")
+            self.assertIn("other text", run("check", 1))
+            run("act")
+            run("check")
+        settled.write_text("wrong\n")
+        self.assertIn("other text", run("check", 1))
+        run("act")
+        run("check")
         before = self.tree()
         restarts = [line for line in self.made() if line.startswith("restart")]
         run("act")
