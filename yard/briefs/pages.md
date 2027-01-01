@@ -1,16 +1,16 @@
 # Pages
 
-A page is a JSON file. Run `yard page check page.json` to validate it without running its queries; `yard page fill page.json --out filled.json` checks and fills it using your own query rights. Filling stores no page. A query or part that fails carries an error; other parts still fill.
+A page is a JSON file. `yard page check page.json` validates it without running queries; `yard page fill page.json --out filled.json` checks and fills it with your query rights, without storing it. A failed query or part carries an error; the rest still fill.
 
 To send a page with a message or question, give `--page` the unfilled file, beside the post's usual flags:
 
     yard post --from <role> --to owner --kind post --page page.json --text-file message.md
 
-The page is checked and filled once with your role's rights, and its figures never change after. The post is refused, and nothing is written, if the page is invalid, any query or part fails, or the filled page is over 512 KiB: run `yard page fill` to see which part failed. Say the point in the post's text too: the Mac, iPhone and iPad app draws the page under it (above the options of a question), while `yard read` and notifications show the page as plain text after it. A lane cannot post a page.
+The page is checked and filled once with your role's rights; its figures never change after. An invalid page, failed query or part, or filled page over 512 KiB refuses the post without writing anything: run `yard page fill` to see the failure. Say the point in the post's text too: the Mac, iPhone and iPad app draws the page under it (above a question's options), while `yard read` and notifications show plain text after it. A lane cannot post a page.
 
-Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend; the page's note may label it once for the whole page. Count runs with no recorded cost separately; do not assume they cost nothing.
+Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend; the note may label the whole page once. Count runs with no recorded cost separately; do not assume they cost nothing.
 
-To keep a page for later use, run `yard page put <name> page.json`: it is checked and kept under that name, and no query runs. Put the same name again to replace it, `yard page remove <name>` to remove it, and `yard page list` to see every page with its role and revision. A name is lowercase letters, digits and `-`, starting with a letter, at most 64 characters. You can change only your own pages; a name another role holds is refused, so choose another. Admin may remove any page. The owner opens a kept page under Pages in the Mac app; its queries run with your query rights, only while it is open and at most once a minute. The spend dashboard, ready to publish, is in `spend-page.md` beside this file.
+To keep a page, run `yard page put <name> page.json`: it is checked and kept without running queries. Put the same name to replace it, `yard page remove <name>` to remove it, and `yard page list` to see pages with role and revision. A name starts with a letter, contains lowercase letters, digits and `-`, and is at most 64 characters. You can change only your own pages; another role's name is refused. Admin may remove any page. The owner opens a kept page under Pages in the Mac app; its queries run with your rights only while open, at most once a minute. The ready-to-publish spend dashboard is in `spend-page.md` beside this file.
 
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECT or WITH queries), and `parts`. Unknown properties are refused. Parts:
 
@@ -29,7 +29,7 @@ In the app, the first text column takes spare table width; other columns keep th
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 
-Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. A query returning more than 500 rows fails; it is not cut. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series, donuts: 8 slices; stats: 8 items and 64 trend points; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
+Limits: 512 KiB file, 16 KiB per string, 256 parts, 8 levels, 10 queries; 500 rows and one second per query, 512 KiB of query results per page. A query over 500 rows fails; it is not cut. Tables: 2,000 rows and 16 columns; charts: 64 points and 8 series, donuts: 8 slices; stats: 8 items and 64 trend points; timelines: 40 items; graphs: 12 nodes and 18 edges. Numbers must be finite.
 
 ## HTML with live figures
 
@@ -50,7 +50,7 @@ Your rights and the query limits apply. A message comes each minute; a query has
 
 ## Spend by model
 
-For spend, read `spend`, not `jobs`: it holds one row for each ended run of a job or a role, counted as Reports counts it. `merges` holds one row for each merged ticket, and `quota` what is left of each subscription. Their `day` is the owner's local day.
+For spend, read `spend`, not `jobs`: it has one row per ended job or role run, as Reports counts it. `merges` has one row per merged ticket; `quota` has subscription balances. Their `day` is the owner's local day.
 
 ```json
 {"v":1,"title":"Spend by model","note":"List price in US dollars; runs without recorded cost are counted separately.","queries":{"spend":"SELECT COALESCE(model, 'Unknown') AS model, TOTAL(CASE WHEN day = date('now','localtime') THEN cost_usd END) AS today, TOTAL(CASE WHEN day < date('now','localtime') THEN cost_usd END) AS previous_seven_days, TOTAL(no_cost) AS missing_cost FROM spend WHERE day >= date('now','localtime','-7 days') GROUP BY 1 ORDER BY 1"},"parts":[{"type":"table","id":"spend","columns":[{"id":"model","title":"Model","kind":"text"},{"id":"today","title":"Today list price (USD)","kind":"number","format":"money"},{"id":"previous_seven_days","title":"Previous 7 days list price (USD)","kind":"number","format":"money"},{"id":"missing_cost","title":"Runs without recorded cost","kind":"number"}],"from":{"query":"spend"}}]}
