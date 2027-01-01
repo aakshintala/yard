@@ -337,6 +337,12 @@ pub enum Unplaced {
     /// Whether the host can run every step of the ticket could not be read
     /// (the job runner failed), so the host is not offered the ticket.
     FitUnread(String),
+    /// The rented host that would take it has too little money left this
+    /// month, or no price yard may pay: `cause` says which.
+    HostSpend {
+        host: String,
+        cause: &'static str,
+    },
 }
 
 impl fmt::Display for Unplaced {
@@ -405,6 +411,7 @@ impl fmt::Display for Unplaced {
                 f,
                 "whether {host} can run an entry of every step of its pipeline could not be read"
             ),
+            Unplaced::HostSpend { host, cause } => f.write_str(&no_money(host, cause)),
         }
     }
 }
@@ -429,6 +436,7 @@ impl Unplaced {
             | Unplaced::NoFit { .. }
             | Unplaced::FitUnread(_) => Reason::Host,
             Unplaced::Stopped { .. } => Reason::DispatchStopped,
+            Unplaced::HostSpend { .. } => Reason::HostSpend,
         }
     }
 
@@ -439,6 +447,7 @@ impl Unplaced {
                 Some(host)
             }
             Unplaced::HeldFor { marked, .. } => Some(marked),
+            Unplaced::HostSpend { host, .. } => Some(host),
             Unplaced::OnlyMarked { .. }
             | Unplaced::OwnWork { .. }
             | Unplaced::NoHost { .. }
@@ -455,10 +464,21 @@ impl Unplaced {
         if let Some(host) = self.host() {
             waiting = waiting.on(host);
         }
-        match self.reason() {
-            Reason::LaneCap => waiting.cause(placed_word(placed)),
+        match self {
+            Unplaced::HostSpend { cause, .. } => waiting.cause(*cause),
+            _ if self.reason() == Reason::LaneCap => waiting.cause(placed_word(placed)),
             _ => waiting,
         }
+    }
+}
+
+/// What holds a ticket off a rented `host` for `cause`, [`LIMIT`] or
+/// [`PRICE`].
+pub(super) fn no_money(host: &str, cause: &str) -> String {
+    let host = crate::config::shown_host(host);
+    match cause {
+        PRICE => format!("{host}: its service states no price within the yes given for it"),
+        _ => format!("{host}: its monthly limit leaves no money for the ticket"),
     }
 }
 
@@ -647,6 +667,16 @@ pub(super) const HOST_CHECK: &str = "host_check";
 
 /// The cause of a wait on a rented machine that sleeps or starts.
 pub(super) const STARTING: &str = "starting";
+/// Up on another build than yardd's, which its update helper changes.
+pub(super) const UPDATING: &str = "updating";
+
+/// The cause of a wait on a rented machine whose money for the month is used
+/// up, or too little for the ticket.
+pub(crate) const LIMIT: &str = "limit";
+
+/// The cause of a wait on a rented machine whose service states no price, or
+/// one above the person's yes.
+pub(crate) const PRICE: &str = "price";
 
 pub(super) use crate::values::admission::{off_lane_at_merge, on_checks};
 

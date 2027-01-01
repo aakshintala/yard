@@ -1,6 +1,7 @@
 //! Hosts' caps, connections and marks, tickets in flight, and placement.
 
 use super::*;
+use crate::service::machines::asks::READY;
 
 /// The caps of `host`: the store's, else the config's, each lowered to
 /// the host's own ceiling: its worker's `capacity`, or for a host that runs
@@ -153,9 +154,13 @@ pub fn apply_review_job_cap(shared: &Shared) {
 
 /// Whether `host` can take calls now: a host with no `worker_token` runs in
 /// this process and always can; any other needs its worker connected. A
-/// host not in `[hosts]` never can.
+/// rented host takes none until renting is ready, nor while its machine
+/// rests. A host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
-    config.hosts.get(host).is_some_and(|h| h.rented.is_none())
+    config
+        .hosts
+        .get(host)
+        .is_some_and(|h| h.rented.is_none() || (READY && !shared.rests(host)))
         && (!config.remote(host) || shared.workers.get(host).is_some())
 }
 
@@ -647,6 +652,8 @@ pub fn placement(
     // The hosts that would take the ticket but where a dispatch stop keeps
     // every entry of a step out, each with that step.
     let mut stops: Vec<(String, JobKind)> = Vec::new();
+    // A rented host that would take it but has no money for a new ticket.
+    let mut no_money: Option<Unplaced> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -718,6 +725,14 @@ pub fn placement(
             own_work.push(host.clone());
             continue;
         }
+        if placed_on.is_none()
+            && score > 0
+            && let Some(cause) = super::sleeping::connected_held(store, config, shared, host, repo)?
+        {
+            let host = host.clone();
+            no_money.get_or_insert(Unplaced::HostSpend { host, cause });
+            continue;
+        }
         let queue = slot_queue(store, config, shared, host, ticket.id)?;
         choices.push((score, host.clone(), rule.spares(kind), queue));
     }
@@ -735,6 +750,27 @@ pub fn placement(
             .is_none_or(|((.., most), _)| *most < 2 && score > most)
     {
         best = spared;
+    }
+    // A connected host always comes before waking one, and so does one whose
+    // state is about to be read.
+    if best.as_ref().is_none_or(|((.., score), _)| *score <= 0)
+        && unread.is_none()
+        && fit_unread.is_none()
+    {
+        // Its worktree is on that disk: no other host is offered it.
+        let asleep = match &placed_on {
+            Some(host) => (super::sleeping::rented(config, host)
+                && !connected(config, shared, host))
+            .then(|| Ok(host.clone())),
+            None => super::sleeping::sleeping_host(store, config, shared, ticket, &rule)?,
+        };
+        match asleep {
+            Some(Ok(host)) => return Ok(Ok(host)),
+            Some(Err(held)) => {
+                no_money.get_or_insert(held);
+            }
+            None => {}
+        }
     }
     if !own_work.is_empty() && best.as_ref().is_none_or(|((.., score), _)| *score <= 0) {
         return Ok(Err(Unplaced::OwnWork { hosts: own_work }));
@@ -754,6 +790,14 @@ pub fn placement(
         if best.is_none() {
             return Ok(Err(Unplaced::Guard { host, limit, why }));
         }
+    }
+    // Only the limit or the price keeps it from a lane there is.
+    if best.as_ref().is_none_or(|((.., score), _)| *score <= 0)
+        && unread.is_none()
+        && fit_unread.is_none()
+        && let Some(held) = no_money
+    {
+        return Ok(Err(held));
     }
     // No host fits: the ticket stays ready. Not while a host that fits is
     // only kept from it by an unread gauge or fit, or a guard: that is the
@@ -892,6 +936,8 @@ pub fn open_prs(
             limit += caps(store, config, shared, host)?.lanes;
         }
     }
+    // Lanes of a sleeping host count: new work there wakes it.
+    limit += super::sleeping::lanes_asleep(store, config, shared, repo)?;
     if let Some(cap) = config.repos.get(repo).and_then(|repo| repo.open_pr_limit) {
         limit = limit.min(cap);
     }
