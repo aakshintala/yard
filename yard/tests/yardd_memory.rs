@@ -776,7 +776,7 @@ fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
         readings.sort_unstable();
         let own = readings[readings.len() / 2];
         let open = held.iter().filter(|request| !request.is_finished()).count();
-        allocator_sample(&listen, "held");
+        allocator_sample(listen, "held");
         eprintln!("readings: {readings:?}");
         let passing = passes();
         eprintln!("memory held: passes={passing} open={open} now={own} MiB");
