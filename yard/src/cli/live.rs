@@ -6,7 +6,6 @@
 //! built from the config.
 
 use super::*;
-use crate::StoreConfig;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
 pub(crate) fn direct_name() -> String {
