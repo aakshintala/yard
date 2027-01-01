@@ -1249,13 +1249,7 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
         "--sighting",
     ];
     world.yard(&clear).unwrap();
-    let cleared = world
-        .yard(&[
-            "query",
-            "SELECT payload FROM events WHERE name = 'ticket.hold_cleared'",
-        ])
-        .unwrap()
-        .text;
+    let cleared = hold_cleared_events(&world);
     assert!(cleared.contains("the sighting came in"), "{cleared}");
     assert!(cleared.contains("--sighting"), "{cleared}");
 }
@@ -4051,13 +4045,7 @@ fn clearing_a_hold_records_the_dates_it_removed_and_no_absent_hold() {
         "--why",
         "the plan changed",
     ]);
-    let cleared = world
-        .yard(&[
-            "query",
-            "SELECT payload FROM events WHERE name = 'ticket.hold_cleared'",
-        ])
-        .unwrap()
-        .text;
+    let cleared = hold_cleared_events(&world);
     assert!(cleared.contains("--until 2027-01-07"), "{cleared}");
     assert!(!cleared.contains("1970"), "{cleared}");
     assert!(!cleared.contains("sighting"), "{cleared}");
@@ -4092,4 +4080,14 @@ fn a_clear_whose_reason_cannot_be_written_keeps_the_hold() {
         .query_row("SELECT kind FROM holds", [], |row| row.get(0))
         .unwrap();
     assert_eq!(kept, "date");
+}
+
+/// The `ticket.hold_cleared` lines of t-1's events, read through `yard events`.
+fn hold_cleared_events(world: &World) -> String {
+    let events = world.yard(&["events", "t-1"]).unwrap().text;
+    events
+        .lines()
+        .filter(|line| line.contains("ticket.hold_cleared"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
