@@ -362,20 +362,13 @@ pub(super) fn ticket_command(
             hold(
                 store, config, *ticket, until, *sighting, issue, external, *clear, why,
             )?;
-            let mut output = show(store, *ticket)?;
-            // A date hold set here ends at a named day's midnight: the reply
-            // writes that time out in full, where `show` writes only the date.
-            if let Some(day) = until
-                .filter(|_| !*clear)
-                .and_then(|day| store.day_named(day))
-            {
-                output.text = format!(
-                    "{ticket} held until {}\n{}",
-                    store.full_end(day.start),
-                    output.text
-                );
-            }
-            Ok(output)
+            let output = show(store, *ticket)?;
+            Ok(held_until_reply(
+                store,
+                *ticket,
+                until.filter(|_| !*clear),
+                output,
+            ))
         }
         TicketCommand::Capture(TicketCaptureArgs {
             ticket,
@@ -981,23 +974,41 @@ pub(super) fn hold(
             .iter()
             .map(|url| external::parse(url))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut cleared: Vec<String> = holds.iter().map(|hold| hold_name(store, hold)).collect();
-        cleared.extend(
-            external
-                .iter()
-                .map(|hold| format!("--external {}#{}", hold.repo, hold.number)),
-        );
-        if holds.is_empty() && external.is_empty() {
-            store.clear_hold(ticket, None)?;
-            cleared.push("every hold".to_string());
-        }
-        for hold in &holds {
-            store.clear_hold(ticket, Some(hold))?;
-        }
-        for hold in &external {
-            store.clear_external_hold(ticket, &hold.repo, hold.number)?;
-        }
-        store.note_hold_cleared(ticket, &cleared, why)?;
+        // One transaction: the clear and its reason land together or not at
+        // all. The holds recorded are the ones the store removed.
+        store.atomically(|| -> Result<(), CliError> {
+            let mut cleared: Vec<String> = Vec::new();
+            if holds.is_empty() && external.is_empty() {
+                // Read before the clear removes them.
+                cleared.extend(
+                    store
+                        .external_holds(ticket)?
+                        .iter()
+                        .map(|hold| format!("--external {}", hold.name)),
+                );
+                cleared.extend(
+                    store
+                        .clear_hold(ticket, None)?
+                        .iter()
+                        .map(|hold| hold_name(store, hold)),
+                );
+            }
+            for hold in &holds {
+                cleared.extend(
+                    store
+                        .clear_hold(ticket, Some(hold))?
+                        .iter()
+                        .map(|hold| hold_name(store, hold)),
+                );
+            }
+            for hold in &external {
+                if store.clear_external_hold(ticket, &hold.repo, hold.number)? {
+                    cleared.push(format!("--external {}#{}", hold.repo, hold.number));
+                }
+            }
+            store.note_hold_cleared(ticket, &cleared, why)?;
+            Ok(())
+        })?;
         return Ok(());
     }
     if holds.is_empty() {
@@ -1048,6 +1059,25 @@ fn merge_held_output(store: &Store, ticket: TicketId, by: &str) -> Result<Output
         ));
     }
     Ok(output)
+}
+
+/// The reply to a hold set on a named day: its date hold ends at that day's
+/// midnight, and the reply writes that time out in full, where `show` writes
+/// only the date. `until` is the day as typed, when a date hold was set.
+pub(super) fn held_until_reply(
+    store: &Store,
+    ticket: TicketId,
+    until: Option<&str>,
+    mut output: Output,
+) -> Output {
+    if let Some(day) = until.and_then(|day| store.day_named(day)) {
+        output.text = format!(
+            "{ticket} held until {}\n{}",
+            store.full_end(day.start),
+            output.text
+        );
+    }
+    output
 }
 
 /// A hold as the flag that names it, for the record of a clear: `--until

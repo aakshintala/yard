@@ -7,7 +7,7 @@
 //! Edit it for: putting, ending or reading a ticket's holds, and recording
 //! a hold passed.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, ToSql, params};
 
 use super::super::{EventRow, Store, StoreError};
 #[cfg(any(test, feature = "test-support"))]
@@ -163,28 +163,58 @@ impl Store {
     }
 
     /// Remove the ticket's hold of `hold`'s kind (for an issue hold, on that
-    /// issue; a date hold's date is not compared), or every hold, external ones
-    /// included, with `None`.
-    /// Removing a hold the ticket lacks changes nothing.
-    pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
+    /// issue; a date hold's date is not compared), or every start hold with
+    /// `None`, external ones included. Returns the start holds it removed,
+    /// each as it was stored (a date hold's own date); a hold the ticket lacks
+    /// is not returned and changes nothing.
+    pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<Vec<Hold>, StoreError> {
         self.ticket(id)?;
         self.note_ticket_action(id, "hold cleared")?;
         match hold {
             None => {
                 self.conn
                     .execute("DELETE FROM external_holds WHERE ticket_id = ?1", [id.0])?;
-                self.conn
-                    .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?
+                self.delete_holds(
+                    "DELETE FROM holds WHERE ticket_id = ?1 RETURNING kind, issue, until",
+                    params![id.0],
+                )
             }
             Some(hold) => {
                 let (kind, issue, _) = hold_row(hold);
-                self.conn.execute(
-                    "DELETE FROM holds WHERE ticket_id = ?1 AND kind = ?2 AND issue = ?3",
+                self.delete_holds(
+                    "DELETE FROM holds WHERE ticket_id = ?1 AND kind = ?2 AND issue = ?3
+                     RETURNING kind, issue, until",
                     params![id.0, kind, issue],
-                )?
+                )
             }
-        };
-        Ok(())
+        }
+    }
+
+    /// Run a `DELETE ... RETURNING kind, issue, until` on `holds` and read
+    /// back the holds it removed.
+    fn delete_holds(&self, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<Hold>, StoreError> {
+        let mut statement = self.conn.prepare(sql)?;
+        let rows = statement.query_map(params, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut removed = Vec::new();
+        for row in rows {
+            let (kind, issue, until) = row?;
+            removed.push(match kind.as_str() {
+                "date" => Hold::Date {
+                    until: Timestamp(until.unwrap_or_default()),
+                },
+                "sighting" => Hold::Sighting,
+                _ => Hold::Issue {
+                    issue: IssueNumber(issue),
+                },
+            });
+        }
+        Ok(removed)
     }
 
     /// Record the `--why` a hold was cleared with: the event `ticket.hold_cleared`,

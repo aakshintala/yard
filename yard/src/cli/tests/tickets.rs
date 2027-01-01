@@ -3947,3 +3947,31 @@ fn a_bare_date_hold_replies_with_the_full_time_it_starts() {
         .to_string();
     assert!(bad.contains("2027-01-07"), "{bad}");
 }
+
+#[test]
+fn clearing_a_hold_records_the_dates_it_removed_and_no_absent_hold() {
+    let world = World::new("clear-records");
+    world.new_ticket("Held", &[]);
+    world.value(&["ticket", "hold", "t-1", "--until", "2027-01-07"]);
+    // No sighting hold is set, so clearing one removes nothing and must not be recorded.
+    world.value(&[
+        "ticket",
+        "hold",
+        "t-1",
+        "--clear",
+        "--until",
+        "--sighting",
+        "--why",
+        "the plan changed",
+    ]);
+    let cleared = world
+        .yard(&[
+            "query",
+            "SELECT payload FROM events WHERE name = 'ticket.hold_cleared'",
+        ])
+        .unwrap()
+        .text;
+    assert!(cleared.contains("--until 2027-01-07"), "{cleared}");
+    assert!(!cleared.contains("1970"), "{cleared}");
+    assert!(!cleared.contains("sighting"), "{cleared}");
+}
