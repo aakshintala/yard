@@ -83,7 +83,22 @@ fn a_conflict_at_the_merge_step_three_times_gets_three_repairs_and_no_park() {
 #[test]
 fn a_repair_that_fails_in_each_way_parks_naming_it_and_the_next_conflict_is_repaired_again() {
     type Setup = fn(&World);
-    let ways: [(&str, Setup); 5] = [
+    let ways: [(&str, Setup); 6] = [
+        (
+            "the repair job failed: cannot connect to hub socket: connection refused",
+            |world| {
+                world.jobs.use_usage(yard::ports::job_runner::Usage {
+                    failure: Some(
+                        "helper connection: cannot connect to hub socket: connection refused"
+                            .to_string(),
+                    ),
+                    ..Default::default()
+                });
+                world
+                    .jobs
+                    .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+            },
+        ),
         ("the repair job failed", |world| {
             world
                 .jobs
