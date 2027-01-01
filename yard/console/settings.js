@@ -79,7 +79,10 @@ function selections(focusSkill = null) {
       const name = button(skill.name, () => save(skill.name, "useful"), value === "off" ? `Use ${skill.name} when useful` : skill.name);
       name.disabled = value !== "off" || busy || !!skill.missing;
       section.append(name, el("span", skill.description, { class: "description" }));
-      if (!skill.missing) section.append(button("Read", () => text(skill.name), `Read ${skill.name}`));
+      if (!skill.missing) {
+        const read = button("Read", () => text(skill.name), `Read ${skill.name}`);
+        read.disabled = busy; section.append(read);
+      }
       const field = el("fieldset", null, { "aria-label": `Use ${skill.name}` });
       for (const [v, label] of [["off", "Off"], ["useful", "When useful"], ["always", "Always"]]) {
         if (skill.missing && v !== "off" && v !== value) continue;
