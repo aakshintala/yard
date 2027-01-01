@@ -271,14 +271,17 @@ fn chip(value: &str, k: &Kit) -> El {
     row()
         .px(10.0)
         .py(2.0)
+        .gap(4.0)
+        .center_y()
         .radius(6.0)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_base)
         .child(
-            text(format!("{value} ×"))
+            text(value.to_owned())
                 .font(k.ty.small)
                 .color(k.c.text_base)
                 .single_line()
                 .a11y_hidden(),
         )
+        .child(icons::mark(&icons::CLOSE, k.ty.small.size, k.c.text_base))
 }

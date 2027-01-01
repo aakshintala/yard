@@ -4,7 +4,7 @@ use rune::rune_a11y::Action;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::ui_tests::click;
+use crate::ui_tests::{click, hold_chips};
 
 /// Tall enough that the last posts and the reply box are all in sight.
 const TALL: (f32, f32) = (1100.0, 2600.0);
@@ -64,6 +64,10 @@ fn frames(rt: &mut Runtime<State>) {
 
 fn count(rt: &Runtime<State>, words: &str) -> usize {
     texts(rt).iter().filter(|t| t.contains(words)).count()
+}
+
+fn chips(rt: &Runtime<State>) -> Vec<String> {
+    hold_chips(&rt.elements())
 }
 
 fn page_reads(fake: &Fake) -> usize {
@@ -172,20 +176,20 @@ fn a_bar_pressed_on_a_post_filters_it_there_and_full_screen() {
     assert_eq!(count(&rt, "123"), 2, "{:?}", texts(&rt));
     click(&mut rt, "page-16.0.mark.1");
     frames(&mut rt);
-    assert_eq!((count(&rt, "Thu ×"), count(&rt, "123")), (1, 1));
+    assert_eq!((chips(&rt), count(&rt, "123")), (vec!["Thu".to_owned()], 1));
 
     click(&mut rt, "page-full-16");
     frames(&mut rt);
     assert!(has(&rt, "page-whole") && has(&rt, "page-16.hold.0"));
     click(&mut rt, "page-16.0.mark.0");
     frames(&mut rt);
-    assert_eq!((count(&rt, "Wed ×"), count(&rt, "Thu ×")), (1, 0));
+    assert_eq!(chips(&rt), ["Wed"]);
     click(&mut rt, "page-close");
     frames(&mut rt);
-    assert_eq!((count(&rt, "Wed ×"), count(&rt, "123")), (1, 1));
+    assert_eq!((chips(&rt), count(&rt, "123")), (vec!["Wed".to_owned()], 1));
     click(&mut rt, "page-16.show-all");
     frames(&mut rt);
-    assert_eq!((count(&rt, "Wed ×"), count(&rt, "123")), (0, 2));
+    assert_eq!((chips(&rt), count(&rt, "123")), (vec![], 2));
 }
 
 #[test]

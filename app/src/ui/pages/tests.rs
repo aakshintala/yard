@@ -146,18 +146,18 @@ fn a_pressed_bar_filters_the_page_until_a_read_leaves_its_value_out() {
     let mut rt = opened(&fake);
     assert!(shows(&rt, "123"), "{:?}", texts(&rt));
     click(&mut rt, "page.0.mark.1");
-    assert!(shows(&rt, "Thu ×") && !shows(&rt, "123"));
+    assert!(hold_chips(&rt.elements()) == ["Thu"] && !shows(&rt, "123"));
 
     serve(json!([["Wed", 100], ["Thu", 20], ["Thu", 4]]));
     a_minute_on(&mut rt);
     // Its bar, and the stat.
     let all = texts(&rt);
     assert_eq!(all.iter().filter(|t| *t == "24").count(), 2, "{all:?}");
-    assert!(shows(&rt, "Thu ×") && !shows(&rt, "124"));
+    assert!(hold_chips(&rt.elements()) == ["Thu"] && !shows(&rt, "124"));
 
     serve(json!([["Wed", 100], ["Fri", 50]]));
     a_minute_on(&mut rt);
-    assert!(!shows(&rt, "Thu ×") && shows(&rt, "150"));
+    assert!(hold_chips(&rt.elements()).is_empty() && shows(&rt, "150"));
 }
 
 /// `yardd` runs a page's queries when it is read, so a page nobody looks at must not be read.

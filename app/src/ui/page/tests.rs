@@ -9,7 +9,7 @@ use rune::{
 
 use super::PageView;
 use crate::client::page::{Part, check};
-use crate::ui_tests::{MAC, PHONE};
+use crate::ui_tests::{MAC, PHONE, hold_chips};
 
 /// Every basic part as filling leaves it, two of them with their query's error.
 const FILLED: &str = r#"{"v":1,"title":"Spending","note":"List price","queries":{"cost":"SELECT 1"},

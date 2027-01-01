@@ -45,6 +45,10 @@ fn models(id: &str) -> Value {
         {"id": "usd", "title": "Spend", "kind": "number", "format": "money"}]})
 }
 
+fn held(rt: &Runtime<Shown>, value: &str) -> bool {
+    hold_chips(&rt.elements()).iter().any(|v| v == value)
+}
+
 /// Whether the button a screen reader calls `name` is pressed.
 fn pressed(rt: &Runtime<Shown>, name: &str) -> Option<bool> {
     fn find(node: &Value, name: &str) -> Option<bool> {
@@ -206,18 +210,18 @@ fn holds_combine_move_and_clear_and_new_figures_keep_those_still_in_the_rows() {
     tap(&mut rt, "page.0.mark.1");
     tap(&mut rt, "page.0.entry.0");
     // Thursday's opus, in the stat and the table; the other rows and the part kept out stay.
-    assert!(has(&rt, "Thu ×") && has(&rt, "opus ×") && !has(&rt, "$42.00"));
+    assert!(held(&rt, "Thu") && held(&rt, "opus") && !has(&rt, "$42.00"));
     assert!(has(&rt, "$30.00") && has(&rt, "$77.00") && has(&rt, "$5.00"));
     assert_eq!(keyed(&rt, "page.holds").unwrap().rect, line);
 
     tap(&mut rt, "page.0.mark.0");
-    assert!(has(&rt, "Wed ×") && !has(&rt, "Thu ×"), "a hold moves");
+    assert!(held(&rt, "Wed") && !held(&rt, "Thu"), "a hold moves");
     let mut next = ROWS.to_vec();
     next.retain(|(_, model, _)| *model != "opus");
     let next = check(page(&next, parts).as_bytes()).unwrap();
     rt.update(|s, _| s.page.update(next));
     settle(&mut rt);
-    assert!(has(&rt, "Wed ×") && !has(&rt, "opus ×"), "{}", texts(&rt));
+    assert!(held(&rt, "Wed") && !held(&rt, "opus"), "{}", texts(&rt));
     assert!(has(&rt, "$2.00"));
 
     tap(&mut rt, "page.hold.0");
@@ -330,7 +334,7 @@ fn a_held_day_and_model_are_named_over_the_page_and_beside_each_panels_title() {
             1,
             "{name}: the rows table leaves both out"
         );
-        assert_eq!(named(&rt, "opus ×"), 1);
+        assert!(held(&rt, "opus"));
         assert!(named(&rt, "Thu 24") < marks);
         assert_eq!(overflowing(&rt), Vec::<String>::new(), "{name}");
         shot(&mut rt, &format!("holds-both-{name}"));
@@ -435,7 +439,7 @@ fn a_press_on_the_largest_rows_reports_its_time() {
         rt.frame(1.0 / 60.0);
         times.push((start.elapsed(), released));
         settle(&mut rt);
-        assert!(has(&rt, &format!("day {i} ×")));
+        assert!(held(&rt, &format!("day {i}")));
     }
     times.sort();
     println!(

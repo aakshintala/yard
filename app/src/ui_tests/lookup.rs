@@ -22,6 +22,19 @@ pub(crate) fn shown(all: &[rune::ElementInfo], at: usize) -> bool {
     true
 }
 
+/// The values a page's hold chips show, each inside the button that clears it.
+pub(crate) fn hold_chips(all: &[rune::ElementInfo]) -> Vec<String> {
+    let clears = |i: usize, value: &str| {
+        let name = format!("Clear {value}");
+        std::iter::successors(all[i].parent, |&p| all[p].parent)
+            .any(|p| all[p].label.as_deref() == Some(&name))
+    };
+    (0..all.len())
+        .filter(|&i| shown(all, i))
+        .filter_map(|i| all[i].text.clone().filter(|value| clears(i, value)))
+        .collect()
+}
+
 /// The elements the screen shows, in tree order.
 pub(crate) fn on_screen(rt: &Runtime<State>) -> Vec<rune::ElementInfo> {
     let all = rt.elements();
