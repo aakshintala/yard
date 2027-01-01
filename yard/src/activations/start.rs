@@ -27,7 +27,7 @@ fn keep_model_note(
     brief: &mut String,
 ) -> Result<(), String> {
     let cheaper = wake_key != wake_model::NORMAL;
-    if !cheaper {
+    if !cheaper || wake_key == wake_model::PICKED_OPUS {
         let note = crate::briefs::shared(&config.jobs.briefs, crate::briefs::CHEAPER_RUN_FILE)?;
         *brief = brief.replace(&note, "");
     }
@@ -70,7 +70,7 @@ pub(super) fn note_cheaper(
     text: String,
     wake_key: &str,
 ) -> Result<String, String> {
-    if wake_key == wake_model::NORMAL {
+    if wake_key == wake_model::NORMAL || wake_key == wake_model::PICKED_OPUS {
         return Ok(text);
     }
     let read = |name| crate::briefs::shared(&config.jobs.briefs, name);

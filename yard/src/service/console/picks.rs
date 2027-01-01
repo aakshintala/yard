@@ -88,6 +88,9 @@ pub(super) fn write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Opti
 /// The name a recorded `model[:effort]` is shown by.
 fn shown(recorded: &str) -> &str {
     let id = recorded.split(':').next().unwrap_or(recorded);
+    if !id.starts_with("claude-") {
+        return id;
+    }
     ["Haiku", "Sonnet", "Opus"]
         .into_iter()
         .find(|name| id.contains(&name.to_lowercase()))
@@ -107,7 +110,13 @@ pub(super) fn nav(config: &Config, mut value: Value) -> Value {
         let mut efforts: &[&str] = &[];
         if let Some(setting) = &role.owner_threads {
             models.extend(setting.entries().map(|(name, _)| name));
-            models.push("opus");
+            if setting.opus.is_none()
+                && normal(&role).is_some_and(|model| {
+                    model.model.starts_with("claude-") && model.model.contains("opus")
+                })
+            {
+                models.push("opus");
+            }
             let has_effort = setting
                 .entries()
                 .filter_map(|(_, step)| step.get(Tier::Normal).first())
@@ -211,4 +220,33 @@ pub(super) fn direct(
         pick_fields(store, config, row)?;
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn nav_offers_opus_only_when_available_and_fiber_ids_are_shown_verbatim() {
+        let base = crate::config::testing::full("yard.db");
+        let config_for = |entry: &str| {
+            let text = base.replacen(
+                "[roles.surveyor]",
+                "[roles.surveyor]\nmodel = { model = 'fiber/codex/opus-test', family = 'openai' }",
+                1,
+            ) + &format!("\n[roles.surveyor.owner_threads]\nstart = 'model'\n{entry}\n");
+            Config::parse(&text, Path::new("")).unwrap()
+        };
+        let rows = json!({"direct": [{"role": "surveyor"}]});
+        let without = config_for("");
+        assert_eq!(
+            nav(&without, rows.clone())["direct"][0]["models"],
+            json!([])
+        );
+        let with = config_for("opus = { model = 'claude-opus-test', family = 'anthropic' }");
+        assert_eq!(nav(&with, rows)["direct"][0]["models"], json!(["opus"]));
+        assert_eq!(shown("fiber/codex/opus-test:high"), "fiber/codex/opus-test");
+        assert_eq!(shown("claude-opus-test:high"), "Opus");
+    }
 }

@@ -20,6 +20,9 @@ use crate::values::model_name::model_id;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RunPicks {
     pub opus: String,
+    /// The role's own model; absent on runs recorded before separate Opus entries.
+    #[serde(default)]
+    pub normal: Option<String>,
     pub haiku: Option<String>,
     pub sonnet: Option<String>,
     /// What `auto` gave for a thread that had not run on the normal model.
@@ -144,7 +147,7 @@ impl Store {
             let normal =
                 self.thread_ran_normal(&row.role, root)? || self.thread_moved(&row.role, root)?;
             Ok(match normal {
-                true => picks.opus.clone(),
+                true => picks.normal.clone().unwrap_or_else(|| picks.opus.clone()),
                 false => picks.auto.clone(),
             })
         };
@@ -152,12 +155,19 @@ impl Store {
         // picked away from it: a move during the run is not a change.
         if model == "auto" && !picks.picked {
             let on = |base: &String| row.model == Some(at_effort(base, &effort));
-            return Ok(!on(&picks.auto) && !on(&picks.opus));
+            let normal = picks.normal.as_ref().unwrap_or(&picks.opus);
+            return Ok(!on(&picks.auto) && !on(normal));
         }
         let base = match model.as_str() {
             "auto" => auto()?,
-            "haiku" => picks.haiku.clone().unwrap_or_else(|| picks.opus.clone()),
-            "sonnet" => picks.sonnet.clone().unwrap_or_else(|| picks.opus.clone()),
+            "haiku" => picks
+                .haiku
+                .clone()
+                .unwrap_or_else(|| picks.normal.clone().unwrap_or_else(|| picks.opus.clone())),
+            "sonnet" => picks
+                .sonnet
+                .clone()
+                .unwrap_or_else(|| picks.normal.clone().unwrap_or_else(|| picks.opus.clone())),
             _ => picks.opus.clone(),
         };
         Ok(row.model != Some(at_effort(&base, &effort)))

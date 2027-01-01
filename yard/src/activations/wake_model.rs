@@ -26,6 +26,8 @@ pub(super) const OWNER_THREAD: &str = "owner.";
 
 /// The key of a session on a cheaper model the owner picked.
 pub(super) const PICKED: &str = "owner.pick";
+/// A picked Opus entry is unrestricted, but remains a picked session.
+pub(super) const PICKED_OPUS: &str = "owner.pick.opus";
 
 /// The model a run starts on and the key its session holds from then on.
 pub(super) struct Choice<'a> {
@@ -134,7 +136,10 @@ pub(super) fn forced_from(store: &Store, id: i64) -> Result<Option<i64>, StoreEr
 /// The entry the owner's pick `pick` names and its session key, none for
 /// the normal model: `opus`, or a pick the role has no entry for.
 fn picked_entry<'a>(role: &'a Role, pick: &str, normal: &Model) -> Option<(&'a Model, String)> {
-    entry_model(role, pick, normal).map(|model| (model, PICKED.to_string()))
+    entry_model(role, pick, normal).map(|model| {
+        let key = if pick == "opus" { PICKED_OPUS } else { PICKED };
+        (model, key.to_string())
+    })
 }
 
 /// The model of the owner-thread entry `name`, when it is set and is not
@@ -187,7 +192,8 @@ pub(super) fn run_picks(
         normal,
     )?;
     Ok(RunPicks {
-        opus: normal.recorded(),
+        opus: entry("opus").unwrap_or_else(|| normal.recorded()),
+        normal: Some(normal.recorded()),
         haiku: entry("haiku"),
         sonnet: entry("sonnet"),
         auto: auto.map_or(normal, |(model, _)| model).recorded(),
@@ -243,7 +249,7 @@ fn thread_entry<'a>(
         return Ok(None);
     }
     let entry = match session_key {
-        Some(key) if key != PICKED => key.strip_prefix(OWNER_THREAD),
+        Some(key) if key != PICKED && key != PICKED_OPUS => key.strip_prefix(OWNER_THREAD),
         // A thread that has run on the normal model stays on it.
         _ => {
             let existing = match session {
