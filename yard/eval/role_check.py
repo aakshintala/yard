@@ -203,10 +203,11 @@ def judge(driver, model, facts):
     for number, name in enumerate(STEPS, 1):
         result, detail = step_result(name, facts, driver)
         retry = (facts.get("retries") or {}).get(name)
-        if result == "not_run" and retry is not None:
+        retried = result == "not_run" and retry is not None
+        if retried:
             result, detail = retry
         steps.append({"step": number, "name": name, "required": required(driver, name),
-                      "result": result, "detail": detail[:300], **({"retried": True} if retry is not None else {})})
+                      "result": result, "detail": detail[:300], **({"retried": True} if retried else {})})
     report = {
         "driver": driver, "version": facts.get("version"), "model": facts.get("model") or model,
         "tokens": facts.get("tokens"), "cost_usd": facts.get("cost_usd"),
