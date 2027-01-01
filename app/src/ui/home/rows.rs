@@ -8,7 +8,7 @@ use super::{channel, find, name, open_direct};
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
 use crate::ui::thread::menu::RowThread;
-use crate::ui::{Fit as _, State, about, mark, places, thread, ticket, when};
+use crate::ui::{Fit as _, State, about, mark, places, thread, ticket};
 
 /// A row that opens what it names.
 pub(in crate::ui) fn press_row(
@@ -72,7 +72,7 @@ pub(in crate::ui) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit, 
 
 fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit, now: i64) -> El {
     if t.park() {
-        return park_row(t, k);
+        return park_row(t, k, now);
     }
     let id = t.id;
     let title = t.thread_name().to_owned();
@@ -190,7 +190,7 @@ pub(in crate::ui) fn owed_parts(
 
 /// A park the owner takes: no asker, no thread. The title, why it stopped and
 /// when; it opens the ticket's page.
-fn park_row(t: &Owed, k: &Kit) -> El {
+fn park_row(t: &Owed, k: &Kit, now: i64) -> El {
     let ticket = t.ticket.clone().unwrap_or_default();
     let key = format!("owed-park-{ticket}");
     let open_ticket = ticket.clone();
@@ -217,8 +217,12 @@ fn park_row(t: &Owed, k: &Kit) -> El {
                 ),
         )
         .child(
-            text(when(t.since.unwrap_or(0)))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
+            text(crate::time::row(
+                t.since.unwrap_or(0),
+                now,
+                crate::ui::local,
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
         )
 }

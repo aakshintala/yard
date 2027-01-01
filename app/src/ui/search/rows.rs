@@ -186,7 +186,7 @@ pub(super) fn result(
                 line,
             )
         }
-        Found::Session(h) => return ui::session::hit(h, words, selected, k),
+        Found::Session(h) => return ui::session::hit(h, words, selected, k, now),
     };
     let at = match f {
         Found::Topic(t) => t.last_at,

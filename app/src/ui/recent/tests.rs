@@ -32,20 +32,14 @@ fn open_page(fake: &Arc<Fake>, size: (f32, f32), theme: rune::ColorScheme) -> ru
 
 #[test]
 fn today_recent_row_shows_only_time() {
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
-    let clock = rune::LocalTime::at_offset(at, 0);
-    let expected = format!("{:02}:{:02}", clock.hour, clock.minute);
+    let at = crate::ui_tests::NOW;
+    let expected = "12:00".to_owned();
     let fake = Arc::new(Fake::console());
     let mut page: serde_json::Value =
         serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
     page["topics"][3]["last_at"] = at.into();
     fake.serve("/api/recent", page.to_string());
-    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
-    rt.update(|st, _| st.device.now = crate::profile::now_ms);
-    rt.frame(1.0 / 60.0);
+    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
     let actual: Vec<_> = rt
         .elements()
         .iter()

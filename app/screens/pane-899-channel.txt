@@ -39,7 +39,7 @@ tick-80 "" 353 228 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:2
 mark-owner "" 106 250 16 16 bg=#e0e0e0 ink=#202020
 - "Y" 110 252 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 128 252 44 12 bg=#e0e0e0 ink=#2080e0
-- "Last reply 18:40" 178 252 82 12 bg=#e0e0e0 ink=#808080
+- "Last reply Sun 18:40" 178 252 106 12 bg=#e0e0e0 ink=#808080
 - "+1" 670 177 14 20 bg=#e0e0e0 ink=#202020
 - "👍" 710 177 9 20 bg=#e0e0e0 ink=#202020
 - "👀" 745 177 9 20 bg=#e0e0e0 ink=#202020
