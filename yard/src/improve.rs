@@ -242,6 +242,10 @@ pub(crate) fn refusal(store: &Store, role: &str, command: &Command, stdin: &str)
         | Command::Export(ExportArgs { topic: Some(_), .. })
         | Command::Status(_)
         | Command::Wait(_)
+        // The figures the report checks against: reads, as `yard query` and
+        // `yard search` are for a stand-up.
+        | Command::Query(_)
+        | Command::Search(_)
         | Command::Improve { .. }
         | Command::Ticket {
             command: TicketCommand::Show(_)
@@ -391,6 +395,13 @@ mod tests {
             refused(&["search", "figures"]),
         ];
         assert_eq!(results, [None, None]);
+    }
+
+    #[test]
+    fn improve_still_refuses_notes_unparks_and_ticket_edits() {
+        assert!(refused(&["note", "t-1", "--text", "x"]).is_some());
+        assert!(refused(&["unpark", "t-1", "--by", ROLE]).is_some());
+        assert!(refused(&["ticket", "edit", "t-1", "--title", "x"]).is_some());
     }
 
     #[test]
