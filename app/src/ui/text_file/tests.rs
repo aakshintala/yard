@@ -540,3 +540,26 @@ fn a_markdown_file_is_drawn_at_390_and_1800() {
 
 /// A wide window: the column is centred at its 960-point width.
 const WIDE_WINDOW: (f32, f32) = (1800.0, 1100.0);
+
+#[test]
+fn a_long_markdown_file_scrolls_from_the_margins_of_a_wide_window() {
+    let fake = Arc::new(Fake::console());
+    serve_text(&fake, 70, &"A paragraph of the plan.\n\n".repeat(80));
+    let long = file(70, "long.md", "markdown", 2000);
+    let mut rt = open_file(&fake, WIDE_WINDOW, From::Shelf, &long);
+    // The scroll area is the window's width, so its scroll bar sits at the window's edge.
+    let [x, _, w, _] = rect(&rt, "file-body");
+    assert!(x.abs() < 0.5, "file-body starts at the window's edge: {x}");
+    assert!(
+        (w - WIDE_WINDOW.0).abs() < 0.5,
+        "file-body is the window's width: {w}"
+    );
+    // A wheel over the left margin, outside the column, scrolls the file.
+    rt.wheel_xy(100.0, 400.0, 0.0, -200.0);
+    frames(&mut rt, 30);
+    let down = rt.scroll_offset_f64("file-body").expect("it scrolls").1;
+    assert!(
+        down > 100.0,
+        "a wheel over the margin scrolls the file: {down}"
+    );
+}
