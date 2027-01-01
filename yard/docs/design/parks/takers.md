@@ -58,12 +58,11 @@ Default takers that named a scheduling, design, tooling or triage role now name 
 
 Before a deploy of this routing the coordinator runs `yard --config <yard.toml> config check` with the new build against the live `yard.toml`.
 The command reads that file and nothing else: no yardd, token or store, so it runs before the deploy on a config the running service has not loaded.
-For each repo it compares each reason's taker with where the reason went before the repo's role: the role `[questions]` named for a question's kind (else the kind's own role), the role whose `parks` list held the reason (never for `spec_gap` or `host_fit`, which the old code did not read it for), else the old default, where `too_big` and a `spec_gap` of no role filer went to the repo's `[repos.<name>.import] triage`, else `[console] triage`.
-A `spec_gap` and a `questions` park are compared once per configured filer, and a `question` once per kind, because their route turns on them; a line names that case.
-It prints each route that differs and exits 1 when any does (D-1064-3).
-After them it lists, for each repo, the role that takes its tickets' `stall` and `churn` alerts, for each of those `[alerts]` keys that is unset (t-1598); these lines never change the exit code.
-A `spec_gap` filed by a role that does not own the repo, and that no `parks` list names, is a difference by design: it no longer goes to the filer (review-rounds.md section 1d).
-The coordinator logs on the ticket that no other route differs, and a difference blocks the deploy.
+It checks that the file loads: it prints `config ok` with the repo count and exits 0 when it does, and exits 1 when it does not, naming the key or file that fails.
+It compares no route with an earlier build: the one-time comparison of each reason's taker with where it went before the repo's role (t-1064, D-1064-3) is gone.
+After that it lists, for each repo, the role that takes its tickets' `ci`, `stall` and `churn` alerts, for each of those `[alerts]` keys that is unset (t-1598); these lines never change the exit code.
+With `--against`, it also prints what the file changes against the live one (settings.md).
+The coordinator logs on the ticket that the check exited 0, and a config that fails it blocks the deploy.
 
 Three reasons get more than a taker:
 
