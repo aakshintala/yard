@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::Shared;
 use super::gate::{CLAIM_WITHIN, Need};
-use crate::cli::{CliError, Output, SlotCommand};
+use crate::cli::{CliError, Output, Reads, SlotCommand};
 use crate::config::Config;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::slots;
@@ -107,7 +107,7 @@ pub(crate) fn take(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_run(
     config: &Config,
-    store: &Store,
+    reads: &impl Reads,
     shared: &Shared,
     holder: impl Into<Holder>,
     job: &str,
@@ -116,52 +116,56 @@ pub(crate) fn take_run(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let (repo, host, copy_back, mut need) = match holder.into() {
-        Holder::Lane(lane) => {
-            let (repo, kind) = running_job_repo(store, lane, job)?;
-            // A reviewer's worktree is not written (repos.md section 3,
-            // slot_copy).
-            let copy_back = !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
-            // A job sent to the review worker runs there, so its build does
-            // too.
-            let host = match store.to_review_worker(job)? {
-                true => crate::store::REVIEW_WORKER.to_string(),
-                false => store
-                    .job_host(job)?
-                    .unwrap_or_else(|| shared.host_of(lane, config)),
-            };
-            let need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
-            (repo, host, copy_back, need)
-        }
-        Holder::Helper(own) => {
-            let helper = store
-                .running_slot_helper(job)?
-                .filter(|_| own == job)
-                .ok_or_else(|| {
-                    CliError::Service(format!(
-                        "{job} is not a running helper job started with --slot: a helper's \
+    let holder = holder.into();
+    let (repo, host, copy_back, mut need) = reads.read(|store| {
+        Ok::<_, CliError>(match holder {
+            Holder::Lane(lane) => {
+                let (repo, kind) = running_job_repo(store, lane, job)?;
+                // A reviewer's worktree is not written (repos.md section 3,
+                // slot_copy).
+                let copy_back =
+                    !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+                // A job sent to the review worker runs there, so its build does
+                // too.
+                let host = match store.to_review_worker(job)? {
+                    true => crate::store::REVIEW_WORKER.to_string(),
+                    false => store
+                        .job_host(job)?
+                        .unwrap_or_else(|| shared.host_of(lane, config)),
+                };
+                let need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
+                (repo, host, copy_back, need)
+            }
+            Holder::Helper(own) => {
+                let helper = store
+                    .running_slot_helper(job)?
+                    .filter(|_| own == job)
+                    .ok_or_else(|| {
+                        CliError::Service(format!(
+                            "{job} is not a running helper job started with --slot: a helper's \
                          token takes a slot for its own job only"
-                    ))
-                })?;
-            // Built on the host it was placed on, for no ticket, waiting in
-            // the plain order; what it builds is copied back to its own
-            // worktree, which it may write.
-            let need = Need {
-                ticket: None,
-                ..Need::of(config, &helper.repo, TicketId(1))
-            };
-            (helper.repo, helper.host, true, need)
-        }
-        Holder::Role { key: own, host } => {
-            own_role_job(&own, job)?;
-            // For no repo or ticket, on its own host only.
-            let need = Need {
-                ticket: None,
-                ..Need::of(config, "", TicketId(1))
-            };
-            (String::new(), host, false, need)
-        }
-    };
+                        ))
+                    })?;
+                // Built on the host it was placed on, for no ticket, waiting in
+                // the plain order; what it builds is copied back to its own
+                // worktree, which it may write.
+                let need = Need {
+                    ticket: None,
+                    ..Need::of(config, &helper.repo, TicketId(1))
+                };
+                (helper.repo, helper.host, true, need)
+            }
+            Holder::Role { key: own, host } => {
+                own_role_job(&own, job)?;
+                // For no repo or ticket, on its own host only.
+                let need = Need {
+                    ticket: None,
+                    ..Need::of(config, "", TicketId(1))
+                };
+                (String::new(), host, false, need)
+            }
+        })
+    })??;
     // Unique across restarts: a hold kept from before one keeps its key. A
     // run's name is digits and dashes, or it is named here.
     let run = run.filter(|run| {
@@ -195,17 +199,20 @@ pub(crate) fn take_run(
     let host_slots = shared.slots(&host);
     // Keep the actual pool's cap, including the review worker's, for a
     // conductor resuming after this call times out on full slots.
-    store.note_build_cap(&host, host_slots.cap())?;
+    reads.read(|store| store.note_build_cap(&host, host_slots.cap()))??;
     let fix_now = &mut |asked: &super::gate::Need| {
-        asked
-            .ticket
-            .is_some_and(|ticket| super::gate::fixes_red_main(store, ticket))
+        asked.ticket.is_some_and(|ticket| {
+            reads
+                .read(|store| super::gate::fixes_red_main(store, ticket))
+                .unwrap_or(false)
+        })
     };
     let marks = &mut |asked: &super::gate::Need| {
-        asked.ticket.map(|_| {
-            let now = asked.clone().on_host(store, &host);
-            (now.marked, now.level)
-        })
+        asked.ticket?;
+        let now = reads
+            .read(|store| asked.clone().on_host(store, &host))
+            .ok()?;
+        Some((now.marked, now.level))
     };
     match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
