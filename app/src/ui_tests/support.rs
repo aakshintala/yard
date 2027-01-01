@@ -455,6 +455,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "new-channel",
         "new-channel-name",
         "new-channel-scope",
+        "channel-answers-picker",
+        "channel-recipient",
         "new-channel-open",
         "channel-save",
         "new-channel-line",

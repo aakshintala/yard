@@ -42,10 +42,15 @@ pub(crate) fn open(
     origin: &str,
     name: &str,
     scope: &str,
+    answers: Option<&str>,
     again: bool,
 ) -> Result<Opened, WriteError> {
     let path = "/api/works";
-    let body = json!({ "name": name, "scope": scope }).to_string();
+    let mut body = json!({ "name": name, "scope": scope });
+    if let Some(answers) = answers {
+        body["answers"] = json!(answers);
+    }
+    let body = body.to_string();
     let answer = fetch
         .send_with(
             Method::Json,
@@ -78,6 +83,8 @@ pub(crate) fn open(
 pub(crate) struct Change {
     pub(crate) name: Option<String>,
     pub(crate) scope: Option<String>,
+    /// Outer None leaves it alone; Some(None) clears it.
+    pub(crate) answers: Option<Option<String>>,
 }
 
 impl Change {
@@ -88,6 +95,9 @@ impl Change {
         }
         if let Some(scope) = &self.scope {
             body.insert("scope".into(), json!(scope));
+        }
+        if let Some(answers) = &self.answers {
+            body.insert("answers".into(), json!(answers));
         }
         Value::Object(body).to_string()
     }
@@ -100,12 +110,16 @@ impl Change {
         if let Some(scope) = &self.scope {
             work.scope.clone_from(scope);
         }
+        if let Some(answers) = &self.answers {
+            work.answers.clone_from(answers);
+        }
     }
 
     /// Whether the channel the nav gives already holds all of the change.
     pub(crate) fn is_in(&self, work: &nav::Work) -> bool {
         self.name.as_ref().is_none_or(|n| *n == work.name)
             && self.scope.as_ref().is_none_or(|s| *s == work.scope)
+            && self.answers.as_ref().is_none_or(|a| *a == work.answers)
     }
 }
 
@@ -142,7 +156,15 @@ mod tests {
             200,
             r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#,
         );
-        let opened = open(&fake, ORIGIN, "Release 2", "Notes.", false).unwrap();
+        let opened = open(
+            &fake,
+            ORIGIN,
+            "Release 2",
+            "Notes.",
+            Some("flywheel"),
+            false,
+        )
+        .unwrap();
         assert_eq!(
             opened,
             Opened {
@@ -158,7 +180,10 @@ mod tests {
         let written = fake.written();
         assert_eq!(written[0].1, "https://y/api/works");
         let sent: Value = serde_json::from_slice(&written[0].2).unwrap();
-        assert_eq!(sent, json!({"name": "Release 2", "scope": "Notes."}));
+        assert_eq!(
+            sent,
+            json!({"name": "Release 2", "scope": "Notes.", "answers": "flywheel"})
+        );
     }
 
     #[test]
@@ -168,10 +193,35 @@ mod tests {
             409,
             r#"{"ok":false,"error":"slug eval is taken: a channel has it"}"#,
         );
-        let e = open(&fake, ORIGIN, "Eval", "x", false).unwrap_err();
+        let e = open(&fake, ORIGIN, "Eval", "x", None, false).unwrap_err();
         assert_eq!(
             e,
             WriteError::Refused("slug eval is taken: a channel has it".into())
+        );
+    }
+
+    #[test]
+    fn edits_distinguish_unchanged_cleared_and_set_answering_roles() {
+        let unchanged = Change::default();
+        assert_eq!(
+            serde_json::from_str::<Value>(&unchanged.body()).unwrap(),
+            json!({})
+        );
+        let cleared = Change {
+            answers: Some(None),
+            ..Change::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&cleared.body()).unwrap(),
+            json!({"answers": null})
+        );
+        let set = Change {
+            answers: Some(Some("flywheel".into())),
+            ..Change::default()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&set.body()).unwrap(),
+            json!({"answers": "flywheel"})
         );
     }
 

@@ -192,6 +192,41 @@ fn new_channel_fields_do_not_edit_settings_underneath() {
 }
 
 #[test]
+fn settings_identifies_an_inactive_answering_role_and_can_clear_it() {
+    for size in [PHONE, (834.0, 1194.0), MAC] {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["flywheel"]["takes_activations"] = json!(false);
+        let work = nav["works"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|w| w["slug"] == "identities")
+            .unwrap();
+        work["answers"] = json!("flywheel");
+        fake.serve("/api/nav", nav.to_string());
+        fake.answer_writes(200, r#"{"ok":true,"text":"Saved"}"#);
+        let mut rt = home(&fake, size);
+        click(&mut rt, "channel-identities");
+        settings_filled(&mut rt);
+        assert!(
+            texts(&rt)
+                .iter()
+                .any(|s| s.contains("flywheel · Not set up"))
+        );
+        click(&mut rt, "channel-answers-picker");
+        click(&mut rt, "channel-answers-none");
+        click(&mut rt, "channel-save");
+        let (_, url, body) = fake.written().last().unwrap().clone();
+        assert!(url.ends_with("/api/works/identities"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"answers": null})
+        );
+    }
+}
+
+#[test]
 fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_saves_a_session_write() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(
@@ -201,12 +236,23 @@ fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_saves_a
     let mut rt = home(&fake, PHONE);
     click(&mut rt, "channels-new");
     type_in(&mut rt, "Flakes", "Flaky tests.");
+    click(&mut rt, "channel-answers-picker");
+    click(&mut rt, "channel-answers-surveyor");
     // Every read of the nav from here fails: Settings has only what the sheet sent.
     fake.fail_reads("/api/nav", Some(500));
     click(&mut rt, "new-channel-open");
     on_a_channel(&mut rt);
+    assert_eq!(
+        sent(&fake),
+        [json!({"name": "Flakes", "scope": "Flaky tests.", "answers": "surveyor"})]
+    );
     let filled = settings_filled(&mut rt);
     assert_eq!(filled, ("Flakes".into(), "Flaky tests.".into()));
+    let selected = read(&mut rt, |st| match st.top() {
+        Screen::NewChannel(s) => s.answers.clone(),
+        _ => panic!("settings must be open"),
+    });
+    assert_eq!(selected.as_deref(), Some("surveyor"));
     rt.update(|st, _| {
         if let Screen::NewChannel(s) = st.top_mut() {
             s.scope.text = "Flakes, one each.".into();

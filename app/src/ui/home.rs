@@ -268,7 +268,7 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
 
 /// Puts the channel `slug` just opened into the nav Home has, with the values it was made with,
 /// until the next read gives it.
-pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str) {
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str, answers: Option<&str>) {
     if let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -279,6 +279,7 @@ pub(super) fn add_work(st: &mut State, slug: &str, name: &str, scope: &str) {
             slug: slug.to_owned(),
             name: name.to_owned(),
             scope: scope.to_owned(),
+            answers: answers.map(str::to_owned),
             open: 0,
             needs_you: 0,
             unread: 0,

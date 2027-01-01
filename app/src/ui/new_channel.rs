@@ -22,6 +22,9 @@ use crate::client::works::{self, Change};
 pub(crate) struct NewChannel {
     pub(crate) name: TextEdit,
     pub(crate) scope: TextEdit,
+    answers: Option<String>,
+    roles: Vec<(String, String, bool)>,
+    picking_answers: bool,
     pub(crate) busy: bool,
     /// What the console or the sheet said of the last press.
     pub(crate) line: Option<String>,
@@ -39,6 +42,7 @@ pub(crate) struct NewChannel {
 struct Values {
     name: String,
     scope: String,
+    answers: Option<String>,
 }
 
 /// One press of Open: what it sends, and what the first send for the same slug sent when that one
@@ -51,15 +55,38 @@ struct Sent {
 
 /// Opens the sheet over the screen drawn.
 pub(crate) fn open(st: &mut State) {
+    let roles = roles(st);
     let sheet = NewChannel {
         name: TextEdit::default(),
         scope: TextEdit::default(),
+        answers: None,
+        roles,
+        picking_answers: false,
         busy: false,
         line: None,
         unanswered: None,
         edit: None,
     };
     super::push(st, Screen::NewChannel(sheet));
+}
+
+fn roles(st: &State) -> Vec<(String, String, bool)> {
+    let Some(nav) = home::nav_now(st) else {
+        return Vec::new();
+    };
+    let names = nav.display_names();
+    nav.role_ids()
+        .into_iter()
+        .map(|id| {
+            (
+                id.to_owned(),
+                names.get(id).cloned().unwrap_or_else(|| id.to_owned()),
+                nav.roles
+                    .get(id)
+                    .is_some_and(|r| r.takes_activations == Some(false)),
+            )
+        })
+        .collect()
 }
 
 /// The sheet `id`, while it is still open: a late answer belongs to the sheet that sent it, not
@@ -123,7 +150,11 @@ fn read_back(fetch: &dyn crate::client::Fetch, origin: &str, slug: &str) -> Foun
 /// comes first (found: opens it), then the post, whose 409 opens the channel too; a post that gets
 /// no answer is read back to tell whether it arrived.
 fn send(fetch: &dyn crate::client::Fetch, origin: &str, sent: &Sent) -> Outcome {
-    let Values { name, scope } = &sent.now;
+    let Values {
+        name,
+        scope,
+        answers,
+    } = &sent.now;
     let unanswered = sent.first.is_some();
     let slug = works::slug_of(name);
     let before = if unanswered {
@@ -134,7 +165,7 @@ fn send(fetch: &dyn crate::client::Fetch, origin: &str, sent: &Sent) -> Outcome 
     if matches!(before, Found::Yes) {
         return Outcome::Made { slug, found: true };
     }
-    match works::open(fetch, origin, name, scope, unanswered) {
+    match works::open(fetch, origin, name, scope, answers.as_deref(), unanswered) {
         Ok(opened) => Outcome::Made {
             slug: opened.slug,
             found: opened.found,
@@ -177,8 +208,13 @@ fn create_at(st: &mut State, id: u64) {
         .unanswered
         .clone()
         .filter(|v| works::slug_of(&v.name) == works::slug_of(&name));
+    let answers = s.answers.clone();
     let sent = Sent {
-        now: Values { name, scope },
+        now: Values {
+            name,
+            scope,
+            answers,
+        },
         first,
     };
     s.busy = true;
@@ -241,7 +277,7 @@ fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
             let made = first.filter(|_| found).unwrap_or(now);
             if on_top {
                 super::back(st);
-                home::add_work(st, &slug, &made.name, &made.scope);
+                home::add_work(st, &slug, &made.name, &made.scope, made.answers.as_deref());
                 home::refresh(st);
                 channel::open(st, Place::Channel(Channel::Work(slug), made.name));
             } else {
@@ -249,7 +285,7 @@ fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
                 // finds the channel by its slug.
                 s.unanswered = Some(made.clone());
                 s.line = Some("The channel was made. Open opens it.".into());
-                home::add_work(st, &slug, &made.name, &made.scope);
+                home::add_work(st, &slug, &made.name, &made.scope, made.answers.as_deref());
                 home::refresh(st);
             }
         }
@@ -304,6 +340,59 @@ pub(crate) fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El 
             "new-channel-scope",
             |s| &mut s.scope,
         ));
+    body = body.child(note("Who answers here", k));
+    let mut options = vec![(None, "Nobody set".to_owned())];
+    options.extend(s.roles.iter().map(|(id, name, unavailable)| {
+        (
+            Some(id.clone()),
+            if *unavailable {
+                format!("{name} · Not set up")
+            } else {
+                name.clone()
+            },
+        )
+    }));
+    if let Some(id) = &s.answers
+        && !s.roles.iter().any(|(role, _, _)| role == id)
+    {
+        options.push((Some(id.clone()), format!("{id} · Not set up")));
+    }
+    let selected_label = options
+        .iter()
+        .find(|(id, _)| id == &s.answers)
+        .map(|(_, label)| label.as_str())
+        .unwrap_or("Nobody set");
+    body = body.child(
+        settings::choice(
+            "channel-answers-picker".into(),
+            &format!("Who answers here: {selected_label}"),
+            false,
+            k,
+        )
+        .on_press(|st: &mut State| {
+            if let Screen::NewChannel(s) = st.top_mut()
+                && !s.busy
+            {
+                s.picking_answers = !s.picking_answers;
+            }
+        }),
+    );
+    if s.picking_answers {
+        for (id, label) in options {
+            let selected = s.answers == id;
+            let key = format!("channel-answers-{}", id.as_deref().unwrap_or("none"));
+            body = body.child(settings::choice(key, &label, selected, k).on_press(
+                move |st: &mut State| {
+                    if let Screen::NewChannel(s) = st.top_mut()
+                        && !s.busy
+                    {
+                        s.answers = id.clone();
+                        s.picking_answers = false;
+                    }
+                },
+            ));
+        }
+    }
     let (title, button) = match &s.edit {
         None => (
             "New channel",

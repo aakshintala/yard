@@ -19,6 +19,7 @@ pub(super) struct Edit {
     slug: String,
     name: String,
     scope: String,
+    answers: Option<String>,
 }
 
 /// Opens the Settings of the channel `slug` over the screen drawn, from the newest nav that has
@@ -32,9 +33,13 @@ pub(in crate::ui) fn open(st: &mut State, slug: &str) {
         })
     });
     let Some(work) = work else { return };
+    let roles = super::roles(st);
     let sheet = NewChannel {
         name: TextEdit::new(work.name.clone()),
         scope: TextEdit::new(work.scope.clone()),
+        answers: work.answers.clone(),
+        roles,
+        picking_answers: false,
         busy: false,
         line: None,
         unanswered: None,
@@ -42,6 +47,7 @@ pub(in crate::ui) fn open(st: &mut State, slug: &str) {
             slug: work.slug,
             name: work.name,
             scope: work.scope,
+            answers: work.answers,
         }),
     };
     crate::ui::push(st, Screen::NewChannel(sheet));
@@ -56,6 +62,7 @@ pub(super) fn change(s: &NewChannel, of: &Edit) -> Change {
     Change {
         name: typed(&s.name, &of.name),
         scope: typed(&s.scope, &of.scope),
+        answers: (s.answers != of.answers).then(|| s.answers.clone()),
     }
 }
 
@@ -171,6 +178,9 @@ fn landed(st: &mut State, id: u64, sent: &Sent, outcome: Outcome) {
                 if let Some(of) = &mut s.edit {
                     of.name = change.name.clone().unwrap_or_else(|| of.name.clone());
                     of.scope = change.scope.clone().unwrap_or_else(|| of.scope.clone());
+                    if let Some(answers) = &change.answers {
+                        of.answers.clone_from(answers);
+                    }
                 }
             }
             return;

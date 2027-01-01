@@ -67,6 +67,10 @@ fn new_roots_follow_answering_role_but_tags_and_moves_do_not() {
         "/api/works",
         json!({"name": "Kiln", "scope": "Firing.", "answers": "flywheel"}),
     );
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["triage"], "surveyor");
+    assert_eq!(nav["roles"]["flywheel"]["takes_activations"], true);
+    assert_eq!(nav["roles"]["switchyard"]["takes_activations"], false);
     let start = |body| {
         ok(&world, &phone, "/api/topics", body)["topic"]
             .as_i64()

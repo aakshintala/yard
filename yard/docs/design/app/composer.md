@@ -6,7 +6,10 @@ Labels follow Role names.
 Tags and Reply update it immediately, and the thread's refresh updates the server's part; the server decides again on send.
 Without `reply_goes_to`, only tags and quoted roles are shown.
 The line is hidden during edits, on card notes, in stand-ups, and when no name is available.
-New-thread boxes are unchanged (t-3020).
+In a channel's new-thread box on Mac, iPhone and iPad, an untagged draft shows "New thread goes to" and the answering role's display name.
+An unset, removed or inactive answering role falls back to the triage role; a tag hides the line because tags take precedence.
+The nav supplies the triage role and activation eligibility, and an older server that supplies no routing information shows no line rather than guessing.
+The server decides the recipient again when the thread is sent.
 
 The app builds the author, time and content layout of conversation rows and the message field and platform box from shared conversation controls (`app/src/ui/conversation.rs`).
 The screen supplies the post content, its actions, draft and send handling; sharing the controls does not change how a thread keeps or sends a draft.

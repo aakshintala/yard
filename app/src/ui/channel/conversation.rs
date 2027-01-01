@@ -117,8 +117,45 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     )
 }
 
-/// The foot: why a send failed, the open panel, the files attached, and the box. A drop on it
-/// attaches to the box.
+/// Explain only an unaddressed channel route; a tag wins over the channel setting.
+fn recipient(c: &Channel) -> Option<String> {
+    let Place::Channel(channel, _) = &c.place else {
+        return None;
+    };
+    let draft = c.draft.sending(&c.names);
+    if draft.to.is_some() || !draft.tags.is_empty() {
+        return None;
+    }
+    let nav = c.nav.as_ref()?;
+    nav.triage.as_ref()?;
+    let answer = match channel {
+        crate::client::topics::Channel::Work(slug) => nav
+            .works
+            .iter()
+            .find(|work| &work.slug == slug)?
+            .answers
+            .as_deref(),
+        crate::client::topics::Channel::General => None,
+    };
+    let role = match answer {
+        None => nav.triage.as_deref(),
+        Some(id) => match nav.roles.get(id) {
+            None => nav.triage.as_deref(),
+            Some(role) if role.takes_activations == Some(true) => Some(id),
+            Some(role) if role.takes_activations == Some(false) => nav.triage.as_deref(),
+            _ => None,
+        },
+    };
+    Some(match role {
+        Some(id) => format!(
+            "New thread goes to {}",
+            nav.display_names().get(id).map_or(id, String::as_str)
+        ),
+        None => "Recipient unavailable".to_owned(),
+    })
+}
+
+/// The foot: why a send failed, recipient, attachments and the box.
 fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     let mut out = col()
         .key("compose-foot")
@@ -137,6 +174,15 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
                 .color(k.c.text_base)
                 .wrap()
                 .key("compose-line"),
+        );
+    }
+    if let Some(line) = recipient(c) {
+        out = out.child(
+            text(line)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("channel-recipient"),
         );
     }
     if let Some(panel) = compose::panel(&c.draft, &c.names, pick, k) {

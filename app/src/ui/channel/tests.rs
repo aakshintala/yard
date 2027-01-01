@@ -14,6 +14,55 @@ fn root_id(page: &Value) -> u64 {
 }
 
 #[test]
+fn untagged_channel_composer_shows_the_routed_role_and_tags_override_it() {
+    for size in [PHONE, (834.0, 1194.0), MAC] {
+        for (answer, active, expected) in [
+            (Some("flywheel"), Some(true), "New thread goes to Lantern"),
+            (Some("flywheel"), Some(false), "New thread goes to surveyor"),
+            (Some("removed"), None, "New thread goes to surveyor"),
+            (None, None, "New thread goes to surveyor"),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+            nav["triage"] = json!("surveyor");
+            nav["roles"]["flywheel"]["name"] = json!("Lantern");
+            nav["roles"]["flywheel"]["takes_activations"] = json!(active);
+            let work = nav["works"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|work| work["slug"] == "identities")
+                .unwrap();
+            work["answers"] = json!(answer);
+            fake.serve("/api/nav", nav.to_string());
+            let mut rt = opened(&fake, size, "channel-identities");
+            assert!(
+                texts(&rt).iter().any(|text| text == expected),
+                "{size:?}: {:?}",
+                texts(&rt)
+            );
+            crate::ui_tests::tap(&mut rt, "compose-text");
+            typed(&mut rt, "@surveyor ");
+            rt.frame(1.0 / 60.0);
+            assert!(
+                !has(&rt, "channel-recipient"),
+                "tagged threads do not use the channel default"
+            );
+        }
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["triage"] = json!("surveyor");
+        fake.serve("/api/nav", nav.to_string());
+        let rt = opened(&fake, size, "channel-general");
+        assert!(
+            texts(&rt)
+                .iter()
+                .any(|text| text == "New thread goes to surveyor")
+        );
+    }
+}
+
+#[test]
 fn channel_entry_shows_names_from_its_root_on_both_devices() {
     let fake = Arc::new(Fake::console());
     let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(

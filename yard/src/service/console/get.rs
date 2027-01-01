@@ -306,6 +306,11 @@ impl Console {
                     // Whether the app offers Pages (pages.md): asked here, so
                     // Home needs no read of its own for one row.
                     nav["pages"] = config.pages_on().into();
+                    // Use the same routing snapshot as the post write, not merely role presence.
+                    nav["triage"] = config.triage().into();
+                    for (name, role) in nav["roles"].as_object_mut().into_iter().flatten() {
+                        role["takes_activations"] = store.role_takes_activations(name).into();
+                    }
                     Ok(Some(super::picks::nav(&config, nav)))
                 })
             }
