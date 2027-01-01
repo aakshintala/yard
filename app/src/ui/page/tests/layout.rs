@@ -2,8 +2,8 @@
 
 use super::*;
 
-#[test]
-fn spend_page_sample_renders_at_requested_widths() {
+/// The page `yard/briefs/spend-page.md` gives a role to publish, with made-up figures.
+fn spend_sample() -> String {
     let brief = include_str!("../../../../../yard/briefs/spend-page.md");
     let json = brief
         .split("```json\n")
@@ -18,38 +18,118 @@ fn spend_page_sample_renders_at_requested_widths() {
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .zip([1283.2, 183.31, 35.25, 7.0])
+        .zip([18.5, 133.57, 133.57, 7.0])
     {
         item["value"] = serde_json::json!(value);
         if item.get("trend").is_some() {
-            item["trend"] = serde_json::json!([50, 80, 120, 90, 180, 130, 150]);
+            item["trend"] = serde_json::json!([123, 0, 88, 154, 259, 133, 178, 18.5]);
         }
     }
-    parts[1].as_object_mut().unwrap().remove("from");
-    parts[1]["bars"] = serde_json::json!([{ "name":"Mon 24", "value":123 }, { "name":"Tue 25", "value":88 }, { "name":"Wed 26", "value":154 }]);
-    for index in [3, 5, 7] {
-        parts[index].as_object_mut().unwrap().remove("from");
-        parts[index]["rows"] = if index == 7 {
-            serde_json::json!([
-                ["Example subscription", 75, 1796294400000_i64],
-                ["Other plan (old reading)", 30, 1796380800000_i64]
-            ])
-        } else {
-            serde_json::json!([
-                ["Example model or work", 18.5, 1283.2, 3],
-                ["Another", 2.1, 85.0, 0]
-            ])
-        };
-    }
-    let page = page.to_string();
-    for (name, size, dark) in [
-        ("1440-light", (1440.0, 2000.0), false),
-        ("1018-light", (1018.0, 2000.0), false),
-        ("700-light", (700.0, 2000.0), false),
-        ("phone-light", (PHONE.0, 2000.0), false),
-        ("1440-dark", (1440.0, 2000.0), true),
+    parts[7].as_object_mut().unwrap().remove("from");
+    parts[7]["rows"] = serde_json::json!([
+        ["Example subscription", 75, 1796294400000_i64],
+        ["Other plan (old reading)", 30, 1796380800000_i64]
+    ]);
+    page["queries"].as_object_mut().unwrap().remove("runs");
+    page["data"] = serde_json::json!({"runs": {
+        "columns": ["day", "model", "work", "usd", "missing"],
+        "rows": [
+            ["Thu 24", "Example model", "build", 92.5, 0],
+            ["Thu 24", "Another model", "review", 30.5, 1],
+            ["Fri 25", null, null, 0, 0],
+            ["Sat 26", "Example model", "build", 61, 0],
+            ["Sat 26", "Example model", "diagnose", 27, 0],
+            ["Sun 27", "Another model", "review", 154, 2],
+            ["Mon 28", "Example model", "build", 210.25, 0],
+            ["Mon 28", "Another model", "review", 48.75, 0],
+            ["Tue 29", "Example model", "build", 133, 0],
+            ["Wed 30", "Third model", "role runs", 76.5, 1],
+            ["Wed 30", "Example model", "build", 101.5, 0],
+            ["Today", "Example model", "build", 15.5, 0],
+            ["Today", "Third model", "role runs", 3, 0]
+        ]
+    }});
+    page.to_string()
+}
+
+/// A table that groups by the wrong column shows the owner models as kinds of work, each with a wrong sum.
+#[test]
+fn the_spend_page_shows_and_filters_days_models_and_kinds_of_work() {
+    let mut rt = drawn(&spend_sample(), (PHONE.0, 2000.0), false);
+    let part = |rt: &Runtime<Shown>, from: &str, to: &str| {
+        let all = texts(rt).replace('\n', " ");
+        let (_, after) = all
+            .split_once(from)
+            .unwrap_or_else(|| panic!("no {from} in {all}"));
+        let (part, _) = after
+            .split_once(to)
+            .unwrap_or_else(|| panic!("no {to} in {all}"));
+        part.trim().to_string()
+    };
+    let days = |rt: &Runtime<Shown>| part(rt, "Spend each day", "By model");
+    let models = |rt: &Runtime<Shown>| part(rt, "By model", "By kind of work");
+    let work = |rt: &Runtime<Shown>| part(rt, "By kind of work", "Subscription quota left");
+
+    let all_days = "Thu 24 $123 Fri 25 $0 Sat 26 $88 Sun 27 $154 Mon 28 $259 Tue 29 $133 Wed 30 $178 Today $19";
+    let all_models =
+        "Model Spend No cost Example model $641 0 Another model $233 3 Third model $80 1";
+    let all_work = "Work Spend No cost build $614 0 review $233 3 role runs $80 1 diagnose $27 0";
+    assert_eq!(days(&rt), all_days);
+    assert_eq!(models(&rt), all_models);
+    assert_eq!(work(&rt), all_work);
+
+    // Monday: the bars stay whole and both tables are cut to it.
+    tap(&mut rt, "page.1.mark.4");
+    assert_eq!(days(&rt), all_days);
+    assert_eq!(
+        models(&rt),
+        "Mon 28 Model Spend No cost Example model $210 0 Another model $49 0"
+    );
+    assert_eq!(
+        work(&rt),
+        "Mon 28 Work Spend No cost build $210 0 review $49 0"
+    );
+    tap(&mut rt, "page.show-all");
+
+    // A model: its own table stays whole.
+    tap(&mut rt, "page.3.row.1");
+    assert_eq!(
+        days(&rt),
+        "Another model Thu 24 $31 Fri 25 $0 Sat 26 $0 Sun 27 $154 Mon 28 $49 Tue 29 $0 Wed 30 $0 Today $0"
+    );
+    assert_eq!(models(&rt), all_models);
+    assert_eq!(work(&rt), "Another model Work Spend No cost review $233 3");
+    tap(&mut rt, "page.show-all");
+
+    // A kind of work only part of one model's spend went on.
+    tap(&mut rt, "page.5.row.3");
+    assert_eq!(
+        days(&rt),
+        "diagnose Thu 24 $0 Fri 25 $0 Sat 26 $27 Sun 27 $0 Mon 28 $0 Tue 29 $0 Wed 30 $0 Today $0"
+    );
+    assert_eq!(
+        models(&rt),
+        "diagnose Model Spend No cost Example model $27 0"
+    );
+    assert_eq!(work(&rt), all_work);
+}
+
+#[test]
+fn spend_page_sample_renders_at_requested_widths() {
+    let page = spend_sample();
+    for (name, size, dark, held) in [
+        ("1440-light", (1440.0, 2000.0), false, false),
+        ("1018-light", (1018.0, 2000.0), false, false),
+        ("1018-light-held", (1018.0, 2000.0), false, true),
+        ("700-light", (700.0, 2000.0), false, false),
+        ("phone-light", (PHONE.0, 2000.0), false, false),
+        ("phone-light-held", (PHONE.0, 2000.0), false, true),
+        ("1440-dark", (1440.0, 2000.0), true, false),
     ] {
         let mut rt = drawn(&page, size, dark);
+        if held {
+            tap(&mut rt, "page.1.mark.4");
+        }
         assert!(
             overflowing(&rt).is_empty(),
             "{name}: {:?}",

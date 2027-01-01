@@ -305,7 +305,7 @@ mod text;
 pub use fill::{fill, fill_as};
 pub(crate) use fill::{fill_with, run_all};
 pub(crate) use shared::draws;
-pub use shared::{SharedRows, SharedSum};
+pub use shared::{SharedRows, SharedSum, unlinked};
 pub use text::plain_text;
 
 /// Parse and validate a page without evaluating its queries.

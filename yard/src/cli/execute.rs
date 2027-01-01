@@ -329,17 +329,25 @@ fn page_command(
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
     let page = post_page::parse(text.as_bytes())?;
     if let PageCommand::Put { name, by, .. } = command {
-        let page = store.put_live_page(name, &text, named(by)?)?;
-        let text = format!("page {} kept, revision {}", page.name, page.revision);
-        return Output::new(page, text);
+        let kept = store.put_live_page(name, &text, named(by)?)?;
+        let text = format!("page {} kept, revision {}", kept.name, kept.revision);
+        return Output::new(kept, with_unlinked(text, &page));
     }
     if let PageCommand::Fill { .. } = command {
         let value = crate::pages::fill(&page, store).map_err(CliError::Service)?;
         let text = serde_json::to_string_pretty(&value)?;
         return Output::new(value, text);
     }
-    let text = crate::pages::plain_text(&page)?;
+    let text = with_unlinked(crate::pages::plain_text(&page)?, &page);
     Output::new(json!({"text": text}), text)
+}
+
+/// `text`, then a line when charts or tables of `page` will not filter each other.
+fn with_unlinked(text: String, page: &crate::pages::Page) -> String {
+    match crate::pages::unlinked(page) {
+        Some(line) => format!("{}\n{line}", text.trim_end()),
+        None => text,
+    }
 }
 
 /// The name of a command about GitHub that only yardd answers.

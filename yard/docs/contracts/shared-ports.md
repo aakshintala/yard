@@ -93,6 +93,7 @@ A row never changes, no list of posts reads it, and `yard query` has no view of 
 `yard page check <file>` follows [the page validation rules](../design/pages.md#version-1-format-and-validation); callers other than configured roles, the owner and admin are refused under every authorization mode.
 It stores no page.
 Success exits 0.
+A page where two or more charts or tables each use their own `from` passes, with one more line in the text naming them and saying they will not filter each other; `yard page put` adds the same line, in its text only.
 `--json` returns the text in `text`.
 
 - The activation check (harness.md, "When a tool updates").

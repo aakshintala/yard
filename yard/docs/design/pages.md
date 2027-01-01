@@ -270,12 +270,16 @@ The app checks again before it draws.
 - Unknown parts and properties, missing values and anything over a limit are refused with the place and the reason.
 - Limits: 512 KB a file, 256 parts, 8 levels of nesting, 2,000 rows in a table or in shared rows, 16 columns, 64 points on a chart.
 - Shared rows written in the page are grouped by the check, so a wrong type or too many groups is refused; rows from a query are grouped when it is filled.
+- A page where two or more charts or tables each use their own `from` passes, and `page check` and `page put` add one line naming those parts and saying they will not filter each other.
+  Written figures do not count, and a page with at most one such part gets no line.
 - A web link shows its full address and asks before it opens.
 - Each page has a plain-text form, made by `yardd`, for notifications, `yard read` and older apps.
 - A part that cannot be drawn shows an error in its own place, and the rest of the page stays.
 - One setting, `[console] pages`, turns all pages off and leaves the text.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
+It teaches shared rows first, so that a new page filters by default, and keeps `from` for figures that share no rows with anything else.
+It asks the same of the charts in an HTML file, with crossfilter2 put inside the file, since the file may load nothing from outside.
 
 ## Pages in the app
 
@@ -305,16 +309,21 @@ It shows:
 
 - today's spend, the average of the last 7 days, cost per merged pull request, and how many merged;
 - a bar for each day;
-- spend by model and by kind of work;
+- spend and runs with no recorded cost, by model and by kind of work, over the 8 days the bars show;
 - what is left of each subscription.
 
-The last 7 days end yesterday, so a day in progress does not lower the average.
+The bars and those two tables read one query, `runs`, with `of`, so pressing a day, a model or a kind of work filters the other two.
+Its rows are one per day, model and kind of work, and a day with no spend has one row with neither, so its bar stays.
+The big numbers, the trend and the quota have their own queries and never change with a press.
+An app without shared rows refuses the page, so it is published only once the owner's apps draw them.
+
+The last 7 days end yesterday, so a day in progress does not lower the average; the bars and the two tables also count today.
 Cost per merged pull request is everything spent in those 7 days, on any work, over the tickets merged in them.
 Its note says the money is US dollars at list price and explains the runs with no recorded cost.
 Its queries read the views `spend`, `merges` and `quota` (`../contracts.md`, "Query views for figures"), which count as Reports and System do.
 
 What it costs `yardd` while open: one fill took 138 ms of CPU, the mean of 20, and there is at most one a minute, so about 0.23% of one core.
-That was measured on 2026-12-31 on the box, in a test build with SQLite optimised, on a made-up store of 235 MB holding 50,000 job runs, 300,000 events and 3,000 merges, with no role runs in it.
+That was measured on 2026-12-31, before the page shared its rows, on the box, in a test build with SQLite optimised, on a made-up store of 235 MB holding 50,000 job runs, 300,000 events and 3,000 merges, with no role runs in it.
 Closed, it costs nothing.
 The live store was not measured.
 Its views need no migration; the migration for named pages took 2.3 ms on a 458 MB copy of a test store (t-3345).

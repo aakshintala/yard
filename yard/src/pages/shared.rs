@@ -1,8 +1,8 @@
 //! Rows that several parts of a page share through `of`, and the groups and
 //! sums each part makes of them (`docs/design/pages.md`, "Shared rows").
 //!
-//! Holds: The `data` rows, the check of parts that read them, and the one
-//! function that groups them.
+//! Holds: The `data` rows, the check of parts that read them, the one function
+//! that groups them, and the line about parts that share none.
 //!
 //! Edit it for: How a part groups shared rows. The check, the fill, the plain
 //! form and the live pages all group here, so that they agree; the app groups
@@ -103,6 +103,47 @@ pub(super) fn names(parts: &[Part]) -> BTreeSet<String> {
         }
     }
     found
+}
+
+/// The ids of the charts and tables in `parts`, and in the parts inside them,
+/// that a query of their own fills.
+fn own_queries<'a>(parts: &'a [Part], found: &mut Vec<&'a str>) {
+    for part in parts {
+        match part {
+            Part::BarChart {
+                id, from: Some(_), ..
+            }
+            | Part::DonutChart {
+                id, from: Some(_), ..
+            }
+            | Part::LineChart {
+                id, from: Some(_), ..
+            }
+            | Part::Table {
+                id, from: Some(_), ..
+            } => found.push(id),
+            Part::Fold { parts, .. } => own_queries(parts, found),
+            Part::Timeline {
+                items: Some(items), ..
+            } => items
+                .iter()
+                .for_each(|item| own_queries(&item.parts, found)),
+            _ => (),
+        }
+    }
+}
+
+/// One line naming the charts and tables that will not filter each other
+/// because each uses its own `from`. None when fewer than two do.
+pub fn unlinked(page: &Page) -> Option<String> {
+    let mut found = Vec::new();
+    own_queries(&page.parts, &mut found);
+    (found.len() > 1).then(|| {
+        format!(
+            "These will not filter each other, as each uses its own from: {}. Parts that read the same rows with of do.",
+            found.join(", ")
+        )
+    })
 }
 
 /// Check how `part` reads shared rows, and group those already on the page.
