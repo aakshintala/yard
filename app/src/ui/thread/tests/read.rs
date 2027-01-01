@@ -37,7 +37,13 @@ fn thread_10_draws_markdown_day_lines_and_ticks_at_390_1200_and_1000() {
         let column = rect(&rt, "thread-posts");
         let body = rect(&rt, "body-14");
         assert!(body[0] >= column[0] && body[0] + body[2] <= column[0] + column[2] + 0.5);
-        compare(&mut rt, name);
+        // The covered channel's owner mark samples a different shade on macOS.
+        let drawing = if name == "thread-1000" && cfg!(target_os = "macos") {
+            "thread-1000-macos"
+        } else {
+            name
+        };
+        compare(&mut rt, drawing);
     }
 }
 

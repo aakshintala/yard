@@ -256,7 +256,13 @@ fn the_question_names_the_file_on_the_mac() {
     right_click(&mut rt, "file-8");
     tap(&mut rt, "menu-remove-file");
     frames(&mut rt, 2);
-    compare(&mut rt, "file-remove-mac");
+    // The dimmed channel's text samples a different ink shade on macOS.
+    let drawing = if cfg!(target_os = "macos") {
+        "file-remove-mac-macos"
+    } else {
+        "file-remove-mac"
+    };
+    compare(&mut rt, drawing);
 }
 
 /// Opens the question for file 7 of thread 500 as the menu's row would.
