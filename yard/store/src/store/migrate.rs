@@ -363,14 +363,14 @@ type DataStep = fn(&Connection, Timestamp) -> Result<(), StoreError>;
 fn step_for(name: &str) -> Option<DataStep> {
     match name {
         baseline::BASELINE => Some(baseline_step),
-        "202612301202_ticket_state" => Some(|tx, _| ticket_state::start_version(tx)),
         _ => None,
     }
 }
 
 fn baseline_step(tx: &Connection, now: Timestamp) -> Result<(), StoreError> {
     baseline::set_generation(tx, baseline::squashes().len())?;
-    blocks::start_record(tx, now)
+    blocks::start_record(tx, now)?;
+    ticket_state::start_version(tx)
 }
 
 #[cfg(test)]

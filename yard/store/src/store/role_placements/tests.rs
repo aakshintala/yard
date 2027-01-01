@@ -54,14 +54,13 @@ fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
     let (template, _) = setup();
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.pragma_update(None, "foreign_keys", true).unwrap();
-    let migrations = super::super::MIGRATIONS;
-    let index = migrations
-        .iter()
-        .position(|(name, _)| *name == "202612291306_role_placements")
-        .unwrap();
-    for (_, sql) in &migrations[..index] {
-        conn.execute_batch(sql).unwrap();
-    }
+    conn.execute_batch(super::super::MIGRATIONS[0].1).unwrap();
+    // Recreate the historical migration's input while retaining later columns.
+    conn.execute_batch(
+        "DROP TABLE role_routes; DROP TABLE activation_placements;
+         DROP TABLE role_placements; DROP TABLE role_defaults;",
+    )
+    .unwrap();
     // The role's only historical activation on thread 10 is on reply 11.
     // Question 13 is a legacy root without a topic_roots row; post 12 is
     // not a thread. Old rows without a subject must not break the upgrade.
@@ -84,10 +83,17 @@ fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
                     (6, 'flywheel', 'topic', '14', 'ended', 'stopped', 1);",
     )
     .unwrap();
-    // The later ones too: the store reads the columns they add.
-    for (_, sql) in &migrations[index..] {
-        conn.execute_batch(sql).unwrap();
-    }
+    conn.execute_batch(include_str!(
+        "../testdata/squashed/202612291306_role_placements.sql"
+    ))
+    .unwrap();
+    // The later role-moves and hand-placement migrations preserve these rows.
+    conn.execute_batch(
+        "ALTER TABLE role_defaults ADD COLUMN configured TEXT;
+         INSERT INTO role_hand_placements (role, subject)
+         SELECT role, subject FROM role_placements;",
+    )
+    .unwrap();
     let mut store = Store::bare(conn, template.clock.clone()).unwrap();
     // No placement is created for a reply id, a non-thread post or a NULL
     // subject. The migration keeps exactly the three actual thread roots.

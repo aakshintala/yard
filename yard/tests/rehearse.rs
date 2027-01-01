@@ -206,20 +206,17 @@ fn a_good_build_passes_and_reaches_nothing_of_the_install() {
 #[test]
 fn a_migration_that_fails_only_on_the_copys_data_is_named() {
     let yard = Yard::new("rehearse-migration", 1, |text| text);
-    // Its index is already there, so making it again fails.
+    // The baseline's tables are already there, so applying it again fails.
     back_up(
         &yard,
         "yard-1766000000000.db.zst",
-        "DELETE FROM migrations WHERE name = '202612301201_owner_ticket_activity';",
+        "DELETE FROM migrations WHERE name = '0000_baseline';",
     );
 
     let (reason, detail) = failed(&yard, rehearse(&yard));
 
     assert_eq!(reason, Reason::Migration);
-    assert!(
-        detail.starts_with("migration 202612301201_owner_ticket_activity: "),
-        "{detail}"
-    );
+    assert!(detail.starts_with("migration 0000_baseline: "), "{detail}");
 }
 
 #[test]

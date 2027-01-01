@@ -397,10 +397,8 @@ sql | yard/store/src/store/search/figures.rs | Across-ticket first-merge figure 
 history | yard/src/cli/execute.rs | Explicit ticket event history command
 history | yard/src/brief/prompts.rs | Park history excerpt after the session cursor
 sql | yard/store/src/store/migrations/0000_baseline.sql | Baseline schema and historical projection triggers
-sql | yard/store/src/store/migrations/202612301300_ticket_stops.sql | Open stop projection migration
-sql | yard/store/src/store/migrations/202612302000_closed_order.sql | Closed ticket order migration
-sql | yard/store/src/store/migrations/202612312100_counted_state.sql | Counted ticket state migration
-sql | yard/store/src/store/migrations/202701010340_tick_candidates.sql | Check worktrees left and sync marks projection migration
+sql | yard/store/src/store/testdata/squashed/202612301300_ticket_stops.sql | Historical open stop projection fixture for tests
+sql | yard/store/src/store/testdata/squashed/202612302000_closed_order.sql | Historical closed ticket order fixture for tests
 sql | yard/store/src/store/testdata/pre_squash_schema.sql | Historical schema fixture
 history | yard/store/src/store/parks/moves.rs | Transactional placement and stop guards
 history | yard/store/src/store/stale_parks/backup.rs | Historical taker predicate

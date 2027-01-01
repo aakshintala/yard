@@ -128,7 +128,9 @@ fn masked_phantom_migration_keeps_possible_real_machines() {
     let phantom = store.live_rented_machine("[host]").unwrap().unwrap();
     store
         .conn
-        .execute_batch(include_str!("migrations/202701010600_masked_machine.sql"))
+        .execute_batch(include_str!(
+            "testdata/squashed/202701010600_masked_machine.sql"
+        ))
         .unwrap();
     assert!(store.live_rented_machine("[host]").unwrap().is_none());
     assert!(store.rented_machine(phantom.id).unwrap().unwrap().gone);
@@ -146,7 +148,9 @@ fn masked_phantom_migration_keeps_possible_real_machines() {
     store.begin_machine_op(live.id, "make", "key", 1).unwrap();
     store
         .conn
-        .execute_batch(include_str!("migrations/202701010600_masked_machine.sql"))
+        .execute_batch(include_str!(
+            "testdata/squashed/202701010600_masked_machine.sql"
+        ))
         .unwrap();
     assert!(store.live_rented_machine("[host]").unwrap().is_some());
 }

@@ -110,18 +110,17 @@ pub(super) fn known() -> Vec<String> {
 
 #[test]
 fn push_credential_migration_preserves_existing_registrations_with_foreign_keys_on() {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-    let index = MIGRATIONS
-        .iter()
-        .position(|(name, _)| *name == "202612281400_push_credential")
-        .unwrap();
-    let (previous, rest) = MIGRATIONS.split_at(index);
-    for (_, sql) in previous {
-        conn.execute_batch(sql).unwrap();
-    }
+    let (store, _) = testing::store();
+    let conn = &store.conn;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON; ALTER TABLE push_subscriptions DROP COLUMN credential;",
+    )
+    .unwrap();
     conn.execute_batch("INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, bound_to, added_at) VALUES ('a', 'k', 'a', 'phone', 'origin', 1), ('b', 'k', 'a', 'laptop', 'origin', 2);").unwrap();
-    conn.execute_batch(rest[0].1).unwrap();
+    conn.execute_batch(include_str!(
+        "testdata/squashed/202612281400_push_credential.sql"
+    ))
+    .unwrap();
     let rows: Vec<(String, Option<i64>)> = conn
         .prepare("SELECT endpoint, credential FROM push_subscriptions ORDER BY endpoint")
         .unwrap()
@@ -138,14 +137,9 @@ fn push_credential_migration_preserves_existing_registrations_with_foreign_keys_
 
 #[test]
 fn ticket_label_choices_are_backfilled_from_existing_repos_and_closed_tickets() {
-    let conn = Connection::open_in_memory().unwrap();
-    let index = MIGRATIONS
-        .iter()
-        .position(|(name, _)| *name == "202612292013_ticket_edit_reads")
-        .unwrap();
-    for (_, sql) in &MIGRATIONS[..index] {
-        conn.execute_batch(sql).unwrap();
-    }
+    let (store, _) = testing::store();
+    let conn = &store.conn;
+    conn.execute_batch("DROP TRIGGER repo_ticket_labels_insert; DROP TRIGGER repo_ticket_labels_delete; DROP TRIGGER repo_ticket_labels_update; DROP TABLE repo_ticket_labels; DROP INDEX owner_ticket_edits_at;").unwrap();
     conn.execute_batch(
         r#"INSERT INTO tickets (repo, title, body, state, kind, internal, created_at, labels)
            VALUES ('o/r', 'one', '', 'open', 'task', 1, 1, '["blue","amber"]'),
@@ -153,7 +147,10 @@ fn ticket_label_choices_are_backfilled_from_existing_repos_and_closed_tickets() 
                   ('o/other', 'three', '', 'open', 'task', 1, 3, '["foreign","blue"]');"#,
     )
     .unwrap();
-    conn.execute_batch(MIGRATIONS[index].1).unwrap();
+    conn.execute_batch(include_str!(
+        "testdata/squashed/202612292013_ticket_edit_reads.sql"
+    ))
+    .unwrap();
     let rows: Vec<(String, String, i64)> = conn
         .prepare("SELECT repo, label, uses FROM repo_ticket_labels ORDER BY repo, label")
         .unwrap()
@@ -216,10 +213,15 @@ fn removing_channel_fields_preserves_channels_threads_shelves_tickets_and_events
          UPDATE works SET keeper = 'flywheel' WHERE slug = 'kiln';
          INSERT INTO shelf_items(work, kind, ref, title, by, at) VALUES ('kiln', 'link', 'https://example.com', 'Reference', 'owner', 1);
          INSERT INTO work_events(work, name, payload, at) SELECT id, 'work.edited', '{\"keeper\":{\"old\":null,\"new\":\"flywheel\"}}', 1 FROM works WHERE slug = 'kiln';
-         ALTER TABLE works DROP COLUMN answers;
-         DELETE FROM migrations WHERE name IN ('202612301001_remove_channel_keeper', '202612301102_remove_ticket_work', '202612312204_work_answers');"
+         ALTER TABLE works DROP COLUMN answers;"
     ).unwrap();
-    store.migrate().unwrap();
+    for sql in [
+        include_str!("testdata/squashed/202612301001_remove_channel_keeper.sql"),
+        include_str!("testdata/squashed/202612301102_remove_ticket_work.sql"),
+        include_str!("testdata/squashed/202612312204_work_answers.sql"),
+    ] {
+        store.conn.execute_batch(sql).unwrap();
+    }
     assert_eq!(store.work("kiln").unwrap().id, work.id);
     let answers: Option<String> = store
         .conn
@@ -490,8 +492,8 @@ fn upgrade_race_rounds(part: usize) {
         let dir = crate::store::testing::temp_path(&format!("race-{round}"));
         let path = testing::store_from_before(&dir);
         let before = recorded(&Connection::open(&path).unwrap());
-        assert_eq!(before.len(), 13);
-        assert_eq!(before.last().unwrap(), "202612281302_github_call_caller");
+        assert_eq!(before.len(), 62);
+        assert_eq!(before.last().unwrap(), "202701010900_role_hand_placements");
         // A real store is in WAL mode already; switching modes is a
         // separate race that the fixture would otherwise hit.
         drop(Store::connect(&path).unwrap());
@@ -549,8 +551,8 @@ fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
     let dir = crate::store::testing::temp_path("copy-fails");
     let path = testing::store_from_before(&dir);
     let before = recorded(&Connection::open(&path).unwrap());
-    assert_eq!(before.len(), 13);
-    assert_eq!(before.last().unwrap(), "202612281302_github_call_caller");
+    assert_eq!(before.len(), 62);
+    assert_eq!(before.last().unwrap(), "202701010900_role_hand_placements");
     // A file where the backup directory should be.
     let backup_dir = dir.join("backups");
     std::fs::write(&backup_dir, "").unwrap();
