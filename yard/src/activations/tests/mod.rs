@@ -35,6 +35,7 @@ mod prompt_cache;
 mod reminders;
 mod resume;
 mod role_alerts;
+mod role_guide;
 mod role_names;
 mod role_skills;
 mod role_sweeps;
