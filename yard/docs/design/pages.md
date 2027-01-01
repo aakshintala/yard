@@ -295,6 +295,7 @@ Full-screen diagrams still use the whole window.
 An explicitly built `page-viewer` copy can show one checked file, a scrolling folder of JSON pages, or bundled samples (`report.json` and `spending.json`, including on an iPhone simulator).
 Each file is checked before drawing; a refused or unreadable file shows its error without hiding the other pages.
 The inspection window opens only when its launch flag is given.
+It paints the app's page colour across the whole window in light and dark, following the device.
 The ordinary build has no viewer entry point or bundled samples; no flag leaves the ordinary app unchanged.
 The flags are specified in `app.md`, The toolkit.
 
