@@ -50,6 +50,7 @@ mod slot_wakes;
 mod started_limit;
 mod stops;
 mod test_slots;
+mod tick_measure;
 mod tick_timing;
 mod urgent_slots;
 mod wait_rows;

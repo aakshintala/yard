@@ -341,7 +341,7 @@ pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED};
 #[cfg(any(test, feature = "test-support"))]
 pub use import::GATE_BODY;
 pub use import::{FromLabels, ImportedText, ImportedTicket};
-pub use issue_sync::{IssueImport, Published, github_time};
+pub use issue_sync::{IssueImport, IssueMark, Published, github_time};
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::tests as journal_tests;
 pub use journal::{JournalFilter, JournalLine, session_of};

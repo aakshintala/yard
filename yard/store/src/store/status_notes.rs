@@ -346,11 +346,12 @@ impl Store {
     /// its tickets that changes the pack ([`PACK_EVENT`]), or a gate ticket
     /// made (D-1181-1, 2). A question or alert to the owner is not activity:
     /// the owner sees it as a card, and it starts no note.
+    /// `CROSS JOIN` reads the events after the mark, not every ticket's.
     pub fn status_activity(&self, repo: &str, since: Through) -> Result<bool, StoreError> {
         let pack_event = PACK_EVENT.replace("{HOLD}", TICKET_MERGE_HOLD);
         Ok(self.conn.query_row(
             &format!(
-                "SELECT EXISTS (SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
+                "SELECT EXISTS (SELECT 1 FROM events e CROSS JOIN tickets t ON t.id = e.ticket_id
                                 WHERE t.repo = ?1 AND e.seq > ?2 AND {pack_event})
                      OR EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND body = ?3
                                 AND internal = 1 AND github_issue IS NULL AND id > ?4)"

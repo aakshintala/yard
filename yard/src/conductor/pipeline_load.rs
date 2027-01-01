@@ -149,10 +149,7 @@ pub(crate) fn would_park(
     pipeline_of: &dyn Fn(&crate::store::Ticket) -> &'static Pipeline,
 ) -> Result<Vec<WouldPark>, crate::store::StoreError> {
     let mut parks = Vec::new();
-    for ticket in store.list_tickets()? {
-        if ticket.state == crate::store::TicketState::Closed {
-            continue;
-        }
+    for ticket in store.open_tickets()? {
         // A row that does not parse is that ticket's error, not the store's:
         // it is logged and the scan goes on, so one bad ticket does not stop
         // `yardd` starting. The ticket's own pass reads its record strictly,

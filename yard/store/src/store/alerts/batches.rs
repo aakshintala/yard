@@ -38,7 +38,7 @@ impl Store {
         self.joined(|| {
             self.clear_closed_alerts()?;
             let mut stmt = self.conn.prepare(
-                "SELECT d.role, d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
+                "SELECT d.role, d.post FROM alert_delivery d CROSS JOIN posts p ON p.id = d.post
                  WHERE d.batched = 1 AND d.answered_by IS NULL AND p.at <= ?1
                  AND NOT EXISTS (SELECT 1 FROM alert_batch_members m JOIN alert_batches b ON b.id = m.batch
                    WHERE m.post = d.post AND (b.ended_at IS NULL OR b.ended_at > ?1))
@@ -76,8 +76,8 @@ impl Store {
         let closed = self
             .conn
             .prepare(
-                "SELECT d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
-                 JOIN tickets t ON t.id = p.ticket WHERE t.state = 'closed'",
+                "SELECT d.post FROM alert_delivery d CROSS JOIN posts p ON p.id = d.post
+                 CROSS JOIN tickets t ON t.id = p.ticket WHERE t.state = 'closed'",
             )?
             .query_map([], |row| row.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;

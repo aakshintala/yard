@@ -1,7 +1,9 @@
 //! What the issue sync (`docs/design/move.md`, section 5) keeps between
 //! ticks: each repo's poll cursor, what its last import left for the next
-//! poll, and per ticket the text, carried labels and milestone yard last
-//! wrote to the ticket's issue.
+//! poll, per ticket the text, carried labels and milestone yard last wrote
+//! to the ticket's issue, and the marks (`issue_marks`) of the tickets whose
+//! issue may differ from that. Triggers set a mark on each change to what is
+//! published; a sync takes away only the marks it read.
 
 use std::time::Duration;
 
@@ -45,7 +47,86 @@ pub struct Published {
     pub milestone: Option<String>,
 }
 
+/// One change to what a ticket publishes, not yet seen through by a sync. A
+/// later change to the same ticket replaces it with a mark of another `id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssueMark {
+    pub id: i64,
+    pub ticket: TicketId,
+}
+
 impl Store {
+    /// The marked tickets of `repo`, in ticket order: every one whose issue
+    /// may differ from what yard last wrote. Reads no ticket.
+    pub fn issue_marks(&self, repo: &str) -> Result<Vec<IssueMark>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, ticket FROM issue_marks WHERE repo = ?1 ORDER BY ticket")?;
+        Ok(statement
+            .query_map([repo], |row| {
+                Ok(IssueMark {
+                    id: row.get(0)?,
+                    ticket: TicketId(row.get(1)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Mark every linked ticket of `repo`, so the next sync compares them
+    /// all.
+    pub fn mark_every_issue(&self, repo: &str) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        self.conn
+            .execute("DELETE FROM issue_marks WHERE repo = ?1", [repo])?;
+        self.conn.execute(
+            "INSERT INTO issue_marks (ticket, repo) SELECT id, repo FROM tickets
+             WHERE repo = ?1 AND github_issue IS NOT NULL AND NOT internal ORDER BY id",
+            [repo],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Take away `marks`, whose tickets need nothing written. A ticket
+    /// changed since keeps its newer mark.
+    pub fn clear_issue_marks(&self, marks: &[IssueMark]) -> Result<(), StoreError> {
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let tx = self.transaction()?;
+        {
+            let mut statement = self.conn.prepare("DELETE FROM issue_marks WHERE id = ?1")?;
+            for mark in marks {
+                statement.execute([mark.id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record `published` as written to the marked ticket's issue and take
+    /// its mark away, in one transaction. A ticket changed since the mark
+    /// was read stays marked.
+    pub fn settle_issue_mark(
+        &self,
+        mark: IssueMark,
+        published: &Published,
+    ) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        let unchanged = self
+            .conn
+            .execute("DELETE FROM issue_marks WHERE id = ?1", [mark.id])?
+            == 1;
+        self.set_published(mark.ticket, published)?;
+        if unchanged {
+            // The mark that recording it has just set.
+            self.conn
+                .execute("DELETE FROM issue_marks WHERE ticket = ?1", [mark.ticket.0])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The `updated_at` the next poll of `repo` reads from; `None` before
     /// the first poll, and when the last one ran under another `only_label`:
     /// the issues that fence left out were passed over, so the poll starts

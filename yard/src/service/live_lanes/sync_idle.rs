@@ -3,6 +3,11 @@
 //! An observer connection sees commits made by every store connection. Its
 //! version is read before work starts, so even a concurrent commit is seen on
 //! the following pass. A failed or incomplete pass never earns a mark.
+//!
+//! The gate only saves opening the store while nothing at all is committed.
+//! What a pass publishes comes from the store's own marks of changed tickets
+//! (`store/src/store/issue_sync.rs`), so a pass woken by an unrelated commit
+//! reads no ticket.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -19,6 +24,14 @@ pub(in crate::service) struct Idle {
 }
 
 impl Idle {
+    /// Whether the gate has run under this very `config`. It has not after a
+    /// restart or a reload, when every linked ticket is compared once.
+    pub(super) fn holds(&self, config: &Arc<Config>) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, config))
+    }
+
     /// Read the version on a dedicated connection, never one that writes.
     pub(super) fn observe(&mut self, config: Arc<Config>) -> rusqlite::Result<i64> {
         if self
@@ -213,8 +226,10 @@ mod tests {
             .unwrap();
         };
         sync();
+        sync(); // Record the first pass taking away the ticket's mark.
+        let settled = calls.get();
         sync();
-        assert_eq!(calls.get(), 1);
+        assert_eq!(calls.get(), settled, "must be idle before a rename");
         store
             .edit_ticket(
                 id,
@@ -270,43 +285,133 @@ mod tests {
         let dir = crate::testing::temp_path("issue-sync-unrelated-post");
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
-        let config = Arc::new(Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap());
+        let config =
+            Arc::new(Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap());
         let mut store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
         let repo = "example/widgets";
-        let id = store.new_ticket(&NewTicket {
-            github_issue: Some(IssueNumber(1)), repo: repo.into(), title: "Original".into(),
-            body: "Body".into(), kind: TicketKind::Task, internal: false,
-            blocked_by: vec![], tier: Tier::default(),
-        }).unwrap().id;
-        store.set_published(id, &Published {
-            title: "Original".into(), body: "Body".into(), labels: vec![], milestone: None,
-        }).unwrap();
+        let id = store
+            .new_ticket(&NewTicket {
+                github_issue: Some(IssueNumber(1)),
+                repo: repo.into(),
+                title: "Original".into(),
+                body: "Body".into(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: vec![],
+                tier: Tier::default(),
+            })
+            .unwrap()
+            .id;
+        store
+            .set_published(
+                id,
+                &Published {
+                    title: "Original".into(),
+                    body: "Body".into(),
+                    labels: vec![],
+                    milestone: None,
+                },
+            )
+            .unwrap();
         store.close_ticket(id).unwrap();
         let github = FakeCodeHost::new();
         let mut idle = Idle::default();
         let version = idle.observe(config.clone()).unwrap();
-        idle.run(false, || Ok::<_, crate::sync::SyncError>(version), || {
-            crate::sync::publish(&store, &config, &github, repo, &|s| Ok(s.to_string()))?;
-            Ok(true)
-        }).unwrap();
-        store.new_post(&NewPost {
-            sender: "surveyor".into(), addressee: Some("owner".into()), kind: PostKind::Post,
-            ticket: Some(id), reply_to: None, body: "Unrelated update".into(),
-        }).unwrap();
+        idle.run(
+            false,
+            || Ok::<_, crate::sync::SyncError>(version),
+            || {
+                crate::sync::publish(&store, &config, &github, repo, &|s| Ok(s.to_string()))?;
+                Ok(true)
+            },
+        )
+        .unwrap();
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Post,
+                ticket: Some(id),
+                reply_to: None,
+                body: "Unrelated update".into(),
+            })
+            .unwrap();
         let reads = Arc::new(AtomicUsize::new(0));
         let counted = reads.clone();
-        crate::store::testing::connection_mut(&mut store).authorizer(Some(move |ctx: AuthContext<'_>| {
-            if let AuthAction::Read { table_name: "tickets", column_name: "body" } = ctx.action {
-                counted.fetch_add(1, Ordering::Relaxed);
-            }
-            Authorization::Allow
-        })).unwrap();
+        crate::store::testing::connection_mut(&mut store)
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name: "tickets",
+                    column_name: "body",
+                } = ctx.action
+                {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
         let version = idle.observe(config.clone()).unwrap();
-        idle.run(false, || Ok::<_, crate::sync::SyncError>(version), || {
-            crate::sync::publish(&store, &config, &github, repo, &|s| Ok(s.to_string()))?;
-            Ok(true)
-        }).unwrap();
-        assert_eq!(reads.load(Ordering::Relaxed), 0, "unchanged ticket bodies must not be read after an unrelated post");
+        idle.run(
+            false,
+            || Ok::<_, crate::sync::SyncError>(version),
+            || {
+                crate::sync::publish(&store, &config, &github, repo, &|s| Ok(s.to_string()))?;
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "unchanged ticket bodies must not be read after an unrelated post"
+        );
+    }
+
+    /// A reload, like a restart, compares every linked ticket once: one with
+    /// no record of what was written gets it, which no mark asks for.
+    #[test]
+    fn a_reloaded_config_compares_every_linked_ticket_once() {
+        use super::super::*;
+
+        let (_, _) = crate::store::testing::store();
+        let dir = crate::testing::temp_path("issue-sync-reload");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let config = || Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+        let store = Store::open_configured(&config(), Arc::new(SystemClock)).unwrap();
+        let repo = "example/widgets";
+        let id = store
+            .new_ticket(&NewTicket {
+                github_issue: Some(IssueNumber(1)),
+                repo: repo.into(),
+                title: "Original".into(),
+                body: "Body".into(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: vec![],
+                tier: Tier::default(),
+            })
+            .unwrap()
+            .id;
+        let shared = Shared::new(1);
+        let lanes = |config: Config| LiveLanes {
+            config: config.into(),
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(Workers::default()),
+            tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
+        };
+        let forget = || {
+            crate::store::testing::execute(&store, "DELETE FROM issue_published", []);
+        };
+        let running = lanes(config());
+        running.sync_issues(repo, false, &shared).unwrap();
+        assert!(store.published(id).unwrap().is_some());
+        forget();
+        running.sync_issues(repo, false, &shared).unwrap();
+        assert!(store.published(id).unwrap().is_none());
+        lanes(config()).sync_issues(repo, false, &shared).unwrap();
+        assert!(store.published(id).unwrap().is_some());
     }
 
     #[test]
