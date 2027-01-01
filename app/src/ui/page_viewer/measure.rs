@@ -17,6 +17,12 @@ pub(super) struct Measure {
     done: bool,
     #[cfg(any(target_os = "ios", test))]
     ready: bool,
+    #[cfg(target_os = "ios")]
+    cpu_start: Option<u64>,
+    #[cfg(target_os = "ios")]
+    first_view: bool,
+    #[cfg(target_os = "ios")]
+    cpu_scroll: CpuScroll,
     pub target: Option<f32>,
 }
 
@@ -34,6 +40,12 @@ impl Measure {
             done: false,
             #[cfg(any(target_os = "ios", test))]
             ready: false,
+            #[cfg(target_os = "ios")]
+            cpu_start: crate::platform::device::thread_cpu_ns(),
+            #[cfg(target_os = "ios")]
+            first_view: true,
+            #[cfg(target_os = "ios")]
+            cpu_scroll: CpuScroll::default(),
             target: None,
         }
     }
@@ -55,7 +67,31 @@ impl Measure {
     }
 
     #[cfg(target_os = "ios")]
+    pub fn milestone(&self, stage: &str) {
+        let ms = self
+            .cpu_start
+            .zip(crate::platform::device::thread_cpu_ns())
+            .and_then(|(start, end)| end.checked_sub(start))
+            .map(|ns| ns as f64 / 1_000_000.0);
+        eprintln!(
+            "yard-page-measure {}",
+            json!({"event": "cpu_first_draw", "stage": stage, "cpu_ms": ms})
+        );
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn view_start(&mut self) -> bool {
+        if !self.first_view {
+            return false;
+        }
+        self.first_view = false;
+        self.milestone("view_start");
+        true
+    }
+
+    #[cfg(target_os = "ios")]
     pub fn ready(&mut self) {
+        self.milestone("ready");
         let ms = self.start.elapsed().as_secs_f64() * 1000.0;
         for line in self.ready_at(ms) {
             eprintln!("yard-page-measure {line}");
@@ -77,8 +113,18 @@ impl Measure {
     #[cfg(target_os = "ios")]
     pub fn poll_frame(&mut self, pos: ScrollPos) {
         let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        if self.ready && !self.done && pos.max[1] > 0.0 && pos.viewport[1] > 0.0 {
+            self.cpu_scroll
+                .sample(pos.offset[1], crate::platform::device::thread_cpu_ns());
+        }
         for line in self.poll_frame_at(ms, pos) {
             eprintln!("yard-page-measure {line}");
+            if line["event"] == "scroll" {
+                eprintln!(
+                    "yard-page-measure {}",
+                    json!({"event": "cpu_scroll", "disturbed": self.disturbed, "steps": self.cpu_scroll.steps})
+                );
+            }
         }
     }
 
@@ -163,9 +209,58 @@ impl Measure {
     }
 }
 
+#[cfg(any(target_os = "ios", test))]
+#[derive(Default)]
+struct CpuScroll {
+    offset: Option<f32>,
+    cpu: Option<u64>,
+    steps: Vec<Value>,
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl CpuScroll {
+    // Keep the baseline through repeated polls: the next reached offset includes all work
+    // since the last reached offset, not merely work since the most recent idle poll.
+    fn sample(&mut self, offset: f32, cpu: Option<u64>) {
+        if self.offset.is_some_and(|old| (offset - old).abs() <= 0.5) {
+            return;
+        }
+        if self.offset.is_some() {
+            let ms = self
+                .cpu
+                .zip(cpu)
+                .and_then(|(a, b)| b.checked_sub(a))
+                .map(|ns| ns as f64 / 1_000_000.0);
+            self.steps.push(json!({"offset": offset, "cpu_ms": ms}));
+        }
+        self.offset = Some(offset);
+        self.cpu = cpu;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_steps_include_repeated_polls_and_report_missing_clock() {
+        let mut cpu = CpuScroll::default();
+        cpu.sample(0.0, Some(1_000_000));
+        cpu.sample(0.0, Some(2_000_000));
+        cpu.sample(40.0, Some(4_500_000));
+        cpu.sample(80.0, None);
+        cpu.sample(120.0, Some(9_000_000));
+        cpu.sample(160.0, Some(10_000_000));
+        assert_eq!(
+            cpu.steps,
+            vec![
+                json!({"offset": 40.0, "cpu_ms": 3.5}),
+                json!({"offset": 80.0, "cpu_ms": null}),
+                json!({"offset": 120.0, "cpu_ms": null}),
+                json!({"offset": 160.0, "cpu_ms": 1.0}),
+            ]
+        );
+    }
 
     #[test]
     fn reports_every_interval_and_accepts_a_frame_at_previous_offset() {

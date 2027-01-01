@@ -30,17 +30,26 @@ class PhoneReport(unittest.TestCase):
         draw = line(event="first_draw", signal="ui_frame_poll", ms=42)
         scroll = line(event="scroll", signal="ui_frame_poll", disturbed=False,
                       intervals=[{"ms": 20, "offset": 40}, {"ms": 15, "offset": 80}])
+        milestones = [line(event="cpu_first_draw", stage=stage, cpu_ms=ms)
+                      for stage, ms in (("load_end", 0.2), ("view_start", 1),
+                                        ("view_end", 1.5), ("ready", 2))]
+        cpu_scroll = line(event="cpu_scroll", disturbed=False,
+                          steps=[{"offset": 40, "cpu_ms": 3.5}, {"offset": 80, "cpu_ms": None}])
         args = ["runner", "phone-id", "bundle-id", "--with-pages-bytes", "5000",
                 "--without-pages-bytes", "4000", "--size-method", "two release exports"]
         for last, expected in ((scroll, "Ten minus zero RSS: 300 bytes; 30 MB (decimal) target: hit"),
                                ("", "Ten minus zero RSS target: unmeasured")):
             out = io.StringIO()
             with patch.object(sys, "argv", args), patch.object(phone, "launch", side_effect=[
-                (draw, None), (draw, None), (draw + "\n" + line(event="memory", bytes=1000), None),
-                (last + "\n" + line(event="memory", bytes=1300), None),
+                (draw + "\n" + "\n".join(milestones), None), (draw, None),
+                (draw + "\n" + line(event="memory", bytes=1000), None),
+                (last + "\n" + cpu_scroll + "\n" + line(event="memory", bytes=1300), None),
             ]) as launch, contextlib.redirect_stdout(out):
                 phone.main()
             self.assertIn(expected, out.getvalue())
+            for milestone in milestones:
+                self.assertIn(milestone, out.getvalue())
+            self.assertIn(cpu_scroll, out.getvalue())
             self.assertIn("time from frame to frame on the UI thread, not what reached the screen", out.getvalue())
             self.assertIn("UI-thread ready signal", out.getvalue())
             if last:

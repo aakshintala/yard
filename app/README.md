@@ -29,6 +29,13 @@ It builds for the simulator, wraps the binary in `target/ios/Yard.app`, and inst
 
 For the page inspection build, add `PAGE_VIEWER=1` and pass `--show-page-samples` to the simulator launcher. `PROFILE=release` makes its release build. `YARD_PAGE_COUNT` in the app's environment repeats its bundled fixtures up to 100 pages, or draws none at zero, for measurements; on the simulator pass it with the `SIMCTL_CHILD_` prefix.
 
+On iPhone and simulator, `YARD_PAGE_MEASURE=1` also logs main-thread CPU time, not elapsed time or GPU time.
+The `cpu_first_draw` milestones are cumulative from immediately before source loading: `load_end`, the beginning and end of the first app view callback, and Rune's `on_ready` callback.
+The gaps include any other work on that thread, including platform and Rune work, and do not identify a function or prove a frame reached the screen.
+The completed ten-page `cpu_scroll` log lists CPU consumed between reached offsets, including repeated polls and unrelated main-thread work; its `disturbed` flag has the same meaning as the scroll log.
+A `null` CPU value means the clock could not be read and is not a zero measurement.
+The phone measurement script includes these logs in its raw output, so a real-phone run can compare their offsets with its late intervals.
+
 For a logged-in Mac measurement run, use `bash app/measure-viewer-mac.sh <report-file>`. It builds the release viewer (in a build slot only when `YARD_JOB` is set), opens each bundled sample and zero- and ten-page windows, and writes device, OS, frame logs and process RSS to that file. It touches no ordinary app session or settings. `YARD_PAGE_MEASURE=1` enables the test-only meter: first draw runs from starting to load the source through Rune's first `on_frame_drawn` callback; ten pages scroll from top to bottom, 40 points per drawn frame, with 60 Hz poll requests. The log lists each drawn-callback interval and ending offset; the report gives the first interval separately and excludes it from the slowest, median, count and budget comparison. These intervals include scheduling and draw/submission, not verified scanout. An offset unlike the last requested target and the previous offset, within 0.5 points, marks the run disturbed by other scrolling and asks for a repeat instead of a scroll hit or miss. The report compares against 100 ms, a 16.667 ms 60 Hz frame budget, and 30 MB (decimal) of RSS growth. Missing or invalid log lines are reported as unmeasured, never replaced by launch time. A budget hit is not proof of zero physical dropped frames.
 
 The app asks for the console's address at first launch and keeps its origin. Settings live in `prefs.json` under `~/Library/Application Support/dev.yard.app`; delete the file to see the first launch again.

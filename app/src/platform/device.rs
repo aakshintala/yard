@@ -1,6 +1,6 @@
 //! The device's model, OS version and the app's memory footprint, through `sysctlbyname` and
 //! `task_info`, for the report on how the app last ended (`ended::probe`, t-1197).
-//! The inspection viewer also reads resident memory here for its measurement report.
+//! The inspection viewer also reads resident memory and main-thread CPU time here for its report.
 
 use std::ffi::{CString, c_char, c_int, c_void};
 
@@ -15,6 +15,32 @@ unsafe extern "C" {
     /// What `mach_task_self()` reads: the task's own port.
     static mach_task_self_: u32;
     fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> c_int;
+    #[cfg(all(feature = "page-viewer", target_os = "ios"))]
+    fn clock_gettime(clock: c_int, time: *mut ThreadTime) -> c_int;
+}
+
+/// Darwin's CLOCK_THREAD_CPUTIME_ID is 16; the clock counts CPU, not elapsed time.
+#[cfg(all(feature = "page-viewer", target_os = "ios"))]
+#[repr(C)]
+struct ThreadTime {
+    seconds: i64,
+    nanos: i64,
+}
+
+#[cfg(all(feature = "page-viewer", target_os = "ios"))]
+pub(crate) fn thread_cpu_ns() -> Option<u64> {
+    let mut time = ThreadTime {
+        seconds: 0,
+        nanos: 0,
+    };
+    // SAFETY: `time` is a writable Darwin timespec, and clock 16 is the calling thread's CPU clock.
+    let ok = unsafe { clock_gettime(16, &mut time) };
+    if ok != 0 || time.seconds < 0 || !(0..1_000_000_000).contains(&time.nanos) {
+        return None;
+    }
+    (time.seconds as u64)
+        .checked_mul(1_000_000_000)?
+        .checked_add(time.nanos as u64)
 }
 
 /// A string sysctl, such as `hw.machine`.
