@@ -20,14 +20,30 @@ pub(super) fn yard_first(yard: &Path, path: &std::ffi::OsStr) -> OsString {
 }
 
 impl LiveJobRunner {
-    pub(super) fn output_secrets(&self) -> Vec<String> {
-        let mut secrets = self
+    pub(crate) fn output_secrets(&self) -> Vec<String> {
+        let secrets = self
             .config
             .credential_config
             .as_deref()
             .and_then(|path| crate::config::Config::load(path).ok())
             .map(|config| crate::ports::github::redact::Known::from_config(&config).into_secrets())
             .unwrap_or_default();
+        self.with_output_secrets(secrets)
+    }
+
+    /// Recovery must not use an incomplete current credential inventory.
+    pub(crate) fn output_secrets_checked(&self) -> Result<Vec<String>, ()> {
+        let secrets = match self.config.credential_config.as_deref() {
+            Some(path) => {
+                let config = crate::config::Config::load(path).map_err(|_| ())?;
+                crate::ports::github::redact::Known::from_config(&config).into_secrets()
+            }
+            None => Vec::new(),
+        };
+        Ok(self.with_output_secrets(secrets))
+    }
+
+    fn with_output_secrets(&self, mut secrets: Vec<String>) -> Vec<String> {
         secrets.extend(self.config.token.iter().cloned());
         let env: Vec<_> = check_env_values_from(
             self.config.check_env.iter().map(String::as_str),

@@ -1128,8 +1128,31 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
         "tool_call_completed" => {
             let logged = record_completion(&ev, state);
             let completed = logged.is_some();
-            if let Some(Event::Tool { name, .. }) = &logged {
+            if let Some(Event::Tool { name, action, .. }) = &logged {
                 state.last_completed_tool = Some(name.clone());
+                // A completion can say denied without a permission resolution.
+                // Preserve that distinction from an ordinary failed command.
+                let recorded_denial = action
+                    .as_ref()
+                    .and_then(|id| state.actions.get(id))
+                    .and_then(|record| record.resolution.as_ref())
+                    .is_some_and(|resolution| {
+                        resolution.decision == "deny"
+                            && matches!(
+                                resolution.decided_by.as_deref(),
+                                Some("reviewer" | "no_reviewer" | "budget")
+                            )
+                    });
+                if non_empty(payload, "status").as_deref() == Some("denied") && !recorded_denial {
+                    state.log.push(Event::Permission {
+                        action: action.clone(),
+                        decision: "deny".into(),
+                        decided_by: "completion".into(),
+                        reason: non_empty(payload, "reason").unwrap_or_default(),
+                        reviewer_model: None,
+                        stage: None,
+                    });
+                }
             }
             state.log.extend(logged);
             // The model is on its own again once no call is open: a stall
@@ -1522,6 +1545,27 @@ mod tests {
             call("b", "yard job end done --form -"),
         ]);
         assert_eq!(later.denied_ending(), None);
+    }
+
+    #[test]
+    fn denied_completion_without_resolution_is_distinct_from_a_failed_command() {
+        let request = json!({"kind":"tool_call_requested","action_id":"a","payload":{"name":"shell","arguments":{"command":"make"}}});
+        let denied =
+            json!({"kind":"tool_call_completed","action_id":"a","payload":{"status":"denied"}});
+        let state = fold(&[request.clone(), denied.clone()]);
+        assert!(
+            matches!(state.log.as_slice(), [Event::Permission { decision, decided_by, .. }, Event::Tool { failed: true, .. }] if decision == "deny" && decided_by == "completion")
+        );
+        let resolution = json!({"kind":"permission_resolved","action_id":"a","payload":{"decision":"deny","decided_by":"reviewer","reason":"refused"}});
+        let state = fold(&[request, resolution, denied]);
+        assert_eq!(
+            state
+                .log
+                .iter()
+                .filter(|event| matches!(event, Event::Permission { .. }))
+                .count(),
+            1
+        );
     }
 
     #[test]

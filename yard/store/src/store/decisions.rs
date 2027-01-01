@@ -48,13 +48,12 @@ pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::values::step:
         .rposition(|row| crate::values::constants::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..]);
     // A park this build cannot read is none it knows the rules of.
-    match open
-        .iter()
-        .rev()
-        .find(|row| row.name == "parked")
-        .map(Event::from_row)
-    {
-        Some(Ok(Event::Parked(report))) => Some(report),
+    let row = open.iter().rev().find(|row| row.name == "parked")?;
+    match Event::from_row(row) {
+        Ok(Event::Parked(mut report)) => {
+            report.seen = super::overrides::effective_seen(open, row).to_string();
+            Some(report)
+        }
         _ => None,
     }
 }
@@ -227,10 +226,24 @@ impl Store {
     pub(super) fn open_park_event(&self, ticket: TicketId) -> Result<Option<EventRow>, StoreError> {
         let mut names = vec!["parked"];
         names.extend(crate::values::constants::RELEASES);
-        Ok(self
+        let mut park = self
             .newest_named(ticket, &names, i64::MAX)?
             .pop()
-            .filter(|row| row.name == "parked"))
+            .filter(|row| row.name == "parked");
+        if let Some(row) = park.as_mut()
+            && let Some(correction) = self
+                .events_named_between(ticket, &[super::DENIAL_CORRECTED], row.seq, i64::MAX)?
+                .into_iter()
+                .rev()
+                .find(|event| event.payload["park"].as_i64() == Some(row.seq))
+            && let Some(seen) = correction.payload["seen"].as_str()
+        {
+            row.payload["seen"] = Value::String(seen.to_string());
+            if let Some(twice) = correction.payload["refused_twice"].as_bool() {
+                row.payload["refused_twice"] = Value::Bool(twice);
+            }
+        }
+        Ok(park)
     }
 
     /// Whether the ticket's open park is `plan_review`: a role's plain

@@ -1,3 +1,17 @@
+/// A sensitive handoff can cross the worker protocol without appearing in debug logs.
+#[test]
+fn handoff_form_round_trips_but_debug_hides_its_content() {
+    let secret = "unredacted-job-secret";
+    let message = Message::ScrubHandoff {
+        id: 1,
+        key: "job".into(),
+        form: HandoffForm(secret.into()),
+    };
+    assert!(!format!("{message:?}").contains(secret));
+    let encoded = serde_json::to_string(&message).unwrap();
+    assert_eq!(serde_json::from_str::<Message>(&encoded).unwrap(), message);
+}
+
 /// A register over any number of ended dirs stays under the budget and
 /// keeps every unfinished one.
 #[test]

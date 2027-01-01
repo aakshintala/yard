@@ -851,8 +851,8 @@ pub(crate) fn execute_store_on(
         // The bundle is written by the runner on the ticket's host, which
         // only yardd reaches.
         Command::Park {
-            command: ParkCommand::Bundle { .. },
-        } => Err(CliError::NeedsService("park bundle")),
+            command: ParkCommand::Bundle { .. } | ParkCommand::CorrectDenial { .. },
+        } => Err(CliError::NeedsService("park bundle or correct-denial")),
         Command::Unpark(UnparkArgs {
             ticket,
             by,

@@ -21,9 +21,94 @@ const REMOTE: &str = "origin";
 /// decision").
 pub const OVERRIDE_RAN: &str = "override.ran";
 
+/// A correction to a specific still-open denied park, never a new stop:
+/// `{park, seen, refused_twice, by}` gives the park's event sequence, the
+/// corrected evidence, whether the retry is spent, and the requesting taker.
+/// Readers apply the newest correction only to that park.
+pub const DENIAL_CORRECTED: &str = "denial.corrected";
+
+/// The effective seen text of a park, including a later correction to that
+/// same park. A correction of a released or different park cannot apply.
+pub(super) fn effective_seen<'a>(rows: &'a [EventRow], park: &'a EventRow) -> &'a str {
+    rows.iter()
+        .rev()
+        .find(|row| {
+            row.name == DENIAL_CORRECTED
+                && row.seq > park.seq
+                && row.payload["park"].as_i64() == Some(park.seq)
+        })
+        .and_then(|row| row.payload["seen"].as_str())
+        .unwrap_or_else(|| park.payload["seen"].as_str().unwrap_or_default())
+}
+
+fn effective_refused_twice(rows: &[EventRow], park: &EventRow) -> bool {
+    rows.iter()
+        .rev()
+        .find(|row| {
+            row.name == DENIAL_CORRECTED
+                && row.seq > park.seq
+                && row.payload["park"].as_i64() == Some(park.seq)
+        })
+        .and_then(|row| row.payload["refused_twice"].as_bool())
+        .unwrap_or(park.payload["refused_twice"] == json!(true))
+}
+
+/// A refused call from a completed, redacted session record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedCall {
+    pub command: String,
+    pub unverified: Option<String>,
+    pub home: bool,
+}
+
+/// Encode a command with its byte length so embedded newlines cannot be
+/// mistaken for park fields. The verification field always follows it.
+pub fn denied_seen(command: &str, unverified: Option<&str>, home: bool, rest: &str) -> String {
+    format!(
+        "command-bytes: {}\ncommand: {}\ncommand-verification: {}\ncommand-home: {}\n{}",
+        command.len(),
+        command,
+        unverified.unwrap_or("verified"),
+        home,
+        rest
+    )
+}
+
+fn encoded_denied(seen: &str) -> Option<(&str, &str)> {
+    let (size, rest) = seen.strip_prefix("command-bytes: ")?.split_once('\n')?;
+    let size: usize = size.parse().ok()?;
+    let rest = rest.strip_prefix("command: ")?;
+    let command = rest.get(..size)?;
+    let rest = rest.get(size..)?.strip_prefix("\ncommand-verification: ")?;
+    let (verification, _) = rest.split_once('\n')?;
+    Some((command, verification))
+}
+
+fn encoded_home(seen: &str) -> bool {
+    let Some((size, rest)) = seen
+        .strip_prefix("command-bytes: ")
+        .and_then(|s| s.split_once('\n'))
+    else {
+        return false;
+    };
+    let Some(rest) = size
+        .parse::<usize>()
+        .ok()
+        .and_then(|size| rest.strip_prefix("command: ").and_then(|s| s.get(size..)))
+    else {
+        return false;
+    };
+    rest.lines().nth(2) == Some("command-home: true")
+}
+
 /// The refused command a `denied` park's `seen` records, when the job gave
-/// one.
+/// one. Older parks stored it on a single line.
 pub fn denied_command(seen: &str) -> Option<&str> {
+    if seen.starts_with("command-bytes: ") {
+        return encoded_denied(seen)
+            .map(|(command, _)| command)
+            .filter(|c| !c.is_empty() && *c != "not given");
+    }
     seen.lines()
         .find_map(|line| line.strip_prefix("command: "))
         .filter(|command| !command.is_empty() && *command != "not given")
@@ -44,8 +129,17 @@ fn open_park(rows: &[EventRow]) -> Option<&EventRow> {
 /// denial of the same command is another park.
 pub fn open_denied_park(rows: &[EventRow]) -> Option<(i64, &str)> {
     let park = open_park(rows).filter(|park| park.payload["reason"] == json!("denied"))?;
-    let command = denied_command(park.payload["seen"].as_str().unwrap_or_default())?;
-    Some((park.seq, command))
+    let command = denied_command(effective_seen(rows, park))?;
+    let identity = rows
+        .iter()
+        .rev()
+        .find(|row| {
+            row.name == DENIAL_CORRECTED
+                && row.seq > park.seq
+                && row.payload["park"].as_i64() == Some(park.seq)
+        })
+        .map_or(park.seq, |row| row.seq);
+    Some((identity, command))
 }
 
 /// Whether a `denied` park about to be appended to `rows` with `seen` is
@@ -53,6 +147,10 @@ pub fn open_denied_park(rows: &[EventRow]) -> Option<(i64, &str)> {
 /// an override's `unparked` for the same command, no park came after it,
 /// and the one job started since is the job the override's brief went to.
 pub fn refused_twice(rows: &[EventRow], seen: &str) -> bool {
+    if seen.starts_with("command-bytes: ") && !matches!(encoded_denied(seen), Some((_, "verified")))
+    {
+        return false;
+    }
     let Some(command) = denied_command(seen) else {
         return false;
     };
@@ -115,9 +213,9 @@ fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Valu
 /// `--override --ran` releases it.
 pub fn spent_retry(rows: &[EventRow]) -> Option<&str> {
     let park = open_park(rows).filter(|park| {
-        park.payload["reason"] == json!("denied") && park.payload["refused_twice"] == json!(true)
+        park.payload["reason"] == json!("denied") && effective_refused_twice(rows, park)
     })?;
-    denied_command(park.payload["seen"].as_str().unwrap_or_default())
+    denied_command(effective_seen(rows, park))
 }
 
 /// What yardd knows of a ticket for a `--ran` check.
@@ -152,7 +250,218 @@ pub struct OverrideRequest<'a> {
     pub roles: &'a [&'a str],
 }
 
+/// A correction request prepared entirely from the park and its job record.
+pub struct DenialRecovery {
+    pub park: i64,
+    pub job: String,
+    pub session: String,
+    pub host: String,
+    pub selector: String,
+    pub tools: Vec<Value>,
+}
+
 impl Store {
+    /// Resolve the job and its redacted tool evidence without accepting a
+    /// command, session id or path from the caller.
+    pub fn denial_recovery(
+        &self,
+        ticket: TicketId,
+        caller: &str,
+        admin: bool,
+    ) -> Result<DenialRecovery, StoreError> {
+        let refuse = |reason: &str| StoreError::Refused {
+            ticket,
+            reason: reason.into(),
+        };
+        let park = self
+            .open_park_event(ticket)?
+            .ok_or_else(|| refuse("the ticket has no open park"))?;
+        if park.payload["reason"] != "denied" {
+            return Err(refuse("the open park is not denied"));
+        }
+        let root = self
+            .open_park(ticket)?
+            .ok_or_else(|| refuse("the park has no open topic"))?;
+        let taker = root.addressee;
+        let admin_stands_in = admin
+            && (taker == super::OWNER
+                || !self.role_has_own_uid(&taker, crate::local_effects::own_uid())?);
+        if caller != taker && !admin_stands_in {
+            return Err(refuse("only the park's taker may correct it"));
+        }
+        let seen = park.payload["seen"].as_str().unwrap_or_default();
+        // Evidence is appended by the conductor after the job's report.
+        let lines: Vec<_> = seen.lines().collect();
+        let job = lines
+            .windows(3)
+            .rev()
+            .find_map(|lines| {
+                (lines[0].starts_with("host: ") && lines[2].starts_with("model: "))
+                    .then(|| lines[1].strip_prefix("job: ")?.parse::<i64>().ok())
+                    .flatten()
+            })
+            .ok_or_else(|| refuse("the park has no recorded job"))?;
+        let job = self
+            .jobs(ticket)?
+            .into_iter()
+            .find(|row| row.id.0 == job)
+            .ok_or_else(|| refuse("the park's job is not on this ticket"))?;
+        let run = self
+            .session_run(&job.key)?
+            .ok_or_else(|| refuse("the job's stored session event is gone"))?;
+        if run.pruned_at.is_some() {
+            return Err(refuse("the job's stored session event is gone"));
+        }
+        if run.harness.as_deref() != Some("claude") {
+            return Err(refuse("the job has no Claude transcript"));
+        }
+        let session = run
+            .session_id
+            .ok_or_else(|| refuse("the job has no session id"))?;
+        let host = run
+            .host
+            .ok_or_else(|| refuse("the job's host is not recorded"))?;
+        let mut statement = self.conn.prepare("SELECT text, meta FROM session_events WHERE run = ?1 AND kind = 'tool' AND json_extract(meta, '$.failed') = 1 ORDER BY n")?;
+        let rows = statement.query_map([run.id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut tools = Vec::new();
+        for row in rows {
+            let (input, meta) = row?;
+            let meta: Value = serde_json::from_str(&meta)?;
+            if let (Some(name), Some(result), Some(left_out)) = (
+                meta["name"].as_str(),
+                meta["result"].as_str(),
+                meta["left_out"].as_u64(),
+            ) {
+                tools.push(
+                    json!({"name": name, "input": input, "result": result, "left_out": left_out}),
+                );
+            }
+        }
+        if tools.is_empty() {
+            return Err(refuse("the job's stored refused call is gone"));
+        }
+        Ok(DenialRecovery {
+            park: park.seq,
+            job: job.key,
+            session,
+            host,
+            selector: denied_command(seen).unwrap_or_default().into(),
+            tools,
+        })
+    }
+
+    /// Append a correction only if the same park and taker remain open.
+    pub fn correct_denial(
+        &self,
+        ticket: TicketId,
+        caller: &str,
+        admin: bool,
+        park_seq: i64,
+        command: &str,
+        home: bool,
+    ) -> Result<EventRow, StoreError> {
+        self.atomically(|| {
+            let current = self.denial_recovery(ticket, caller, admin)?;
+            if current.park != park_seq {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: "the park changed during recovery".into(),
+                });
+            }
+            // Keep the original evidence rather than nesting each prior
+            // correction in the next annotation.
+            let park = self
+                .newest_named(ticket, &["parked"], i64::MAX)?
+                .into_iter()
+                .find(|row| row.seq == park_seq)
+                .ok_or_else(|| StoreError::Refused {
+                    ticket,
+                    reason: "the park is no longer open".into(),
+                })?;
+            let original = park.payload["seen"].as_str().unwrap_or_default();
+            let seen = denied_seen(command, None, home, original);
+            let mut names = super::parks::STOP_RECORDS.to_vec();
+            names.extend(JOB_STARTS);
+            let before = self.events_named_between(ticket, &names, 0, park_seq)?;
+            let twice = refused_twice(&before, &seen);
+            self.append_event(
+                ticket,
+                DENIAL_CORRECTED,
+                &json!({"park": park_seq, "seen": seen, "refused_twice": twice, "by": caller}),
+            )
+        })
+    }
+
+    /// Match a job's completed session record, never caller-supplied command
+    /// text. A partial log cannot prove which of several calls was refused.
+    pub fn refused_call(
+        &self,
+        key: &str,
+        form: Option<&str>,
+    ) -> Result<Result<RefusedCall, String>, StoreError> {
+        let Some(run) = self.session_run(key)? else {
+            return Ok(Err("the job's session log is missing".into()));
+        };
+        if run.pruned_at.is_some() {
+            return Ok(Err("the job's session log is gone".into()));
+        }
+        if !self.session_log_whole(key)? {
+            return Ok(Err("the job's session log is incomplete".into()));
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT meta FROM session_events WHERE run = ?1 AND kind = 'tool' AND json_extract(meta, '$.denied_command') IS NOT NULL ORDER BY n"
+        )?;
+        let rows = statement.query_map([run.id], |row| row.get::<_, String>(0))?;
+        let mut calls = Vec::new();
+        for row in rows {
+            let Ok(meta) = serde_json::from_str::<Value>(&row?) else {
+                continue;
+            };
+            let Some(command) = meta["denied_command"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let call = RefusedCall {
+                command: command.to_string(),
+                unverified: meta["denied_unverified"].as_str().map(str::to_owned),
+                home: meta["denied_home"] == json!(true),
+            };
+            if !calls.contains(&call) {
+                calls.push(call);
+            }
+        }
+        Ok(match calls.len() {
+            0 => Err("no refused call was found in the job's session log".into()),
+            1 => Ok(calls.remove(0)),
+            _ => {
+                // An exact form is a stronger selector than its occurrence
+                // inside another command. An abridgement is usable only if
+                // it identifies exactly one candidate.
+                let form = form.filter(|form| !form.is_empty());
+                let exact: Vec<_> = calls
+                    .iter()
+                    .filter(|call| form == Some(call.command.as_str()))
+                    .collect();
+                if let [call] = exact.as_slice() {
+                    Ok((*call).clone())
+                } else {
+                    let matches: Vec<_> = calls
+                        .into_iter()
+                        .filter(|call| form.is_some_and(|form| call.command.contains(form)))
+                        .collect();
+                    match matches.as_slice() {
+                        [call] => Ok(call.clone()),
+                        _ => Err(
+                            "the form does not identify one refused call in the job's session log"
+                                .into(),
+                        ),
+                    }
+                }
+            }
+        })
+    }
+
     /// [`pending_override`] of `ticket`, from its latest release and the job
     /// starts since.
     pub fn pending_override(
@@ -196,6 +505,21 @@ impl Store {
                 )));
             }
             let seen = park.payload["seen"].as_str().unwrap_or_default();
+            if seen.starts_with("command-bytes: ") {
+                match encoded_denied(seen) {
+                    Some((_, "verified")) => (),
+                    Some((_, why)) => {
+                        return Err(refuse(format!(
+                            "{ticket}'s refused command is not verified: {why}"
+                        )));
+                    }
+                    None => {
+                        return Err(refuse(format!(
+                            "{ticket}'s refused command is not verified: its record is malformed"
+                        )));
+                    }
+                }
+            }
             let Some(command) = denied_command(seen) else {
                 return Err(refuse(format!(
                     "{ticket}'s park records no refused command, so no decision can name it"
@@ -226,7 +550,14 @@ impl Store {
                 // The commits were read for the park that was open then; a
                 // park that changed since is checked against paths read for
                 // another one.
-                if pushed.is_ok() && request.read_park != Some(park.seq) {
+                let corrections =
+                    self.events_named_between(ticket, &[DENIAL_CORRECTED], park.seq, i64::MAX)?;
+                let identity = corrections
+                    .iter()
+                    .rev()
+                    .find(|event| event.payload["park"].as_i64() == Some(park.seq))
+                    .map_or(park.seq, |event| event.seq);
+                if pushed.is_ok() && request.read_park != Some(identity) {
                     return Err(refuse(format!(
                         "{ticket}'s park changed while its commits were read: run \
                          `--override --ran` again"
@@ -244,6 +575,7 @@ impl Store {
             payload["override"] = json!({
                 "decision": name,
                 "command": command,
+                "home": encoded_home(seen),
                 "text": decision.text,
                 "decided_by": decision.decided_by,
                 "ratified_by": decision.ratified_by,
@@ -844,6 +1176,136 @@ mod tests {
                 .iter()
                 .all(|row| row.name != "unparked")
         );
+    }
+
+    #[test]
+    fn multiline_verified_command_is_matched_whole_and_unverified_is_refused() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let command = "printf 'é\\n'\necho done";
+        let seen = denied_seen(command, None, false, "command: [abridged]\ncwd: .");
+        store
+            .append_event(
+                id,
+                "parked",
+                &json!({"step": "build", "reason": "denied", "seen": seen}),
+            )
+            .unwrap();
+        let short = decide(&store, id, "printf 'é\\n'", "surveyor", Some("flywheel"));
+        let why = refusal(store.unpark_override(
+            id,
+            &request("flywheel", &short, false),
+            &clean(),
+            || Ok(()),
+        ));
+        assert!(why.contains("byte for byte"), "{why}");
+        let full = decide(&store, id, command, "surveyor", Some("flywheel"));
+        let release = store
+            .unpark_override(id, &request("flywheel", &full, false), &clean(), || Ok(()))
+            .unwrap();
+        assert_eq!(release.payload["override"]["command"], command);
+
+        let id = ticket(&store, "two", &[]).id;
+        let seen = denied_seen(
+            "[edit script]",
+            Some("no refused call was found"),
+            false,
+            "",
+        );
+        store
+            .append_event(
+                id,
+                "parked",
+                &json!({"step": "build", "reason": "denied", "seen": seen}),
+            )
+            .unwrap();
+        let decision = decide(&store, id, "[edit script]", "surveyor", Some("flywheel"));
+        let why = refusal(store.unpark_override(
+            id,
+            &request("flywheel", &decision, false),
+            &clean(),
+            || Ok(()),
+        ));
+        assert!(why.contains("no refused call was found"), "{why}");
+    }
+
+    #[test]
+    fn multiple_refusals_use_exact_form_before_an_ambiguous_substring() {
+        use crate::values::runner::JobKind;
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let run = store.start_run(id, "host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let events = ["echo one", "echo one more"].map(|command| {
+            json!({
+                "kind": "tool", "at": 1, "denied_command": command,
+                "denied_home": false
+            })
+        });
+        store.log_append(&job.key, 0, &events).unwrap();
+        store.complete_session_log(&job.key).unwrap();
+        assert_eq!(
+            store
+                .refused_call(&job.key, Some("echo one"))
+                .unwrap()
+                .unwrap()
+                .command,
+            "echo one"
+        );
+        assert!(store.refused_call(&job.key, Some("echo")).unwrap().is_err());
+    }
+
+    #[test]
+    fn correction_updates_the_open_park_without_nesting_old_annotations() {
+        use crate::values::runner::{JobKind, JobState, Usage};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let run = store.start_run(id, "host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let event = json!({"kind": "tool", "at": 1, "name": "Bash", "text": "old input", "result": "The user doesn't want to proceed", "failed": true, "left_out": 100});
+        store.log_append(&job.key, 0, &[event]).unwrap();
+        let usage = Usage {
+            session_id: Some("12345678-1234-1234-1234-123456789abc".into()),
+            harness: Some("claude".into()),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Failed, "log", None, &usage)
+            .unwrap();
+        let original = format!(
+            "command: [summary]\nrefused: no\nhost: host\njob: {}\nmodel: test",
+            job.id.0
+        );
+        let park = store
+            .append_event(
+                id,
+                "parked",
+                &json!({"step": "build", "reason": "denied", "seen": original}),
+            )
+            .unwrap();
+        let taker = store.open_park(id).unwrap().unwrap().addressee;
+        let plan = store.denial_recovery(id, &taker, false).unwrap();
+        assert_eq!(plan.park, park.seq);
+        assert_eq!(plan.tools.len(), 1);
+        let command = "printf first\nprintf second";
+        store
+            .correct_denial(id, &taker, false, plan.park, command, false)
+            .unwrap();
+        store
+            .correct_denial(id, &taker, false, plan.park, command, false)
+            .unwrap();
+        let effective = store.open_park_event(id).unwrap().unwrap();
+        let seen = effective.payload["seen"].as_str().unwrap();
+        assert_eq!(denied_command(seen), Some(command));
+        assert_eq!(seen.matches("command-bytes:").count(), 1);
+        let decision = decide(&store, id, command, "surveyor", Some("flywheel"));
+        let released = store
+            .unpark_override(id, &request("flywheel", &decision, false), &clean(), || {
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(released.payload["override"]["command"], command);
+        assert!(store.denial_recovery(id, &taker, false).is_err());
     }
 
     #[test]

@@ -1113,6 +1113,16 @@ impl<R: JobRunner> ReviewRouter<'_, R> {
 }
 
 impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        self.by_key(key).scrub_handoff(key, form)
+    }
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        self.by_key(key).ended_session_events(key, from)
+    }
     fn await_stop(&self, ticket: crate::types::TicketId) {
         self.lanes.await_stop(ticket);
     }
@@ -1499,6 +1509,43 @@ impl RemoteJobRunner {
 }
 
 impl JobRunner for RemoteJobRunner {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        let reply = self.connection()?.call(|id| Message::ScrubHandoff {
+            id,
+            key: key.into(),
+            form: crate::worker::protocol::HandoffForm(form.into()),
+        })?;
+        match reply {
+            Message::Reply {
+                ok: serde_json::Value::String(clean),
+                ..
+            } => Ok(clean),
+            _ => Err(failed(
+                "the job's supervisor cannot scrub its handoff".into(),
+            )),
+        }
+    }
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        let reply = self.connection()?.call(|id| Message::Events {
+            id,
+            key: key.into(),
+            from,
+            max: crate::worker::LOG_BATCH,
+        })?;
+        let Message::Reply { ok, .. } = reply else {
+            return Err(failed("unexpected session log reply".into()));
+        };
+        let batch: crate::worker::protocol::EventLines =
+            serde_json::from_value(ok).map_err(|_| failed("invalid session log reply".into()))?;
+        Ok(Some((
+            batch.lines,
+            batch.ended && batch.eof && !batch.partial,
+        )))
+    }
     /// The pick as the host's latest `capacity` allows: no entry on a
     /// harness the host refuses.
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {

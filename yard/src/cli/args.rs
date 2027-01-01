@@ -1615,6 +1615,12 @@ pub enum TopicCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParkCommand {
+    /// Correct an open denied park from its job's recorded harness call.
+    /// The service finds the job and transcript; no command is supplied.
+    CorrectDenial {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
     /// Hand a parked ticket to another role: appends `park.moved`, closes
     /// the park's topic and opens one to the new taker.
     Move {

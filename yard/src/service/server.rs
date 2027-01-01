@@ -942,6 +942,97 @@ impl Server {
                 args.rewritten,
             ),
             Command::Park {
+                command: ParkCommand::CorrectDenial { ticket },
+            } => {
+                let config = self.config.get();
+                let store = Store::open_configured(&config, self.clock.clone())?;
+                let caller_name = caller.actor.name();
+                let admin = matches!(caller.actor, actor::Actor::Admin);
+                let plan = store.denial_recovery(*ticket, &caller_name, admin)?;
+                let rules = serde_json::to_value(config.session_log.rules())?;
+                let mut found = Vec::new();
+                let mut failure = None;
+                for evidence in plan.tools {
+                    // Claude records other failed tool calls too. Only a stored
+                    // guard refusal can be a candidate for this correction;
+                    // a missing or cut-away refusal fails closed below.
+                    if !evidence["result"]
+                        .as_str()
+                        .is_some_and(crate::session_log::is_guard_refusal)
+                    {
+                        continue;
+                    }
+                    match self.lanes.recover_denial(
+                        &plan.host,
+                        &plan.session,
+                        evidence,
+                        rules.clone(),
+                    ) {
+                        Ok(value) => {
+                            let call: crate::session_log::recover::Recovered =
+                                serde_json::from_value(value)?;
+                            if !found.contains(&call) {
+                                found.push(call);
+                            }
+                        }
+                        Err(error) => failure = Some(error.to_string()),
+                    }
+                }
+                if let Some(reason) = failure {
+                    return Err(CliError::Service(reason));
+                }
+                let call = match found.as_slice() {
+                    [call] => call,
+                    [] => {
+                        return Err(CliError::Service(
+                            "no refused call matched its stored event".into(),
+                        ));
+                    }
+                    _ => {
+                        let exact: Vec<_> = found
+                            .iter()
+                            .filter(|call| {
+                                !plan.selector.is_empty() && call.command == plan.selector
+                            })
+                            .collect();
+                        let selected: Vec<_> = if exact.len() == 1 {
+                            exact
+                        } else {
+                            found
+                                .iter()
+                                .filter(|call| {
+                                    !plan.selector.is_empty()
+                                        && call.command.contains(&plan.selector)
+                                })
+                                .collect()
+                        };
+                        match selected.as_slice() {
+                            [call] => *call,
+                            _ => {
+                                return Err(CliError::Service(
+                                    "the park does not identify one refused call".into(),
+                                ));
+                            }
+                        }
+                    }
+                };
+                let corrected = store.correct_denial(
+                    *ticket,
+                    &caller_name,
+                    admin,
+                    plan.park,
+                    &call.command,
+                    call.home,
+                )?;
+                Ok(Output {
+                    value: serde_json::to_value(corrected)?,
+                    text: format!("{ticket}'s denied park was corrected from its job's transcript"),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Park {
                 command: ParkCommand::Bundle { ticket, .. },
             } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
@@ -1533,6 +1624,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 mod access_only_tests;
 #[cfg(test)]
 mod bound_token_tests;
+#[cfg(test)]
+mod denial_recovery_tests;
 #[cfg(test)]
 mod deploy_gate_tests;
 #[cfg(test)]

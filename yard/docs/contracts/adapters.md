@@ -1,5 +1,13 @@
 ## Adapters
 
+- `JobRunner::scrub_handoff` passes an authenticated denied job-end form to its running supervisor in memory, and returns it with that job's secret inventory removed before the store writes it.
+  The supervisor accepts this request only from its launching process, and an unavailable supervisor or unverifiable launcher refuses the handoff rather than writing it unredacted.
+  A supervisor surviving its launcher's restart cannot authenticate the new process and fails closed.
+
+- `JobRunner::ended_session_events` reads batches of a job's already-redacted session events from a line cursor.
+  It reports the log whole only when the host observed the supervisor's exit before reading, the reader reached EOF, and no partial line remains; an unavailable log cannot verify a refused command.
+  The conductor ingests those batches before deciding whether a denied park's command is verified.
+
 - `Git::set_aside_saved_copies` is a write, forwarded to the lane's worker like other worktree calls.
   The conductor calls it only after a succeeded merge repair passes lineage and marker checks, before `Git::changed` decides whether to park.
   It retains unchanged recorded copies outside the working files; the ownership and preservation rules are in parks.md, "Starting from a saved commit".

@@ -6,7 +6,8 @@ use super::{CacheCall, Message, RelayRoute};
 /// route separately; the lane inventory never includes these remote jobs.
 pub(crate) fn key(call: &Message) -> Option<&str> {
     match call {
-        Message::RoleInventory { key, .. }
+        Message::ScrubHandoff { key, .. }
+        | Message::RoleInventory { key, .. }
         | Message::RoleLaunch { key, .. }
         | Message::Launch { key, .. }
         | Message::Find { key, .. }
@@ -40,7 +41,8 @@ pub(crate) fn role_call(route: &RelayRoute, call: &Message) -> Result<(), String
     }
     let key = match call {
         Message::RoleLaunch { key, role, .. } if role == &route.role => key,
-        Message::RoleInventory { key, .. }
+        Message::ScrubHandoff { key, .. }
+        | Message::RoleInventory { key, .. }
         | Message::Find { key, .. }
         | Message::Result { key, .. }
         | Message::Tokens { key, .. }

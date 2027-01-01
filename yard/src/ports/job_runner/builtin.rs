@@ -395,7 +395,12 @@ pub(crate) fn run(
         .create(true)
         .open(dir.join(EVENTS))?;
 
-    let mut log = writer(&order, picked)?;
+    let redactor = redactor(&order, picked)?;
+    let mut log = session_log::Writer::new(redactor.clone(), picked.session_log.clone());
+    // Only the process that launched this supervisor may ask it to scrub a
+    // handoff. The job can reach `ctl`, but cannot forge a Unix peer PID.
+    // If the parent is restarted the check fails closed.
+    let parent = unsafe { libc::getppid() };
 
     let handle = Handle::default();
     // A Fiber session runs below the shared hub, out of this process's
@@ -429,12 +434,20 @@ pub(crate) fn run(
         None if own_uid_sends => Senders::Any,
         None => Senders::Others,
     };
-    listen(dir, &dir.join(CTL), &handle, senders, &refused);
+    listen(
+        dir,
+        &dir.join(CTL),
+        &handle,
+        senders,
+        &refused,
+        &redactor,
+        parent,
+    );
     if let Some(path) = send_socket {
         if let Some(parent) = path.parent() {
             let _ = make_dir(parent);
         }
-        listen(dir, path, &handle, senders, &refused);
+        listen(dir, path, &handle, senders, &refused, &redactor, parent);
     }
 
     let session = dir.join(SESSION);
@@ -999,17 +1012,7 @@ fn write_private_with(
     })
 }
 
-/// The writer of the job's events: `[session_log]` as the order carries
-/// it, every secret value of the environment the harness runs with, and the
-/// home directory of the job's user.
-fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<session_log::Writer> {
-    Ok(session_log::Writer::new(
-        redactor(order, picked)?,
-        picked.session_log.clone(),
-    ))
-}
-
-/// What [`writer`] removes secrets with.
+/// What the session writer and the parent-only handoff scrubber remove secrets with.
 fn redactor(
     order: &Order,
     picked: &super::live::HarnessOrder,
@@ -1023,11 +1026,14 @@ fn redactor(
             .chain(order.env.iter())
             .map(|(name, value)| (name.as_str(), value.as_str())),
     );
+    secrets.extend(super::output::inventory());
     if let Some(token) = &order.token {
         secrets.push(token.0.clone());
     }
     let home = std::env::var("HOME").ok();
-    session_log::Redactor::new(&picked.session_log, secrets, home)
+    let mut rules = picked.session_log.clone();
+    rules.remove.push(r"yard_[a-z]+_[a-z2-7]{52}".into());
+    session_log::Redactor::new(&rules, secrets, home)
         .map_err(|_| io::Error::other(crate::values::redact::RemoverFailed))
 }
 
@@ -1192,7 +1198,15 @@ fn bind_listener(
     ))
 }
 
-fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
+fn listen(
+    dir: &Path,
+    path: &Path,
+    handle: &Handle,
+    senders: Senders,
+    refused: &Arc<AtomicU32>,
+    redactor: &session_log::Redactor,
+    parent: libc::pid_t,
+) {
     let bound = bind_listener(path, |binding| UnixListener::bind(binding));
     let listener = match bound {
         Ok(listener) => listener,
@@ -1202,13 +1216,13 @@ fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &
             return;
         }
     };
-    let (handle, refused) = (handle.clone(), Arc::clone(refused));
+    let (handle, refused, redactor) = (handle.clone(), Arc::clone(refused), redactor.clone());
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             // A client that connects and says nothing holds the loop only
             // this long.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            serve(stream, &handle, senders, &refused);
+            serve(stream, &handle, senders, &refused, &redactor, parent);
         }
     });
 }
@@ -1243,14 +1257,97 @@ impl Senders {
     }
 }
 
+/// Authenticate the launcher by kernel credentials, not the job's UID.
+/// Unsupported platforms and a supervisor whose parent died fail closed.
+#[cfg(target_os = "linux")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: both pointers are valid for getsockopt; getppid has no preconditions.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        ) == 0
+    };
+    (ok && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred.pid)
+}
+
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: pid and len point to valid writable storage for getsockopt.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        ) == 0
+    };
+    (ok && len as usize == std::mem::size_of::<libc::pid_t>()).then_some(pid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_launcher(stream: &UnixStream, parent: libc::pid_t) -> bool {
+    // SAFETY: getppid has no preconditions.
+    parent > 1 && unsafe { libc::getppid() } == parent && peer_pid(stream) == Some(parent)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn is_launcher(_: &UnixStream, _: libc::pid_t) -> bool {
+    false
+}
+
 /// One line on a socket, and its answer.
-fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &AtomicU32) {
+fn serve(
+    stream: UnixStream,
+    handle: &Handle,
+    senders: Senders,
+    refused: &AtomicU32,
+    redactor: &session_log::Redactor,
+    parent: libc::pid_t,
+) {
     let mut line = String::new();
-    if BufReader::new(&stream).read_line(&mut line).is_err() {
+    // A job may connect to this socket: cap the request before allocating it.
+    // JSON escaping can expand a service request to six times its size.
+    if BufReader::new(&stream)
+        .take(crate::service::server::MAX_REQUEST * 6 + 4096)
+        .read_line(&mut line)
+        .is_err()
+        || !line.ends_with('\n')
+    {
         return;
     }
     let line = line.trim_end();
-    let answer = if line == "stop" {
+    let answer = if let Some(form) = line.strip_prefix("scrub-handoff ") {
+        if !is_launcher(&stream, parent) {
+            return;
+        }
+        // The JSON remains in memory until the service stores the scrubbed
+        // form. Parsing first ensures escaped strings cannot hide a secret.
+        let Ok(form) = serde_json::from_str::<String>(form) else {
+            return;
+        };
+        let Ok(clean) = session_log::clean_handoff(redactor, &form) else {
+            return;
+        };
+        if let Ok(reply) = serde_json::to_string(&clean) {
+            let _ = writeln!(&stream, "{reply}");
+        }
+        return;
+    } else if line == "stop" {
         // A job can already signal a process of its own user.
         handle.stop();
         "stopping"
@@ -1281,6 +1378,25 @@ fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &Atomic
         "unknown"
     };
     let _ = writeln!(&stream, "{answer}");
+}
+
+/// Ask the launching supervisor to scrub a job-end form in memory. Failure
+/// must stop the handoff: no other process has the original job's inventory.
+pub(crate) fn scrub_handoff(dir: &Path, form: &str) -> io::Result<String> {
+    let stream = UnixStream::connect(dir.join(CTL))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let encoded =
+        serde_json::to_string(form).map_err(|_| io::Error::other("cannot encode handoff"))?;
+    writeln!(&stream, "scrub-handoff {encoded}")?;
+    let mut line = String::new();
+    BufReader::new(&stream)
+        .take(crate::service::server::MAX_REQUEST * 6 + 4096)
+        .read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        return Err(io::Error::other("supervisor did not scrub handoff"));
+    }
+    serde_json::from_str(&line).map_err(|_| io::Error::other("invalid supervisor handoff response"))
 }
 
 /// A message written to a supervisor's socket and not yet answered.
@@ -1572,6 +1688,88 @@ fn harness_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn launcher_can_scrub_a_handoff_over_the_supervisor_socket() {
+        const SOCKET_ENV: &str = "YARD_TEST_SCRUB_SOCKET";
+        let secret = "launcher-test-secret-without-a-shape";
+        // hermetic: this variable is set only for the child by this test.
+        if let Some(path) = std::env::var_os(SOCKET_ENV) {
+            let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let redactor = session_log::Redactor::new(
+                &session_log::LogRules::default(),
+                vec![secret.into()],
+                None,
+            )
+            .unwrap();
+            // SAFETY: getppid has no preconditions.
+            let parent = unsafe { libc::getppid() };
+            serve(
+                stream,
+                &Handle::default(),
+                Senders::Any,
+                &AtomicU32::new(0),
+                &redactor,
+                parent,
+            );
+            return;
+        }
+        let dir = crate::testing::TempDir::new("builtin", "launcher-scrub");
+        let path = dir.join("ctl");
+        let mut child = crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", "ports::job_runner::builtin::tests::launcher_can_scrub_a_handoff_over_the_supervisor_socket"])
+            .env(SOCKET_ENV, &path).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "supervisor exited before listening"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let form = serde_json::json!({"blocked": {"command": secret}}).to_string();
+        let clean = scrub_handoff(&dir, &form).unwrap();
+        assert!(!clean.contains(secret));
+        assert!(clean.contains("[removed:secret]"));
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn job_cannot_use_control_socket_as_a_handoff_redaction_oracle() {
+        use std::net::Shutdown;
+        let (mut job, supervisor) = UnixStream::pair().unwrap();
+        let secret = "job-secret-not-for-the-socket";
+        let redactor = session_log::Redactor::new(
+            &session_log::LogRules::default(),
+            vec![secret.into()],
+            None,
+        )
+        .unwrap();
+        let form = serde_json::json!({"blocked": {"command": secret}}).to_string();
+        writeln!(
+            job,
+            "scrub-handoff {}",
+            serde_json::to_string(&form).unwrap()
+        )
+        .unwrap();
+        job.shutdown(Shutdown::Write).unwrap();
+        // SAFETY: getppid has no preconditions. The peer is this process,
+        // not this process's parent, as with a job reaching `ctl`.
+        let parent = unsafe { libc::getppid() };
+        serve(
+            supervisor,
+            &Handle::default(),
+            Senders::Any,
+            &AtomicU32::new(0),
+            &redactor,
+            parent,
+        );
+        let mut answer = String::new();
+        job.read_to_string(&mut answer).unwrap();
+        assert!(answer.is_empty());
+    }
 
     #[test]
     fn fiber_activation_identity_stays_in_private_files() {

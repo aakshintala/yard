@@ -1094,6 +1094,24 @@ impl Store {
         form_text: &str,
         limit: &SplitLimit,
     ) -> Result<JobEnd, StoreError> {
+        self.end_job_within_scrub(lane, token_job, key, outcome, form_text, limit, &|form| {
+            Ok(form.to_owned())
+        })
+    }
+
+    /// As `end_job_within`, with an authenticated, in-memory scrub of a
+    /// denied handoff before it is recorded. The callback must fail closed.
+    #[allow(clippy::too_many_arguments)] // Mirrors end_job_within and adds its scrub callback.
+    pub fn end_job_within_scrub(
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
+        limit: &SplitLimit,
+        scrub: &dyn Fn(&str) -> Result<String, StoreError>,
+    ) -> Result<JobEnd, StoreError> {
         let refuse = |reason: String| StoreError::Refused {
             ticket: lane,
             reason,
@@ -1140,15 +1158,31 @@ impl Store {
             )));
         }
         if let Some(handoff) = self.handoff(JobId(job))? {
-            if handoff.outcome == outcome
-                && serde_json::from_str::<Value>(form_text)
-                    .ok()
-                    .map(|form| self.scanned(joined_form(form)))
-                    .transpose()?
-                    .as_ref()
-                    == Some(&handoff.form)
-            {
+            let given = serde_json::from_str::<Value>(form_text)
+                .ok()
+                .map(joined_form);
+            let direct = given.clone().map(|form| self.scanned(form)).transpose()?;
+            if handoff.outcome == outcome && direct.as_ref() == Some(&handoff.form) {
                 return Ok(JobEnd::Ended(handoff));
+            }
+            // A retry of a denied handoff may contain a secret that the first
+            // recording removed. Compare its scrubbed form while the original
+            // supervisor is still available; never guess after it is gone.
+            if handoff.outcome == "blocked"
+                && outcome == "blocked"
+                && handoff.form["blocked"]["kind"] == "denied"
+                && let Some(given) = given
+                    .as_ref()
+                    .filter(|form| form["blocked"]["kind"] == "denied")
+            {
+                let clean = scrub(&given.to_string())?;
+                let clean = serde_json::from_str::<Value>(&clean)
+                    .ok()
+                    .map(|form| self.scanned(form))
+                    .transpose()?;
+                if clean.as_ref() == Some(&handoff.form) {
+                    return Ok(JobEnd::Ended(handoff));
+                }
             }
             return Err(refuse(format!(
                 "job {key} already recorded its result: a different result cannot replace it"
@@ -1273,6 +1307,13 @@ impl Store {
                 return Err(refuse("Nothing is stopping you. There is no pass or turn limit; carry on with what is left, then end done.".to_string()));
             }
         }
+        let form = if outcome == "blocked" && form["blocked"]["kind"] == "denied" {
+            let clean = scrub(&form.to_string())?;
+            serde_json::from_str::<Value>(&clean)
+                .map_err(|_| refuse("the supervisor returned an invalid scrubbed handoff".into()))?
+        } else {
+            form
+        };
         let handoff = self.insert_handoff(JobId(job), ticket, node, outcome, &form)?;
         self.append_event(
             ticket,
@@ -1652,6 +1693,94 @@ mod tests {
             ended.payload,
             json!({"job": job.0, "outcome": "done", "handoff": handoff.id})
         );
+    }
+
+    #[test]
+    fn denied_handoff_is_scrubbed_only_after_auth_and_can_be_retried() {
+        use std::cell::Cell;
+        let (store, _) = store();
+        let (ticket, job, key) = running(&store, "work");
+        let secret = "a-job-specific-secret";
+        let form = json!({"blocked": {"kind":"denied", "details":"guard refused", "command": format!("echo {secret}"), "cwd":".", "refused":"refused"}, "summary":"A guard refused the command"}).to_string();
+        let calls = Cell::new(0);
+        let scrub = |text: &str| {
+            calls.set(calls.get() + 1);
+            Ok(text.replace(secret, "[removed:secret]"))
+        };
+        assert!(
+            store
+                .end_job_within_scrub(
+                    ticket,
+                    Some("another-job"),
+                    &key,
+                    "blocked",
+                    &form,
+                    &SplitLimit::Held,
+                    &scrub
+                )
+                .is_err()
+        );
+        assert_eq!(calls.get(), 0);
+        let unavailable = |_: &str| {
+            Err(StoreError::Refused {
+                ticket,
+                reason: "supervisor unavailable".into(),
+            })
+        };
+        assert!(
+            store
+                .end_job_within_scrub(
+                    ticket,
+                    Some(&key),
+                    &key,
+                    "blocked",
+                    &form,
+                    &SplitLimit::Held,
+                    &unavailable
+                )
+                .is_err()
+        );
+        assert!(store.handoff(job).unwrap().is_none());
+        let first = store
+            .end_job_within_scrub(
+                ticket,
+                Some(&key),
+                &key,
+                "blocked",
+                &form,
+                &SplitLimit::Held,
+                &scrub,
+            )
+            .unwrap();
+        let JobEnd::Ended(first) = first else {
+            panic!("handoff not recorded")
+        };
+        assert!(!first.form.to_string().contains(secret));
+        assert!(
+            !store
+                .handoff(job)
+                .unwrap()
+                .unwrap()
+                .form
+                .to_string()
+                .contains(secret)
+        );
+        let again = store
+            .end_job_within_scrub(
+                ticket,
+                Some(&key),
+                &key,
+                "blocked",
+                &form,
+                &SplitLimit::Held,
+                &scrub,
+            )
+            .unwrap();
+        let JobEnd::Ended(again) = again else {
+            panic!("retry not recorded")
+        };
+        assert_eq!(first, again);
+        assert_eq!(calls.get(), 2);
     }
 
     /// t-2520: a list in a job end's author fields is stored as its joined

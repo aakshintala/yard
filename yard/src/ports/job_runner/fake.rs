@@ -34,6 +34,8 @@ pub struct FakeJobRunner {
     test_halves: RefCell<HashMap<String, u32>>,
     awaiting_tests: RefCell<std::collections::HashSet<String>>,
     scripted: RefCell<HashMap<JobKind, VecDeque<Scripted>>>,
+    session_scripts: RefCell<HashMap<JobKind, VecDeque<Vec<serde_json::Value>>>>,
+    session_events: RefCell<HashMap<String, Vec<serde_json::Value>>>,
     /// The next job of a kind's error output, as a test scripted it, and
     /// where each started job's is.
     errors: RefCell<HashMap<JobKind, VecDeque<(String, bool)>>>,
@@ -187,6 +189,8 @@ impl FakeJobRunner {
             unread: RefCell::new(Vec::new()),
             written: RefCell::new(Vec::new()),
             scripted: RefCell::new(HashMap::new()),
+            session_scripts: RefCell::new(HashMap::new()),
+            session_events: RefCell::new(HashMap::new()),
             errors: RefCell::new(HashMap::new()),
             error_files: RefCell::new(HashMap::new()),
             cuts: RefCell::new(HashMap::new()),
@@ -386,6 +390,15 @@ impl FakeJobRunner {
 
     pub fn refuse_harness(&self, names: &[&str]) {
         *self.refused.borrow_mut() = names.iter().map(ToString::to_string).collect();
+    }
+
+    /// Supply the redacted session events for the next job of this kind.
+    pub fn script_session_events(&self, kind: JobKind, events: Vec<serde_json::Value>) {
+        self.session_scripts
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back(events);
     }
 
     /// Set how the next unscripted job of `kind` ends.
@@ -631,6 +644,16 @@ impl FakeJobRunner {
         from: Option<&JobHandle>,
     ) -> Result<JobHandle, PortError> {
         self.keys.borrow_mut().push(key.to_string());
+        if let Some(events) = self
+            .session_scripts
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front)
+        {
+            self.session_events
+                .borrow_mut()
+                .insert(key.to_string(), events);
+        }
         let (state, output, text) = self
             .scripted
             .borrow_mut()
@@ -848,6 +871,17 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        let sessions = self.session_events.borrow();
+        Ok(sessions
+            .get(key)
+            .map(|events| (events.iter().skip(from as usize).cloned().collect(), true)))
+    }
+
     fn keep_slot(&self, _: &str, _: &JobSpec) -> Option<bool> {
         self.keep_slot.get()
     }

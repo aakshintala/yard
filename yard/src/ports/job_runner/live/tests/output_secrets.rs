@@ -2,6 +2,15 @@
 
 use super::*;
 
+#[test]
+fn recovery_refuses_an_unreadable_current_credential_inventory() {
+    let setup = Setup::new("recovery-inventory");
+    let mut config = setup.config();
+    config.credential_config = Some(setup.root.join("missing-config"));
+    let runner = LiveJobRunner::new(config);
+    assert!(runner.output_secrets_checked().is_err());
+}
+
 /// Inventory input belongs to one supervisor, never to its model or formatter.
 #[test]
 fn model_and_formatter_children_can_run_a_supervisor_without_inventory_input() {

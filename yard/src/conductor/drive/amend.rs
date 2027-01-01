@@ -108,15 +108,20 @@ pub(super) fn override_section(found: &serde_json::Value) -> String {
             ran_by = part("ran_by"),
         );
     }
+    let home = if found["home"] == true {
+        " In the recorded command, `~` stands for the job user's home directory; write that directory out in full when running it."
+    } else {
+        ""
+    };
     format!(
         "\n## A refused command, overridden\n\n\
          A guard refused this command in an earlier job on this ticket:\n\n    {command}\n\n\
          {decision}, made by {decided_by} and ratified by {ratified_by}, rules that refusal \
          false: {text}\n\n\
-         Run that command once, word for word, as part of this job. Do not reword, split or \
+         Run that command once, word for word, as part of this job.{home} Do not reword, split or \
          wrap it. If it is refused again, do not try another way: end with `yard job \
          end blocked`, `blocked` of kind `denied`.\n",
-        command = part("command"),
+        command = part("command").replace('\n', "\n    "),
         decision = part("decision"),
         decided_by = part("decided_by"),
         ratified_by = part("ratified_by"),
