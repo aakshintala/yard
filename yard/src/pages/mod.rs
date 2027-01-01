@@ -15,6 +15,10 @@ pub struct Page {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub queries: BTreeMap<String, String>,
+    /// Rows that parts share through `of`, by name. Left out when empty:
+    /// installed apps refuse a key they do not know.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, SharedRows>,
     pub parts: Vec<Part>,
 }
 
@@ -34,6 +38,7 @@ pub enum Figure {
     Text(String),
     Number(f64),
     Query(QueryColumn),
+    Shared(SharedSum),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,6 +196,8 @@ pub enum Part {
     },
     Stats {
         items: Vec<Stat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<bool>,
     },
     BarChart {
         id: String,
@@ -201,6 +208,16 @@ pub enum Part {
         series: Option<Vec<Series>>,
         from: Option<BarSource>,
         format: Option<Format>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sum: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<bool>,
     },
     DonutChart {
         id: String,
@@ -208,6 +225,14 @@ pub enum Part {
         slices: Option<Vec<Bar>>,
         from: Option<BarFrom>,
         format: Option<Format>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sum: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<bool>,
     },
     LineChart {
         id: String,
@@ -216,6 +241,16 @@ pub enum Part {
         series: Option<Vec<Series>>,
         from: Option<LineFrom>,
         format: Option<Format>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sum: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<bool>,
     },
     Table {
         id: String,
@@ -227,6 +262,12 @@ pub enum Part {
         sort: Option<bool>,
         group: Option<String>,
         totals: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<bool>,
     },
     Diff {
         id: String,
@@ -257,9 +298,14 @@ mod fill_tests;
 
 mod fill;
 pub(crate) mod html;
+mod shared;
+#[cfg(test)]
+mod shared_tests;
 mod text;
-pub(crate) use fill::{QUERY_TIME, fill_with, run_all};
 pub use fill::{fill, fill_as};
+pub(crate) use fill::{fill_with, run_all};
+pub(crate) use shared::draws;
+pub use shared::{SharedRows, SharedSum};
 pub use text::plain_text;
 
 /// Parse and validate a page without evaluating its queries.
@@ -283,15 +329,9 @@ pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
         errors.push(refusal("v", "version must be 1"));
     }
     check_queries(&page.queries, &mut errors);
+    shared::check_data(&page, &mut errors);
     let mut count = 0;
-    validate_parts(
-        &page.parts,
-        "parts",
-        1,
-        &page.queries,
-        &mut count,
-        &mut errors,
-    );
+    validate_parts(&page.parts, "parts", 1, &page, &mut count, &mut errors);
     if count > 256 {
         errors.push(refusal("parts", "at most 256 parts"));
     }
@@ -445,10 +485,11 @@ fn validate_parts(
     parts: &[Part],
     path: &str,
     depth: usize,
-    queries: &BTreeMap<String, String>,
+    page: &Page,
     count: &mut usize,
     out: &mut Vec<Refusal>,
 ) {
+    let queries = &page.queries;
     if depth > 8 && !parts.is_empty() {
         out.push(refusal(path, "parts exceed 8 levels"));
     }
@@ -472,14 +513,16 @@ fn validate_parts(
                 out.push(refusal(&format!("{p}.id"), "duplicate id"));
             }
         }
+        // One that reads shared rows is refused there for having its own.
+        let shares = shared::check_part(part, &p, page, out);
         match part {
             Part::Fold { parts, .. } => {
-                validate_parts(parts, &format!("{p}.parts"), depth + 1, queries, count, out)
+                validate_parts(parts, &format!("{p}.parts"), depth + 1, page, count, out)
             }
-            Part::Stats { items } => {
+            Part::Stats { items, .. } => {
                 let written = items
                     .iter()
-                    .any(|item| !matches!(item.value, Figure::Query(_)));
+                    .any(|item| matches!(item.value, Figure::Text(_) | Figure::Number(_)));
                 let queried = items
                     .iter()
                     .any(|item| matches!(item.value, Figure::Query(_)));
@@ -518,7 +561,9 @@ fn validate_parts(
                 ..
             } => {
                 let stacked = labels.is_some() || series.is_some();
-                source(bars.is_some() || stacked, from.is_some(), &p, out);
+                if !shares {
+                    source(bars.is_some() || stacked, from.is_some(), &p, out);
+                }
                 if bars.is_some() && stacked {
                     out.push(refusal(&p, "provide bars or labels and series, not both"));
                 }
@@ -557,7 +602,9 @@ fn validate_parts(
                 }
             }
             Part::DonutChart { slices, from, .. } => {
-                source(slices.is_some(), from.is_some(), &p, out);
+                if !shares {
+                    source(slices.is_some(), from.is_some(), &p, out);
+                }
                 if let Some(slices) = slices {
                     size(slices.len(), 0, 8, &format!("{p}.slices"), out);
                     for (j, slice) in slices.iter().enumerate() {
@@ -580,7 +627,9 @@ fn validate_parts(
                 ..
             } => {
                 let written = labels.is_some() || series.is_some();
-                source(written, from.is_some(), &p, out);
+                if !shares {
+                    source(written, from.is_some(), &p, out);
+                }
                 if written && (labels.is_none() || series.is_none()) {
                     out.push(refusal(&p, "labels and series are required together"));
                 }
@@ -622,7 +671,9 @@ fn validate_parts(
                 totals,
                 ..
             } => {
-                source(rows.is_some(), from.is_some(), &p, out);
+                if !shares {
+                    source(rows.is_some(), from.is_some(), &p, out);
+                }
                 size(columns.len(), 1, 16, &format!("{p}.columns"), out);
                 let mut names = HashSet::new();
                 for (j, c) in columns.iter().enumerate() {
@@ -681,7 +732,7 @@ fn validate_parts(
                             &e.parts,
                             &format!("{p}.items[{j}].parts"),
                             depth + 1,
-                            queries,
+                            page,
                             count,
                             out,
                         );

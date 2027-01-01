@@ -12,7 +12,7 @@
 //! page nobody reads costs nothing. A fill runs on its own thread and its own
 //! read-only connections, and the lock here is never held over a query.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,9 +21,10 @@ use serde_json::{Map, Value, json};
 use super::places::{Count, Place};
 use super::{Answer, Console};
 use crate::config::Config;
+use crate::pages::SharedRows;
 use crate::service::Shared;
 use crate::settings::opening::StoreConfig;
-use crate::store::{FileRow, LivePage, QueryRows, Store, query_at};
+use crate::store::{FileRow, LivePage, QueryLimits, QueryRows, Store, query_at};
 
 /// The shortest time between the starts of two fills of one page.
 const REFRESH: Duration = Duration::from_secs(60);
@@ -275,13 +276,12 @@ impl Fill {
 
     fn filled(&self, console: &Reads, definition: &Definition) -> Result<Filled, String> {
         let database = &console.config.get().database;
-        let run = |sql: &str| {
+        let run = |sql: &str, limits: QueryLimits| {
             // Asked before each query: a page turned off part way stops.
             if !console.allowed(&self.of.role) {
                 return Err("pages are off or the page's role was removed".into());
             }
-            query_at(database, &self.of.role, sql, crate::pages::QUERY_TIME)
-                .map_err(|e| e.to_string())
+            query_at(database, &self.of.role, sql, limits).map_err(|e| e.to_string())
         };
         let now = console.clock.now().0;
         let filled = match definition {
@@ -300,11 +300,11 @@ impl Fill {
         &self,
         queries: &BTreeMap<String, String>,
         now: i64,
-        run: impl Fn(&str) -> Result<QueryRows, String>,
+        run: impl Fn(&str, QueryLimits) -> Result<QueryRows, String>,
     ) -> Filled {
         let last = self.last.as_ref();
         let last = last.and_then(|last| serde_json::from_str::<Value>(&last.page).ok());
-        let results: Map<String, Value> = crate::pages::run_all(queries, run)
+        let results: Map<String, Value> = crate::pages::run_all(queries, &BTreeSet::new(), run)
             .into_iter()
             .map(|(name, result)| {
                 let result = match result {
@@ -333,7 +333,7 @@ impl Fill {
         &self,
         definition: &str,
         now: i64,
-        run: impl Fn(&str) -> Result<QueryRows, String>,
+        run: impl Fn(&str, QueryLimits) -> Result<QueryRows, String>,
     ) -> Result<Filled, String> {
         let page = crate::pages::parse(definition.as_bytes())
             .map_err(|_| "the page no longer passes yard page check".to_string())?;
@@ -343,6 +343,11 @@ impl Fill {
             .last
             .as_ref()
             .and_then(|last| Some((read(&last.page)?, read(&last.failures)?)));
+        if let Some((last, _)) = &last {
+            keep_last_data(&mut page, last);
+        }
+        // What the parts are drawn from now, be it new or kept.
+        let data = serde_json::from_value(page["data"].clone()).unwrap_or_default();
         let mut failures = Map::new();
         if let Some(parts) = page["parts"].as_array_mut() {
             let last = last.as_ref().map(|(page, failures)| Last {
@@ -350,7 +355,7 @@ impl Fill {
                 failures,
                 parts: &page["parts"],
             });
-            keep_last(parts, last, "parts", &mut failures);
+            keep_last(parts, last, &data, "parts", &mut failures);
         }
         Ok(Filled {
             page: page.to_string(),
@@ -379,11 +384,27 @@ struct Last<'a> {
     parts: &'a Value,
 }
 
+/// Give each failed query that parts share its last rows, when it has any.
+fn keep_last_data(page: &mut Value, last: &Value) {
+    let Some(last) = last["data"].as_object() else {
+        return;
+    };
+    let failed = page["errors"].as_object().cloned().unwrap_or_default();
+    for (name, rows) in last {
+        if failed.contains_key(name) {
+            page["data"][name] = rows.clone();
+        }
+    }
+}
+
 /// Give each part that failed its last figures, when it has any, and note
-/// under its place the failure and those figures' time.
+/// under its place the failure and those figures' time. A part that shares
+/// rows holds no figures itself: when it cannot group the rows in `data`, as
+/// when a working query gave too many groups, it keeps its failure.
 fn keep_last(
     parts: &mut [Value],
     last: Option<Last<'_>>,
+    data: &BTreeMap<String, SharedRows>,
     place: &str,
     failures: &mut Map<String, Value>,
 ) {
@@ -391,7 +412,9 @@ fn keep_last(
         let place = format!("{place}[{n}]");
         let before = last.map(|last| (last, &last.parts[n]));
         if let Some(error) = part.get("error").cloned() {
-            let good = before.filter(|(_, part)| part.is_object() && part.get("error").is_none());
+            let good = before.filter(|(_, part)| {
+                part.is_object() && part.get("error").is_none() && crate::pages::draws(part, data)
+            });
             let at = good.map(|(last, _)| {
                 let failed = &last.failures[&place]["figures_at"];
                 if failed.is_null() { last.at } else { failed }
@@ -407,7 +430,7 @@ fn keep_last(
                 parts: &part["parts"],
                 ..last
             });
-            keep_last(nested, last, &format!("{place}.parts"), failures);
+            keep_last(nested, last, data, &format!("{place}.parts"), failures);
         }
         if let Some(items) = part.get_mut("items").and_then(Value::as_array_mut) {
             for (m, item) in items.iter_mut().enumerate() {
@@ -416,7 +439,13 @@ fn keep_last(
                         parts: &part["items"][m]["parts"],
                         ..last
                     });
-                    keep_last(nested, last, &format!("{place}.items[{m}].parts"), failures);
+                    keep_last(
+                        nested,
+                        last,
+                        data,
+                        &format!("{place}.items[{m}].parts"),
+                        failures,
+                    );
                 }
             }
         }

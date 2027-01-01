@@ -1,6 +1,7 @@
 //! Plain-text rendering of validated pages, without evaluating queries.
 
-use super::{BarSource, Cell, Figure, Page, Part, Row, Trend};
+use super::{BarSource, Cell, Figure, Page, Part, Row, SharedRows, Trend, shared};
+use std::collections::BTreeMap;
 
 /// Render page content and identify only actual query-fed figures.
 pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
@@ -12,8 +13,22 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
             Cell::Null(()) => String::new(),
         }
     }
-    fn parts(items: &[Part], lines: &mut Vec<String>) {
+    fn source(of: &Option<String>, lines: &mut Vec<String>) {
+        if let Some(name) = of {
+            lines.push(format!("Filled by query: {name}"));
+        }
+    }
+    fn parts(items: &[Part], data: &BTreeMap<String, SharedRows>, lines: &mut Vec<String>) {
         for part in items {
+            // A checked or filled page groups; a part that does not says why.
+            let grouped = match shared::grouped(part, data) {
+                Ok(grouped) => grouped,
+                Err(error) => {
+                    lines.push(error);
+                    continue;
+                }
+            };
+            let part = grouped.as_ref().unwrap_or(part);
             match part {
                 Part::Empty { title, text } => {
                     lines.push(title.clone());
@@ -32,9 +47,9 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     ..
                 } => {
                     lines.push(title.clone());
-                    parts(nested, lines);
+                    parts(nested, data, lines);
                 }
-                Part::Stats { items } => {
+                Part::Stats { items, .. } => {
                     for item in items {
                         match &item.value {
                             Figure::Text(value) => lines.push(format!("{}: {value}", item.label)),
@@ -42,6 +57,10 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                             Figure::Query(source) => {
                                 lines.push(item.label.clone());
                                 lines.push(format!("Filled by query: {}", source.query));
+                            }
+                            Figure::Shared(source) => {
+                                lines.push(item.label.clone());
+                                lines.push(format!("Filled by query: {}", source.of));
                             }
                         }
                         match &item.trend {
@@ -67,9 +86,11 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     labels,
                     series,
                     from,
+                    of,
                     ..
                 } => {
                     lines.push(label.as_ref().unwrap_or(id).clone());
+                    source(of, lines);
                     if let Some(source) = from {
                         let query = match source {
                             BarSource::Single(f) => &f.query,
@@ -104,9 +125,11 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     label,
                     slices,
                     from,
+                    of,
                     ..
                 } => {
                     lines.push(label.as_ref().unwrap_or(id).clone());
+                    source(of, lines);
                     if let Some(source) = from {
                         lines.push(format!("Filled by query: {}", source.query));
                     }
@@ -133,9 +156,11 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     labels,
                     series,
                     from,
+                    of,
                     ..
                 } => {
                     lines.push(label.as_ref().unwrap_or(id).clone());
+                    source(of, lines);
                     if let Some(source) = from {
                         lines.push(format!("Filled by query: {}", source.query));
                     }
@@ -160,6 +185,7 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     columns,
                     rows,
                     from,
+                    of,
                     ..
                 } => {
                     lines.push(
@@ -169,6 +195,7 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                             .collect::<Vec<_>>()
                             .join(" | "),
                     );
+                    source(of, lines);
                     if let Some(source) = from {
                         lines.push(format!("Filled by query: {}", source.query));
                     }
@@ -199,7 +226,7 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     if let Some(items) = items {
                         for item in items {
                             lines.push(format!("{}: {}", item.when, item.title));
-                            parts(&item.parts, lines);
+                            parts(&item.parts, data, lines);
                         }
                     }
                 }
@@ -229,6 +256,6 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
     if let Some(note) = &page.note {
         lines.push(note.clone());
     }
-    parts(&page.parts, &mut lines);
+    parts(&page.parts, &page.data, &mut lines);
     Ok(lines.join("\n"))
 }

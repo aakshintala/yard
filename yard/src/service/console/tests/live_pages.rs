@@ -169,6 +169,59 @@ fn a_failed_part_keeps_its_last_figures_their_time_and_the_failure() {
 }
 
 #[test]
+fn a_failed_shared_query_keeps_its_last_rows_but_new_rows_are_never_drawn_past_a_limit() {
+    let world = world("pages-shared-rows", Duration::from_secs(5));
+    // One row for each ticket; with two it fails, and with three or more it
+    // gives 65 days, which the query may return and the chart may not draw.
+    let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 65),
+        t(c) AS (SELECT count(*) FROM tickets)
+        SELECT 'day ' || i AS day,
+            CASE WHEN c = 2 THEN abs(-9223372036854775807 - 1) ELSE 1 END AS n
+        FROM n, t WHERE i <= CASE WHEN c > 2 THEN 65 ELSE 1 END";
+    let page = json!({ "v": 1, "title": "Test", "queries": { "runs": sql }, "parts": [
+        { "type": "bar_chart", "id": "days", "of": "runs", "by": "day", "sum": "n" },
+        { "type": "stats", "items": [
+            { "label": "All", "value": { "of": "runs", "sum": "n" } }
+        ] },
+    ] });
+    world
+        .store
+        .put_live_page("cost", &page.to_string(), ROLE)
+        .unwrap();
+    ticket(&world.store, "one", &[]);
+    let first = settled(&world, "cost");
+    let rows = json!({ "columns": ["day", "n"], "rows": [["day 1", 1]] });
+    assert_eq!(first["page"]["data"]["runs"], rows);
+    assert_eq!(first["failures"], json!({}));
+
+    ticket(&world.store, "two", &[]);
+    // Twice: the time stays that of the rows, not of the last failure.
+    for _ in 0..2 {
+        world.clock.advance(Duration::from_secs(60));
+        read(&world, "cost");
+        let page = settled(&world, "cost");
+        assert_eq!(page["page"]["data"]["runs"], rows);
+        assert_eq!(page["page"]["parts"], first["page"]["parts"]);
+        for part in ["parts[0]", "parts[1]"] {
+            let failure = &page["failures"][part];
+            assert_eq!(failure["figures_at"], 1_000_000, "{page}");
+            let error = failure["error"].as_str().unwrap();
+            assert!(error.contains("integer overflow"), "{error}");
+        }
+    }
+
+    ticket(&world.store, "three", &[]);
+    world.clock.advance(Duration::from_secs(60));
+    read(&world, "cost");
+    let page = settled(&world, "cost");
+    let shown = page["page"]["data"]["runs"]["rows"].as_array().unwrap();
+    assert_eq!(shown.len(), 65);
+    assert_eq!(page["page"]["parts"][0]["error"], "chart exceeds 64 points");
+    assert_eq!(page["failures"]["parts[0]"]["figures_at"], Value::Null);
+    assert_eq!(page["failures"]["parts[1]"], Value::Null, "it recovered");
+}
+
+#[test]
 fn a_page_over_512_kib_keeps_its_last_figures_and_all_pages_keep_to_8_mib() {
     let world = world("pages-memory", Duration::from_secs(5));
     // Two parts show one query's text: 496,000 bytes with no ticket, and
