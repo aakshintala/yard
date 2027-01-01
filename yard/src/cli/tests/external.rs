@@ -114,6 +114,24 @@ fn an_external_hold_keeps_the_state_and_time_of_its_read_until_cleared() {
 }
 
 #[test]
+fn a_date_hold_with_an_external_replies_with_the_full_time_it_starts() {
+    let world = world("external-date-reply");
+    let set = world
+        .yard(&[
+            "ticket",
+            "hold",
+            "t-1",
+            "--until",
+            "2027-01-07",
+            "--external",
+            ISSUE,
+        ])
+        .unwrap()
+        .text;
+    assert!(set.contains("held until 2027-01-07 12:00 am"), "{set}");
+}
+
+#[test]
 fn each_refused_external_hold_writes_nothing() {
     let world = world("external-refusals");
     world

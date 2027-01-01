@@ -91,9 +91,16 @@ pub(super) fn due_refused() -> StoreError {
 /// written.
 pub(super) fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
     let Some(span) = written.strip_prefix("in:") else {
-        return match super::local_time::typed_at(written) {
+        let whole = match written
+            .strip_prefix("at:")
+            .and_then(super::local_time::whole_minute)
+        {
+            Some(minute) => format!("at:{minute}"),
+            None => written.to_string(),
+        };
+        return match super::local_time::typed_at(&whole) {
             Some(typed) => typed,
-            None => Ok(written.to_string()),
+            None => Ok(whole),
         };
     };
     let bad = || StoreError::BadTrigger(written.to_string());

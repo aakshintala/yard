@@ -215,6 +215,27 @@ fn a_timed_reminder_says_what_it_waits_for() {
     assert!(stored.contains("the vendor's reply"), "{stored}");
     assert!(stored.contains("the release day"), "{stored}");
 
+    // An at: with seconds is accepted wherever one without is, with or without Z.
+    // Seconds round up to the next minute, so the reminder never fires early.
+    for when in ["at:2030-01-02T00:00:30Z", "at:2030-01-02T00:00:30"] {
+        add(&world, when, &["--no-event", "seconds"]).unwrap();
+    }
+    assert_eq!(open(&world), 4);
+    let triggers = world
+        .yard(&["query", "SELECT trigger FROM commitments ORDER BY id"])
+        .unwrap()
+        .text;
+    // The Z form is the UTC instant. A bare form is read in the host's zone, which the
+    // store unit tests pin to a named zone; here both inputs must round to the minute.
+    assert_eq!(triggers.matches("at:2030-01-02T").count(), 2, "{triggers}");
+    assert!(triggers.contains("at:2030-01-02T00:01Z"), "{triggers}");
+
+    // An ambiguous clock time stays refused, and the error shows one valid example.
+    let ambiguous = add(&world, "at:1:00 pm PST", &["--no-event", "x"])
+        .unwrap_err()
+        .to_string();
+    assert!(ambiguous.contains("at:2027-01-07T09:00"), "{ambiguous}");
+
     // Nothing but a one-time at: or in: takes it.
     for (when, more) in [
         ("post:post", &["--no-event", "x"][..]),

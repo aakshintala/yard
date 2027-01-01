@@ -1238,17 +1238,20 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
             "--sighting",
         ])
         .unwrap();
-    // A reason goes with a hold being set, so --clear with --why is refused.
+    // A reason may go with a clear; it is recorded as a ticket.hold_cleared event.
     let clear = [
         "ticket",
         "hold",
         "t-1",
         "--clear",
         "--why",
-        "x",
+        "the sighting came in",
         "--sighting",
     ];
-    assert!(matches!(world.yard(&clear), Err(CliError::Usage(_))));
+    world.yard(&clear).unwrap();
+    let cleared = hold_cleared_events(&world);
+    assert!(cleared.contains("the sighting came in"), "{cleared}");
+    assert!(cleared.contains("--sighting"), "{cleared}");
 }
 
 #[test]
@@ -4006,4 +4009,85 @@ fn ticket_show_says_which_machine_ran_a_check_and_its_cost() {
         ),
         "{shown}"
     );
+}
+
+#[test]
+fn a_bare_date_hold_replies_with_the_full_time_it_starts() {
+    let world = World::new("bare-date-reply");
+    world.new_ticket("Held", &[]);
+    let set = world
+        .yard(&["ticket", "hold", "t-1", "--until", "2027-01-07"])
+        .unwrap()
+        .text;
+    assert!(set.contains("held until 2027-01-07 12:00 am"), "{set}");
+
+    // An ambiguous clock time is refused with one valid example.
+    let bad = world
+        .yard(&["ticket", "hold", "t-1", "--until", "1:00 pm PST"])
+        .unwrap_err()
+        .to_string();
+    assert!(bad.contains("2027-01-07"), "{bad}");
+}
+
+#[test]
+fn clearing_a_hold_records_the_dates_it_removed_and_no_absent_hold() {
+    let world = World::new("clear-records");
+    world.new_ticket("Held", &[]);
+    world.value(&["ticket", "hold", "t-1", "--until", "2027-01-07"]);
+    // No sighting hold is set, so clearing one removes nothing and must not be recorded.
+    world.value(&[
+        "ticket",
+        "hold",
+        "t-1",
+        "--clear",
+        "--until",
+        "--sighting",
+        "--why",
+        "the plan changed",
+    ]);
+    let cleared = hold_cleared_events(&world);
+    assert!(cleared.contains("--until 2027-01-07"), "{cleared}");
+    assert!(!cleared.contains("1970"), "{cleared}");
+    assert!(!cleared.contains("sighting"), "{cleared}");
+}
+
+/// The clear and its reason are one transaction: when the reason cannot be
+/// written, the hold is still there, so no hold is removed without the record
+/// of why it was.
+#[test]
+fn a_clear_whose_reason_cannot_be_written_keeps_the_hold() {
+    let world = World::new("clear-atomic");
+    world.new_ticket("Held", &[]);
+    world.value(&["ticket", "hold", "t-1", "--until", "2027-01-07"]);
+    let other = rusqlite::Connection::open(&world.config.database).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER reject_cleared BEFORE INSERT ON events
+             WHEN NEW.name = 'ticket.hold_cleared'
+             BEGIN SELECT RAISE(ABORT, 'injected: no record'); END;",
+        )
+        .unwrap();
+    let failed = world.yard(&[
+        "ticket",
+        "hold",
+        "t-1",
+        "--clear",
+        "--why",
+        "the plan changed",
+    ]);
+    assert!(failed.is_err(), "{failed:?}");
+    let kept: String = other
+        .query_row("SELECT kind FROM holds", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, "date");
+}
+
+/// The `ticket.hold_cleared` lines of t-1's events, read through `yard events`.
+fn hold_cleared_events(world: &World) -> String {
+    let events = world.yard(&["events", "t-1"]).unwrap().text;
+    events
+        .lines()
+        .filter(|line| line.contains("ticket.hold_cleared"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

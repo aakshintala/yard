@@ -59,7 +59,7 @@
   Columns of epoch milliseconds (`yard read`, `yard events`, `yard lesson list`) stay, and no tab-separated column is added, moved or removed.
   The owner's cards keep their own form.
   Text already stored is not rewritten.
-- `at:<YYYY-MM-DDTHH:MM>` without `Z`, and the start time of `yard stats pipeline --since`, are read in the zone.
+- `at:<YYYY-MM-DDTHH:MM>` without `Z` (and with `:SS` seconds, rounded up to the minute), and the start time of `yard stats pipeline --since`, are read in the zone.
   A time skipped when the clocks go forward is refused; one that occurs twice means the first.
   The printed form `at:2026-12-24 1:13 pm PST` is read back as the instant it names: its zone must be the zone the owner's clocks show on that date, else the refusal names the accepted forms.
   It stores the same `at:…Z` as the machine form.
