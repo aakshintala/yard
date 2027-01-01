@@ -123,6 +123,21 @@ fn the_name_of_a_skill_that_is_off_turns_it_on_when_useful() {
 }
 
 #[test]
+fn clicking_the_active_choice_sends_no_write() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = on(&fake, CHIEF, MAC);
+    for key in [
+        "skill-code-review-useful",
+        "skill-diagnose-off",
+        "skill-retired-always",
+    ] {
+        click(&mut rt, key);
+        saved(&mut rt);
+    }
+    assert_eq!(sent(&fake), []);
+}
+
+#[test]
 fn a_refused_change_goes_back_and_says_why() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(409, r#"{"error":"The config file is read only"}"#);

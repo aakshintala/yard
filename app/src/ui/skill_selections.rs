@@ -83,12 +83,14 @@ pub(super) fn open(st: &mut State, pack: Pack, target: Target) {
     );
 }
 
-/// Sends `skill`'s new `value`. A skill whose last change is still out takes no other.
+/// Sends `skill`'s new `value`. The value it has already sends nothing, and a skill whose last
+/// change is still out takes no other.
 fn set(st: &mut State, skill: &str, value: &str) {
     let Screen::SkillSelections(s) = st.top_mut() else {
         return;
     };
-    if s.saving.contains_key(skill) {
+    let has = s.target.selected.get(skill).map_or("off", String::as_str);
+    if s.saving.contains_key(skill) || has == value {
         return;
     }
     s.saving.insert(skill.to_owned(), value.to_owned());
