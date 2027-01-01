@@ -489,6 +489,9 @@ fn upgrade_race_rounds(part: usize) {
     for round in (part..20).step_by(4) {
         let dir = crate::store::testing::temp_path(&format!("race-{round}"));
         let path = testing::store_from_before(&dir);
+        let before = recorded(&Connection::open(&path).unwrap());
+        assert_eq!(before.len(), 13);
+        assert_eq!(before.last().unwrap(), "202612281302_github_call_caller");
         // A real store is in WAL mode already; switching modes is a
         // separate race that the fixture would otherwise hit.
         drop(Store::connect(&path).unwrap());
@@ -510,8 +513,8 @@ fn upgrade_race_rounds(part: usize) {
         assert_eq!(found.len(), 1, "round {round}: {found:?}");
         let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
         assert_eq!(
-            recorded(&copy).len(),
-            134,
+            recorded(&copy),
+            before,
             "round {round}: the copy was taken after the upgrade"
         );
         drop(copy);
@@ -545,13 +548,16 @@ upgrade_race_parts!(
 fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
     let dir = crate::store::testing::temp_path("copy-fails");
     let path = testing::store_from_before(&dir);
+    let before = recorded(&Connection::open(&path).unwrap());
+    assert_eq!(before.len(), 13);
+    assert_eq!(before.last().unwrap(), "202612281302_github_call_caller");
     // A file where the backup directory should be.
     let backup_dir = dir.join("backups");
     std::fs::write(&backup_dir, "").unwrap();
     let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
     assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(recorded(&conn).len(), 134);
+    assert_eq!(recorded(&conn), before);
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
