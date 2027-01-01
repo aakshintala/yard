@@ -20,8 +20,8 @@ const PRE_SQUASH_SCHEMA: &str = include_str!("../testdata/pre_squash_schema.sql"
 const PRE_SQUASH_ROWS: &str = include_str!("../testdata/pre_squash_rows.txt");
 
 /// The last migration the baseline replaced.
-const LAST: &str = "202612261301_role_sweeps";
-const STOP_SWEEPS: &str = "202612271201_stop_sweeps";
+const LAST: &str = "202612281302_github_call_caller";
+const PUSH_DELIVERY: &str = "202612282359_push_delivery";
 
 /// Every table, index, view and trigger, by kind and name, as its SQL.
 fn schema(conn: &Connection) -> String {
@@ -317,11 +317,11 @@ fn a_column_a_later_migration_drops_changes_neither_row_comparison() {
 }
 
 #[test]
-fn the_list_holds_two_squashes_of_names_no_file_has_and_the_baseline_sorts_first() {
+fn the_list_holds_squashes_of_names_no_file_has_and_the_baseline_sorts_first() {
     let squashes = squashes();
     let lens: Vec<usize> = squashes.iter().map(Vec::len).collect();
-    assert_eq!(lens, [119, 133]);
-    assert_eq!(squashes[1].last(), Some(&LAST));
+    assert_eq!(lens, [119, 133, 12]);
+    assert_eq!(squashes[2].last(), Some(&LAST));
     for name in squashes.iter().flatten() {
         assert!(!MIGRATIONS.iter().any(|(known, _)| known == name), "{name}");
     }
@@ -336,7 +336,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         let conn = Connection::open(&path).unwrap();
         // The fixture is what the replaced migrations built.
         assert_eq!(schema(&conn), PRE_SQUASH_SCHEMA);
-        assert_eq!(recorded(&conn).len(), 134);
+        assert_eq!(recorded(&conn).len(), 13);
         baseline_rows(&conn)
     };
     let backup_dir = dir.join("backups");
@@ -367,7 +367,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         "{found:?}"
     );
     let copy = Connection::open(unpacked_copy(&backup_dir.join(&found[0]))).unwrap();
-    assert_eq!(recorded(&copy).len(), 134);
+    assert_eq!(recorded(&copy).len(), 13);
     drop((store, copy));
     // Folded once: the next open changes nothing and copies nothing.
     let store = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap();
@@ -388,30 +388,30 @@ fn running_build_store_opens_after_squash() {
         without_dropped(&before, &opened.conn)
     );
     assert_eq!(names(&opened), known());
-    assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
-    assert!(schema(&opened.conn).contains("CREATE TABLE stop_waits"));
+    assert!(names(&opened).contains(&PUSH_DELIVERY.to_string()));
+    assert!(schema(&opened.conn).contains("CREATE TABLE push_delivery"));
     drop(opened);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn already_applied_stop_sweeps_is_not_reapplied() {
-    let dir = crate::store::testing::temp_path("running-build-stop-applied");
+fn already_applied_push_delivery_is_not_reapplied() {
+    let dir = crate::store::testing::temp_path("running-build-push-applied");
     let path = store_from_before(&dir);
     let conn = Connection::open(&path).unwrap();
-    let sql = MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == STOP_SWEEPS)
-        .unwrap()
-        .1;
-    conn.execute_batch(sql).unwrap();
+    for (name, sql) in MIGRATIONS.iter().filter(|(name, _)| *name != BASELINE) {
+        conn.execute_batch(sql).unwrap();
+        conn.execute(
+            "INSERT INTO migrations (name, applied_at) VALUES (?1, 42)",
+            [name],
+        )
+        .unwrap();
+        if *name == PUSH_DELIVERY {
+            break;
+        }
+    }
     conn.execute(
-        "INSERT INTO migrations (name, applied_at) VALUES (?1, 42)",
-        [STOP_SWEEPS],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO stop_waits (ticket, stop, role, waiting_since) VALUES (1, 9, 'role', 7)",
+        "INSERT INTO push_delivery (id, state) VALUES (1, 'kept')",
         [],
     )
     .unwrap();
@@ -422,22 +422,20 @@ fn already_applied_stop_sweeps_is_not_reapplied() {
         baseline_rows(&opened.conn),
         without_dropped(&before, &opened.conn)
     );
-    let waiting: (i64, String, i64) = opened
+    let state: String = opened
         .conn
-        .query_row(
-            "SELECT stop, role, waiting_since FROM stop_waits WHERE ticket = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        .query_row("SELECT state FROM push_delivery WHERE id = 1", [], |row| {
+            row.get(0)
+        })
         .unwrap();
-    assert_eq!(waiting, (9, "role".to_string(), 7));
+    assert_eq!(state, "kept");
     assert_eq!(names(&opened), known());
-    assert!(names(&opened).contains(&STOP_SWEEPS.to_string()));
+    assert!(names(&opened).contains(&PUSH_DELIVERY.to_string()));
     let at: i64 = opened
         .conn
         .query_row(
             "SELECT applied_at FROM migrations WHERE name = ?1",
-            [STOP_SWEEPS],
+            [PUSH_DELIVERY],
             |row| row.get(0),
         )
         .unwrap();
@@ -464,7 +462,7 @@ fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
         message.contains("a build from before the squash"),
         "{message}"
     );
-    assert_eq!(recorded(&Connection::open(&path).unwrap()).len(), 133);
+    assert_eq!(recorded(&Connection::open(&path).unwrap()).len(), 12);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -615,7 +613,7 @@ fn a_pre_squash_store_that_records_a_newer_migration_is_left_unfolded() {
         .unwrap();
     assert!(matches!(error, StoreError::UnknownMigration(_)), "{error}");
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(recorded(&conn).len(), 135);
+    assert_eq!(recorded(&conn).len(), 14);
     assert!(recorded(&conn).contains(&LAST.to_string()));
     let _ = std::fs::remove_dir_all(&dir);
 }

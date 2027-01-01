@@ -2,6 +2,8 @@ activation_cap_alerts:
 
 activation_host:
 Integer(1)|Text("control")|Integer(0)|Integer(0)|
+activation_role_restarts:
+
 activations:
 
 alert_batch_members:
@@ -53,6 +55,8 @@ board_text_idx:
 build_caps:
 
 builds:
+
+cache_warmups:
 
 check_receipts:
 
@@ -108,11 +112,15 @@ entry_rows:
 
 events:
 
+external_holds:
+
 file_uploads:
 
 files:
 
 findings:
+
+finds:
 
 fire_waits:
 
@@ -204,7 +212,11 @@ post_pickups:
 
 post_recipients:
 
+post_waits:
+
 posts:
+
+pr_written:
 
 push_settings:
 Integer(1)|Integer(1)|Integer(1)|Integer(0)|
@@ -312,6 +324,8 @@ slot_waits:
 
 slots:
 
+small_pictures:
+
 stale_quarantine:
 
 standing_topics:
@@ -324,11 +338,15 @@ status_notes:
 
 status_preps:
 
+stop_waits:
+
 subscriptions:
 
 summary_jobs:
 
 thread_moves:
+
+thread_picks:
 
 ticket_actions:
 
@@ -336,6 +354,8 @@ ticket_blocks:
 
 ticket_blocks_from:
 Integer(1)|Integer(1000)|
+ticket_comments:
+
 ticket_note_sequences:
 
 ticket_notes:

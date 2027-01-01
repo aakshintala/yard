@@ -256,3 +256,17 @@
 202612261203_quota_period
 202612261300_owner_threads
 202612261301_role_sweeps
+
+## squash 2027-01-01 (t-3546)
+202612270000_finds
+202612270001_cache_warmups
+202612271200_external_holds
+202612271201_stop_sweeps
+202612271202_post_sweeps
+202612272140_activity_events
+202612272141_thread_picks
+202612281200_activation_role_restarts
+202612281242_small_pictures
+202612281300_pr_written
+202612281301_ticket_comments
+202612281302_github_call_caller

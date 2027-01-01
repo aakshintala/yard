@@ -1,9 +1,6 @@
--- The schema and seed rows a fresh store had when the migrations up to
--- 202612261301_role_sweeps were squashed (t-2454), after an earlier squash
--- (t-603). `replaced.txt` names the migrations it replaced; `Store` folds
--- their records into this one (contracts.md, Migrations). Rows go in before
--- the triggers, as the migrations seeded them before any trigger could see
--- them.
+-- Fresh-store schema and seed rows through 202612281302_github_call_caller.
+-- The replaced migrations and squash history are in replaced.txt; seeds
+-- precede triggers, and the baseline data step records the current clock.
 
 CREATE TABLE tickets (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,7 +74,7 @@ CREATE TABLE github_calls (
     remaining INTEGER,
     -- The ticket the call was made for; NULL for a call made for none.
     ticket    INTEGER
-, actor TEXT, outcome TEXT, rate_limit INTEGER, rate_reset INTEGER, rate_resource TEXT, installation_token INTEGER) STRICT;
+, actor TEXT, outcome TEXT, rate_limit INTEGER, rate_reset INTEGER, rate_resource TEXT, installation_token INTEGER, caller TEXT) STRICT;
 
 CREATE TABLE tokens (
     id             INTEGER PRIMARY KEY,
@@ -1611,14 +1608,94 @@ CREATE TABLE fire_waits (
     waiting_since INTEGER NOT NULL
 ) STRICT;
 
-CREATE TABLE role_batch_members (
+CREATE TABLE finds (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    by TEXT NOT NULL,
+    session TEXT,
+    ticket INTEGER,
+    repo TEXT,
+    question TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    chars INTEGER NOT NULL,
+    cost_micro_usd INTEGER,
+    ms INTEGER NOT NULL,
+    sources TEXT NOT NULL,
+    activation INTEGER
+) STRICT;
+
+CREATE TABLE cache_warmups (
+    id INTEGER PRIMARY KEY,
+    role TEXT NOT NULL,
+    model TEXT NOT NULL,
+    handle TEXT,
+    sent_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1)),
+    cost_usd REAL,
+    cache_read INTEGER,
+    cache_write INTEGER
+) STRICT;
+
+CREATE TABLE external_holds (
+    ticket_id   INTEGER NOT NULL REFERENCES tickets (id),
+    repo        TEXT    NOT NULL COLLATE NOCASE,
+    number      INTEGER NOT NULL CHECK (number > 0),
+    url         TEXT    NOT NULL,
+    state       TEXT    NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+    checked_at  INTEGER NOT NULL,
+    comment_at  INTEGER,
+    comment_url TEXT,
+    set_at      INTEGER NOT NULL,
+    PRIMARY KEY (ticket_id, repo, number),
+    CHECK ((comment_at IS NULL) = (comment_url IS NULL))
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE stop_waits (
+    ticket        INTEGER PRIMARY KEY REFERENCES tickets(id),
+    stop          INTEGER NOT NULL,
+    role          TEXT NOT NULL,
+    waiting_since INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE "role_batch_members" (
     batch INTEGER NOT NULL REFERENCES role_batches(id),
-    kind TEXT NOT NULL CHECK (kind IN ('reminder', 'fire', 'alert')),
+    kind TEXT NOT NULL CHECK (kind IN ('reminder', 'fire', 'alert', 'stop', 'post')),
     item INTEGER NOT NULL,
     waiting_since INTEGER NOT NULL,
     handed INTEGER NOT NULL DEFAULT 0 CHECK (handed IN (0, 1)),
     launched INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)),
     PRIMARY KEY (batch, kind, item)
+) STRICT;
+
+CREATE TABLE post_waits (
+    role TEXT NOT NULL,
+    post INTEGER NOT NULL REFERENCES posts(id),
+    waiting_since INTEGER NOT NULL,
+    PRIMARY KEY (role, post)
+) STRICT;
+
+CREATE TABLE thread_picks (
+    root INTEGER PRIMARY KEY REFERENCES posts(id),
+    model TEXT NOT NULL DEFAULT 'auto' CHECK (model IN ('auto', 'haiku', 'sonnet', 'opus')),
+    effort TEXT NOT NULL DEFAULT 'auto' CHECK (effort IN ('auto', 'low', 'medium', 'high'))
+) STRICT;
+
+CREATE TABLE activation_role_restarts (
+    activation INTEGER PRIMARY KEY REFERENCES activations(id)
+);
+
+CREATE TABLE small_pictures (name TEXT PRIMARY KEY, type TEXT NOT NULL, bytes BLOB NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
+
+CREATE TABLE pr_written (
+    ticket_id INTEGER PRIMARY KEY REFERENCES tickets (id),
+    changed   TEXT NOT NULL,
+    checked   TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE ticket_comments (
+    ticket INTEGER PRIMARY KEY REFERENCES tickets (id),
+    root   INTEGER NOT NULL UNIQUE REFERENCES posts (id)
 ) STRICT;
 
 CREATE UNIQUE INDEX tickets_github_issue
@@ -2047,7 +2124,11 @@ CREATE INDEX github_calls_complete ON github_calls(app, id) WHERE rate_resource 
 CREATE INDEX activations_owner_thread ON activations (owner_thread, role)
     WHERE owner_thread IS NOT NULL;
 
+CREATE INDEX cache_warmups_pair ON cache_warmups (role, model, sent_at);
+
 CREATE INDEX role_batch_members_item ON role_batch_members (kind, item);
+
+CREATE INDEX events_activity_name_at ON events (substr(name, 1), at);
 
 INSERT INTO counters (name, value) VALUES
     ('claim_gen', 0);
