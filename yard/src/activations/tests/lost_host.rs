@@ -189,7 +189,7 @@ fn a_thread_placed_by_hand_waits_for_a_person() {
     assert_eq!(l.tick(), Vec::<i64>::new());
     let [said] = alerts(&l).try_into().unwrap();
     assert!(said.contains(&command(root)), "{said}");
-    assert!(said.contains("placed by hand"), "{said}");
+    assert!(said.contains("chosen by hand"), "{said}");
 
     l.h.store.move_role(&Actor::Owner, &ask("two")).unwrap();
     l.tick();
@@ -218,4 +218,32 @@ fn work_no_other_machine_can_take_waits_with_the_reason() {
     l.full("two", false);
     assert_eq!(l.tick(), [id]);
     assert_eq!(l.host(id).as_deref(), Some("two"));
+}
+
+/// Two threads never leave for one free session: the second would lose its
+/// conversation only to wait again.
+#[test]
+fn only_as_many_threads_move_as_the_other_machine_has_sessions_free() {
+    let mut l = listed(3);
+    let (first, _) = idle(&l);
+    let (second, _) = idle(&l);
+    l.h.config.hosts.get_mut("two").unwrap().role_sessions = Some(1);
+    l.down("one");
+    l.connected("three", false);
+    let (_, moved) = l.thread(Some(first));
+    let (_, stays) = l.thread(Some(second));
+    l.h.clock.advance(LIMIT);
+    assert_eq!(l.tick(), [moved]);
+    assert_eq!(place(&l, first), ("two".to_string(), 2));
+    assert_eq!(place(&l, second), ("one".to_string(), 1));
+    assert_eq!(
+        l.h.row(stays).held.as_deref(),
+        Some(
+            "waits for a machine: one is down; no other can take it: \
+             two: it runs 0 role sessions, 1 more wait to start there and its \
+             role_sessions cap is 1; three: it is not connected"
+        )
+    );
+    assert_eq!(l.tick(), Vec::<i64>::new());
+    assert_eq!(place(&l, second), ("one".to_string(), 1));
 }

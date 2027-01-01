@@ -170,7 +170,7 @@ fn alert(
     let mut lines = Vec::new();
     for thread in threads {
         let why = match thread.leave {
-            Leave::ByHand => "placed by hand",
+            Leave::ByHand => "its machine was, or may have been, chosen by hand",
             _ => "a session or helper may still run there",
         };
         let (role, subject) = (&thread.role, &thread.subject);

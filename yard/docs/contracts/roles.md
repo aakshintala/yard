@@ -99,7 +99,8 @@ Only the placing of new work from a list calls it: a role without a list, and a 
   `Store::move_off_down_host` reads that again in the transaction that moves it, and changes nothing when it differs.
 - The move is a `role_moves` row of `yardd`, written as `done`, with the same new generation, fresh conversation and re-placed queued rows as a person's move.
 - `role_hand_placements` holds the threads whose machine a person chose: by `yard role host --subject`, or by a move that finished or was abandoned.
-  Its migration fills it from earlier moves; an older `yard role host --subject` left nothing to tell it by.
+  Its migration adds every thread placed before it, since nothing tells an older `yard role host --subject` from a machine `yardd` chose.
+- The other host is picked by the rules for new work, except that `Store::role_sessions_due_on`, the subjects placed there that wait to start, counts against its `role_sessions` too.
 - With no other host that fits, `activations.held` says `waits for a machine: <host> is down; no other can take it: <host>: <reason>; ...`.
 - The alert `role-lost:<host>` is described in [board.md](board.md), Role alerts.
 

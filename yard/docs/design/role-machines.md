@@ -344,7 +344,9 @@ This is only for a role with a `hosts` list; every other role's threads wait as 
 - **What does not.** A thread with no queued work stays until work arrives.
   A thread with a running activation, an attached session, a pending move or an abandoned job not yet known to have ended may still run there, so yardd never moves it.
   Nor does it move a thread whose machine a person chose, by `yard role host --subject` or `yard role move`.
+  A thread placed before yard recorded who chose counts as one of these for good, since a wrong guess would lose its conversation.
   A full machine moves nothing: a move loses the conversation, and waiting does not.
+  For the same reason a move counts the placed work that waits to start on the other machine against its `role_sessions` cap, so two threads never leave for one free session.
 - **No machine fits.** The thread waits, and its reason names the machine that is down and why each other one cannot take it.
   Each tick asks again.
 - **The alert.** The role `[alerts] host` names, by default the chief, gets one alert for each machine.

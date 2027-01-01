@@ -53,7 +53,10 @@ impl<'a> Picker<'a> {
     }
 
     /// The first machine of the list of `row`'s role that can start it as
-    /// `model` now, `skip` left out. Otherwise why each cannot.
+    /// `model` now. Otherwise why each cannot. `skip` is the machine a thread
+    /// would leave: it is left out, and a machine whose last free session
+    /// other placed work waits for is refused, as the move would lose the
+    /// conversation for a wait.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn choose(
         &mut self,
@@ -72,9 +75,13 @@ impl<'a> Picker<'a> {
                 continue;
             }
             let (now, kind) = (self.facts)(host);
+            let due = match skip {
+                Some(_) => store.role_sessions_due_on(host)?,
+                None => 0,
+            };
             let why = match role.unmet_need(kind) {
                 Some(unmet) => vec![unmet],
-                None => host_fit::refusals(store, config, host, &now, || {
+                None => host_fit::refusals(store, config, host, &now, due, || {
                     let asked = (host.clone(), row.role.clone(), model.to_string());
                     if let Some(known) = self.tools.get(&asked) {
                         return Ok(known.clone());

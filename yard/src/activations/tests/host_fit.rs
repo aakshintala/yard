@@ -32,7 +32,7 @@ fn a_machine_is_refused_for_every_reason_it_has_and_its_tool_is_asked_about_last
     let key = tool.h.row(id).job_key();
     let why = |tool: &super::tool_check::Tool, now: &HostNow| {
         let h = &tool.h;
-        refusals(&h.store, &h.config, "second", now, || {
+        refusals(&h.store, &h.config, "second", now, 0, || {
             let mut versions = Default::default();
             let role = (ROLE, &*key);
             holds(&h.store, &h.config, &h.jobs, role, "model-a", &mut versions)

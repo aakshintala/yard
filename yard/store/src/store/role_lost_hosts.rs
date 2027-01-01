@@ -20,7 +20,8 @@ pub enum Leave {
     Free,
     /// A session or a helper of it may still run there.
     MayRun,
-    /// A person chose its machine, and it only waits.
+    /// A person chose its machine, or may have before yard recorded that, and
+    /// it only waits.
     ByHand,
 }
 
