@@ -255,6 +255,19 @@ fn an_explicit_sign_in_failure_goes_to_the_owner() {
 }
 
 #[test]
+fn fiber_version_in_pass_report_starts_the_role() {
+    let mut tool = Tool::new();
+    let fiber = tool.h.config.harness.remove("claude").unwrap();
+    tool.h.config.harness.insert("fiber".into(), fiber);
+    tool.version("fiber 1.2.0 (5cfc3f3)");
+    let report = json!({"driver": "fiber", "version": "1.2.0", "result": "passed", "steps": []});
+    std::fs::write(tool.h._dir.path().join("report"), report.to_string()).unwrap();
+    let id = tool.queue();
+    let started = tool.check();
+    assert!(started.contains(&id), "held: {:?}", tool.held(id));
+}
+
+#[test]
 fn a_report_of_another_version_is_no_pass() {
     let tool = Tool::new();
     tool.report("passed", "passed", "passed");
