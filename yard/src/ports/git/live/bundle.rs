@@ -1031,6 +1031,24 @@ mod tests {
     }
 
     #[test]
+    fn pushes_bundle_to_sha256_remote_with_existing_sha1_clone() {
+        let mut stand = Stand::new("sha256-remote");
+        let remote = stand.dir.join("remote.git");
+        fs::remove_dir_all(&remote).unwrap();
+        fs::remove_dir_all(&stand.lane).unwrap();
+        run(&stand.dir, &["init", "--quiet", "--bare", "--object-format=sha256", "-b", "main", remote.to_str().unwrap()]);
+        run(&stand.dir, &["init", "--quiet", "--object-format=sha256", "-b", "main", stand.lane.to_str().unwrap()]);
+        run(&stand.lane, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
+        run(&stand.lane, &["push", "--quiet", remote.to_str().unwrap(), "main"]);
+        stand.base = run(&stand.lane, &["rev-parse", "HEAD"]);
+        run(&stand.lane, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
+        let commit = run(&stand.lane, &["rev-parse", "HEAD"]);
+        let bundle = stand.bundle(&[("refs/yard/bundle/t-1", &commit)]);
+        stand.push(&commit, bundle).unwrap();
+        assert_eq!(stand.remote_branch(), commit);
+    }
+
+    #[test]
     fn repairs_a_blob_even_when_fetch_succeeds() {
         let stand = Stand::new("silent-empty");
         fs::write(stand.lane.join("content"), "important content\n").unwrap();
