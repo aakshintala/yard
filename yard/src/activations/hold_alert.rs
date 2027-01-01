@@ -215,6 +215,9 @@ pub(super) fn reconcile(store: &Store, config: &Config, started: &[i64]) -> Resu
 }
 
 #[cfg(test)]
+mod producer_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::activations::tests::{ROLE, harness};
@@ -405,7 +408,7 @@ mod tests {
                 "A new target machine's role account",
             ),
             (
-                "runner:claude",
+                "runner",
                 "its runner isn't answering",
                 "A new target machine's role account",
             ),

@@ -293,6 +293,47 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_breaker_records_the_last_error_without_an_immediate_owner_card() {
+        let store = store();
+        store.set_activation_host("control-host").unwrap();
+        for error in ["first failure", "second failure", "last failure"] {
+            store
+                .activation_host_ended_on(
+                    "other",
+                    EndReason::Failed,
+                    &Ended {
+                        tokens: Some(0),
+                        startup_error: Some(error.into()),
+                        ..Ended::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert!(store.activations_held_on("other").unwrap());
+        assert_eq!(
+            store.activation_host_hold("other").unwrap(),
+            Some((Some(1000), Some("last failure".into())))
+        );
+        assert!(
+            store
+                .open_card_for("activation-host-held:other", true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .read_posts(&super::super::PostFilter {
+                    addressee: "owner",
+                    after: 0,
+                    kind: Some(PostKind::Alert),
+                    open_questions: false,
+                })
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn hold_is_shared_by_database_connections() {
         let dir = crate::store::testing::TempDir::new("activation-host", "connections");
         let path = dir.join("yard.db");
