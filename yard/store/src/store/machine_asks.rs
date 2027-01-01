@@ -208,6 +208,29 @@ pub fn machine_question(body: &str) -> bool {
     asks_for(body).is_some()
 }
 
+/// Refuse a question if another redaction changed its identity or terms.
+pub(super) fn check_redacted_machine_question(before: &str, after: &str) -> Result<(), StoreError> {
+    let valid = match (RentAsk::from_body(before), RentAsk::from_body(after)) {
+        (Some(a), Some(b)) => a == b,
+        _ => match (DeleteAsk::from_body(before), DeleteAsk::from_body(after)) {
+            (Some(a), Some(b)) => {
+                a.host == b.host
+                    && a.machine == b.machine
+                    && a.service == b.service
+                    && a.size == b.size
+            }
+            _ => false,
+        },
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(StoreError::Board(
+            "machine question refused: redaction changed its identity or terms".into(),
+        ))
+    }
+}
+
 impl Store {
     /// Every write path checks a reserved machine question: only yard's own
     /// command files one, unchanged, and only the owner's own answer counts.
@@ -235,7 +258,14 @@ impl Store {
         if new.addressee.as_deref() != Some(OWNER) || new.reply_to.is_some() {
             return refuse("it is a new question to the owner");
         }
-        if RentAsk::from_body(&new.body).is_none() && DeleteAsk::from_body(&new.body).is_none() {
+        if let Some(ask) = DeleteAsk::from_body(&new.body) {
+            if !self
+                .rented_machine(ask.machine)?
+                .is_some_and(|machine| !machine.gone && machine.host == ask.host)
+            {
+                return refuse("the machine does not belong to that host");
+            }
+        } else if RentAsk::from_body(&new.body).is_none() {
             return refuse("its words and fields must be the ones yard wrote");
         }
         Ok(())
@@ -314,6 +344,11 @@ impl Store {
         if let Some(ask) = RentAsk::from_body(&question.body)
             && self.approves(AnswerSubject::Topic(root), KeepItem::Spend)?
         {
+            if ask.host == "[host]" {
+                return Err(StoreError::Board(
+                    "machine question refused: its host was masked; ask again".into(),
+                ));
+            }
             return self.record_rent_yes(root, ask);
         }
         if let Some(ask) = DeleteAsk::from_body(&question.body)
@@ -321,6 +356,12 @@ impl Store {
             && let Some(mut machine) = self.rented_machine(ask.machine)?
             && !machine.gone
         {
+            if machine.host != ask.host {
+                return Err(StoreError::Board(
+                    "machine question refused: its host does not match the machine; ask again"
+                        .into(),
+                ));
+            }
             machine.wanted = DELETED.into();
             machine.why = format!("the owner's yes to P-{root}");
             self.update_rented_machine(&machine)?;

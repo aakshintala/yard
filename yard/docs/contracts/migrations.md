@@ -3,6 +3,7 @@
 Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine, and what the service charged for each start; `machine_watch` for what the pass over a machine has seen and tried, one JSON row for each machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
 History remains after a machine is gone and its host name can be reused.
 These tables contain no secret columns.
+A machine with the literal host `[host]`, no service id and no make intent is marked gone by `202701010600_masked_machine`; a possible made or in-flight machine is left untouched.
 The store does not call a service or calculate costs.
 
 - A migration is one file in `store/src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`.
