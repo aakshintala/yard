@@ -58,7 +58,10 @@ esac""",
       case $2 in *Active*) cut -d/ -f1 "$FAKE/unit" ;; *) cut -d/ -f2 "$FAKE/unit" ;; esac
     else echo "${FAKE_ACTIVE:-inactive}"; fi ;;
   stop | reset-failed) rm "$FAKE/unit" ;;
-  is-enabled | is-active) [ -e "$FAKE/started" ] ;;
+  is-active)
+    case $3 in user@*.service) [ -e "$FAKE/$3" ] ;; *) [ -e "$FAKE/started" ] ;; esac ;;
+  is-enabled) [ -e "$FAKE/started" ] ;;
+  start) case $2 in user@*.service) touch "$FAKE/$2" ;; esac ;;
   enable) touch "$FAKE/started"; echo "enable $*" >>"$FAKE/made" ;;
   restart) echo "$*" >>"$FAKE/made" ;;
 esac""",
@@ -320,6 +323,12 @@ class RentedSetupTests(unittest.TestCase):
         run("act")
         self.assertEqual(self.tree(), before)
         self.assertEqual([line for line in self.made() if line.startswith("restart")], restarts)
+        # A wake can restore linger without starting the lane user's manager.
+        (self.fake / "user@1002.service").unlink()
+        self.assertTrue((self.root / "var/lib/systemd/linger/yard-lane").exists())
+        self.assertIn("user@1002.service: is-active says no", run("check", 1))
+        run("act")
+        run("check")
         files[0][1] = "host = 'other'\n"
         self.assertIn("other text", run("check", 1))
 
