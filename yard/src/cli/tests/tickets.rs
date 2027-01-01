@@ -981,6 +981,65 @@ fn milestones_are_ranked_and_listed() {
 }
 
 #[test]
+fn ticket_new_names_a_milestone_or_says_it_has_none() {
+    // example/gadgets is a second repo with no milestones.
+    let world = World::on(
+        "new-milestone",
+        &(testing::full("yard.db")
+            + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\nrole = \"surveyor\"\ncheck = \"true\"\n"),
+    );
+    let first = world.new_ticket("A", &[]);
+    world.value(&["ticket", "milestone", first["id"].as_str().unwrap(), "v1"]);
+    let file = |repo: &str, more: &[&str]| {
+        let args = [
+            &[
+                "ticket",
+                "new",
+                "--repo",
+                repo,
+                "--summary",
+                "S",
+                "--title",
+                "B",
+            ][..],
+            more,
+        ]
+        .concat();
+        world.yard(&args)
+    };
+    // Named: set in the filing write.
+    let named = file("example/widgets", &["--milestone", "v1"]).unwrap();
+    assert_eq!(named.value["milestone"], "v1");
+    assert!(!named.text.contains("no milestone"), "{}", named.text);
+    // Unknown: refused, files nothing, lists the unfinished milestones.
+    let before = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    let unknown = file("example/widgets", &["--milestone", "v9"]).unwrap_err();
+    assert_eq!(
+        unknown.to_string(),
+        "v9 is no milestone of example/widgets; its unfinished milestones: v1"
+    );
+    let after = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    assert_eq!(before, after);
+    // Left out: filed, with the line saying so and how to set one.
+    let left_out = file("example/widgets", &[]).unwrap();
+    assert_eq!(left_out.value["milestone"], Value::Null);
+    assert_eq!(left_out.value["milestone_missing"], true);
+    let id = left_out.value["id"].as_str().unwrap();
+    assert!(
+        left_out.text.ends_with(&format!(
+            "\n{id} has no milestone: it sorts after every ranked ticket; \
+             set one with `yard ticket milestone {id} <name>`"
+        )),
+        "{}",
+        left_out.text
+    );
+    // A repo with no milestones: filed, and no such line.
+    let gadget = file("example/gadgets", &[]).unwrap();
+    assert!(!gadget.text.contains("no milestone"), "{}", gadget.text);
+    assert!(gadget.value.get("milestone_missing").is_none());
+}
+
+#[test]
 fn a_finished_milestone_leaves_the_list_and_comes_back_at_its_rank() {
     let world = World::new("move");
     let file = |title: &str, milestone: &str| {

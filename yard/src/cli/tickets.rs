@@ -197,6 +197,24 @@ pub(super) fn title_fits(title: &str) -> Result<(), CliError> {
     }
 }
 
+/// What `yard ticket new` prints for a filed ticket: its value and its line.
+/// In a repo with milestones a ticket with none sorts after every ranked
+/// one, so the line says so and how to set one, and the value carries
+/// `milestone_missing` (order.md, section 3). A repo with none prints no such line.
+pub(crate) fn filed_output(store: &Store, ticket: &Ticket) -> Result<(Value, String), CliError> {
+    let mut text = ticket_line(ticket);
+    let mut value = serde_json::to_value(ticket)?;
+    let ranked = !store.milestone_names(&ticket.repo)?.is_empty();
+    if ticket.milestone.as_deref().is_none_or(str::is_empty) && ranked {
+        text += &format!(
+            "\n{} has no milestone: it sorts after every ranked ticket; set one with `yard ticket milestone {} <name>`",
+            ticket.id, ticket.id
+        );
+        value["milestone_missing"] = json!(true);
+    }
+    Ok((value, text))
+}
+
 pub(super) fn ticket_command(
     command: &TicketCommand,
     store: &Store,
@@ -239,6 +257,27 @@ pub(super) fn ticket_command(
             if let Some(reason) = crate::store::bad_summary(&new.summary) {
                 return Err(CliError::Usage(reason));
             }
+            // The repo's milestones, read before anything is written: a name
+            // it does not have files nothing (order.md, section 3).
+            let milestones = store.milestone_names(&new.repo)?;
+            if let Some(name) = &new.milestone
+                && !milestones.contains(name)
+            {
+                let unfinished: Vec<String> = store
+                    .milestone_list(Some(&new.repo))?
+                    .into_iter()
+                    .filter(|row| !row.finished())
+                    .map(|row| row.name)
+                    .collect();
+                let listed = match unfinished.is_empty() {
+                    true => "none".to_string(),
+                    false => unfinished.join(", "),
+                };
+                return Err(CliError::Usage(format!(
+                    "{name} is no milestone of {}; its unfinished milestones: {listed}",
+                    new.repo
+                )));
+            }
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
                 github_issue: new.github_issue.map(IssueNumber),
@@ -252,6 +291,7 @@ pub(super) fn ticket_command(
             };
             let moved = Moved {
                 diagnose_first: new.diagnose_first,
+                milestone: new.milestone.clone(),
                 ..Moved::default()
             };
             let ticket = store.joined(|| {
@@ -270,10 +310,10 @@ pub(super) fn ticket_command(
                 store.ticket(ticket.id)
             })?;
             let notes = opening_warnings(&ticket, &fields.body);
-            let text = ticket_line(&ticket);
+            let (value, text) = filed_output(store, &ticket)?;
             Ok(Output {
                 notes,
-                ..Output::new(ticket, text)?
+                ..Output::new(value, text)?
             })
         }
         TicketCommand::Show(TicketShowArgs { ticket, short }) => {

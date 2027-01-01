@@ -47,6 +47,9 @@ The dispatcher takes the ready tickets of each repo in this order:
    A started ticket of effective priority `urgent` or `normal` goes before an unstarted one.
 4. Effective milestone: the rank of the ticket's milestone in the store's `milestones` table, per repo (console-api.md (Milestones); `yard milestone rank`, `yard milestone list`).
    A ticket with no milestone comes after every ranked one.
+   `yard ticket new --milestone <name>` names the milestone in the same write that files the ticket: a name the repo has (a milestone of its `milestones` table, finished or not) is set; any other is refused, filing nothing, and the error lists the repo's unfinished milestones.
+   Filed without `--milestone` in a repo that has milestones, the ticket is still filed, and the command's output adds a line saying it has no milestone, sorts after every ranked ticket, and that `yard ticket milestone <t> <name>` sets one; `--json` carries the same fact as `milestone_missing: true`.
+   A repo with no milestones prints no such line.
    A milestone a ticket names for the first time is ranked last.
    A new rank applies at the next tick and stops no running ticket.
 5. Effective priority `normal`, then `low`.

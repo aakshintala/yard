@@ -185,9 +185,10 @@ pub(crate) fn with_issue(
             "{id}: its issue is not filed yet; yardd files it on its next tick"
         ));
     }
+    let (value, text) = filed_output(store, &ticket)?;
     Ok(Output {
-        value: serde_json::to_value(&ticket)?,
-        text: ticket_line(&ticket),
+        value,
+        text,
         ..made
     })
 }
