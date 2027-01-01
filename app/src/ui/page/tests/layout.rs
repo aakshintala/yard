@@ -18,38 +18,51 @@ fn spend_page_sample_renders_at_requested_widths() {
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .zip([1283.2, 183.31, 35.25, 7.0])
+        .zip([18.5, 133.57, 133.57, 7.0])
     {
         item["value"] = serde_json::json!(value);
         if item.get("trend").is_some() {
-            item["trend"] = serde_json::json!([50, 80, 120, 90, 180, 130, 150]);
+            item["trend"] = serde_json::json!([123, 0, 88, 154, 259, 133, 178, 18.5]);
         }
     }
-    parts[1].as_object_mut().unwrap().remove("from");
-    parts[1]["bars"] = serde_json::json!([{ "name":"Mon 24", "value":123 }, { "name":"Tue 25", "value":88 }, { "name":"Wed 26", "value":154 }]);
-    for index in [3, 5, 7] {
-        parts[index].as_object_mut().unwrap().remove("from");
-        parts[index]["rows"] = if index == 7 {
-            serde_json::json!([
-                ["Example subscription", 75, 1796294400000_i64],
-                ["Other plan (old reading)", 30, 1796380800000_i64]
-            ])
-        } else {
-            serde_json::json!([
-                ["Example model or work", 18.5, 1283.2, 3],
-                ["Another", 2.1, 85.0, 0]
-            ])
-        };
-    }
+    parts[7].as_object_mut().unwrap().remove("from");
+    parts[7]["rows"] = serde_json::json!([
+        ["Example subscription", 75, 1796294400000_i64],
+        ["Other plan (old reading)", 30, 1796380800000_i64]
+    ]);
+    page["queries"].as_object_mut().unwrap().remove("runs");
+    page["data"] = serde_json::json!({"runs": {
+        "columns": ["day", "model", "work", "usd", "missing"],
+        "rows": [
+            ["Thu 24", "Example model", "build", 92.5, 0],
+            ["Thu 24", "Another model", "review", 30.5, 1],
+            ["Fri 25", null, null, 0, 0],
+            ["Sat 26", "Example model", "build", 61, 0],
+            ["Sat 26", "Example model", "diagnose", 27, 0],
+            ["Sun 27", "Another model", "review", 154, 2],
+            ["Mon 28", "Example model", "build", 210.25, 0],
+            ["Mon 28", "Another model", "review", 48.75, 0],
+            ["Tue 29", "Example model", "build", 133, 0],
+            ["Wed 30", "Third model", "role runs", 76.5, 1],
+            ["Wed 30", "Example model", "build", 101.5, 0],
+            ["Today", "Example model", "build", 15.5, 0],
+            ["Today", "Third model", "role runs", 3, 0]
+        ]
+    }});
     let page = page.to_string();
-    for (name, size, dark) in [
-        ("1440-light", (1440.0, 2000.0), false),
-        ("1018-light", (1018.0, 2000.0), false),
-        ("700-light", (700.0, 2000.0), false),
-        ("phone-light", (PHONE.0, 2000.0), false),
-        ("1440-dark", (1440.0, 2000.0), true),
+    for (name, size, dark, held) in [
+        ("1440-light", (1440.0, 2000.0), false, false),
+        ("1018-light", (1018.0, 2000.0), false, false),
+        ("1018-light-held", (1018.0, 2000.0), false, true),
+        ("700-light", (700.0, 2000.0), false, false),
+        ("phone-light", (PHONE.0, 2000.0), false, false),
+        ("phone-light-held", (PHONE.0, 2000.0), false, true),
+        ("1440-dark", (1440.0, 2000.0), true, false),
     ] {
         let mut rt = drawn(&page, size, dark);
+        if held {
+            tap(&mut rt, "page.1.mark.4");
+        }
         assert!(
             overflowing(&rt).is_empty(),
             "{name}: {:?}",
