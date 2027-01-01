@@ -163,6 +163,13 @@ class RentedSetupTests(unittest.TestCase):
         self.shell("users.sh", "act", EMAIL)
         self.shell("users.sh", "check", EMAIL)
 
+    def test_a_group_writable_usr_local_is_mended_before_the_binary_step(self):
+        (self.root / "usr/local").chmod(0o775)
+        self.shell("users.sh", "act", EMAIL)
+        self.shell("users.sh", "check", EMAIL)
+        self.act()
+        self.shell("binary.sh", "check", COMMIT)
+
     def send(self):
         """The two runs before `act`: the helper's files, then the token."""
         texts = [(HERE / name).read_text() for name in HELPER]
