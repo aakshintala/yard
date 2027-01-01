@@ -1,6 +1,6 @@
--- Fresh-store schema and seed rows through 202612281302_github_call_caller.
+-- Fresh-store schema and seed rows through 202701010900_role_hand_placements.
 -- The replaced migrations and squash history are in replaced.txt; seeds
--- precede triggers, and the baseline data step records the current clock.
+-- precede triggers, and the baseline data steps set clock and state version.
 
 CREATE TABLE tickets (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -14,7 +14,7 @@ CREATE TABLE tickets (
     created_at   INTEGER NOT NULL
 , tier TEXT NOT NULL DEFAULT 'normal'
     CHECK (tier IN ('small', 'normal', 'deep')), filed_by TEXT, priority TEXT NOT NULL DEFAULT 'normal', priority_by TEXT, priority_why TEXT, priority_at INTEGER, revision INTEGER NOT NULL DEFAULT 1, labels TEXT NOT NULL DEFAULT '[]', milestone TEXT, branch TEXT, rounds_before INTEGER NOT NULL DEFAULT 0
-    CHECK (rounds_before >= 0), diagnose_first INTEGER NOT NULL DEFAULT 0, fixes_main_by TEXT, fixes_main_why TEXT, fixes_main_at INTEGER, imported_label TEXT, outside INTEGER NOT NULL DEFAULT 0, host_mark TEXT, not_harness TEXT NOT NULL DEFAULT '[]', activation INTEGER REFERENCES activations (id), work INTEGER REFERENCES works(id), run_mark INTEGER NOT NULL DEFAULT 0, summary TEXT, visible INTEGER NOT NULL DEFAULT 0 CHECK (visible IN (0, 1))) STRICT;
+    CHECK (rounds_before >= 0), diagnose_first INTEGER NOT NULL DEFAULT 0, fixes_main_by TEXT, fixes_main_why TEXT, fixes_main_at INTEGER, imported_label TEXT, outside INTEGER NOT NULL DEFAULT 0, host_mark TEXT, not_harness TEXT NOT NULL DEFAULT '[]', activation INTEGER REFERENCES activations (id), run_mark INTEGER NOT NULL DEFAULT 0, summary TEXT, visible INTEGER NOT NULL DEFAULT 0 CHECK (visible IN (0, 1))) STRICT;
 
 CREATE TABLE deps (
     ticket_id  INTEGER NOT NULL REFERENCES tickets (id),
@@ -74,7 +74,7 @@ CREATE TABLE github_calls (
     remaining INTEGER,
     -- The ticket the call was made for; NULL for a call made for none.
     ticket    INTEGER
-, actor TEXT, outcome TEXT, rate_limit INTEGER, rate_reset INTEGER, rate_resource TEXT, installation_token INTEGER, caller TEXT) STRICT;
+, actor TEXT, outcome TEXT, rate_limit INTEGER, rate_reset INTEGER, rate_resource TEXT, installation_token INTEGER, caller TEXT, account TEXT) STRICT;
 
 CREATE TABLE tokens (
     id             INTEGER PRIMARY KEY,
@@ -237,7 +237,7 @@ CREATE TABLE holds (
     kind      TEXT    NOT NULL CHECK (kind IN ('date', 'sighting', 'issue')),
     issue     INTEGER NOT NULL DEFAULT 0,
     until     INTEGER,
-    set_at    INTEGER NOT NULL, runs_asked_at INTEGER,
+    set_at    INTEGER NOT NULL, runs_asked_at INTEGER, why TEXT,
     PRIMARY KEY (ticket_id, kind, issue),
     CHECK ((kind = 'date') = (until IS NOT NULL)),
     CHECK ((kind = 'issue') = (issue > 0))
@@ -482,7 +482,7 @@ CREATE TABLE yardd_runs (
     started_at    INTEGER NOT NULL,
     first_tick_at INTEGER,
     last_seen_at  INTEGER NOT NULL
-, version TEXT) STRICT;
+, version TEXT, live_history TEXT) STRICT;
 
 CREATE TABLE ticket_waits_cut (
     id     INTEGER PRIMARY KEY CHECK (id = 1),
@@ -564,7 +564,7 @@ CREATE TABLE sends (
     answered_at INTEGER,
     -- 1 while the deliverer has the message with the supervisor, whose
     -- answer is not in yet: an activation ending then leaves it pending.
-    sending     INTEGER NOT NULL DEFAULT 0 CHECK (sending IN (0, 1)), revision INTEGER, hand_over INTEGER NOT NULL DEFAULT 0 CHECK (hand_over IN (0, 1)),
+    sending     INTEGER NOT NULL DEFAULT 0 CHECK (sending IN (0, 1)), revision INTEGER, hand_over INTEGER NOT NULL DEFAULT 0 CHECK (hand_over IN (0, 1)), repick INTEGER NOT NULL DEFAULT 0 CHECK (repick IN (0, 1)),
     UNIQUE (job, item)
 ) STRICT;
 
@@ -740,7 +740,7 @@ CREATE TABLE push_subscriptions (
     failing_since INTEGER
 , kind TEXT NOT NULL DEFAULT 'web'
     CHECK (kind IN ('web', 'apns')), environment TEXT
-    CHECK (environment IS NULL OR environment IN ('sandbox', 'production')), device_key TEXT);
+    CHECK (environment IS NULL OR environment IN ('sandbox', 'production')), device_key TEXT, credential INTEGER REFERENCES owner_credentials (id));
 
 CREATE TABLE push_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -836,21 +836,6 @@ CREATE TABLE review_posts (
     epoch     INTEGER NOT NULL,
     at        INTEGER NOT NULL
 ) STRICT;
-
-CREATE VIRTUAL TABLE archive_text USING fts5 (
-    title, body, content = 'archive', content_rowid = 'id'
-);
-
-CREATE VIRTUAL TABLE search_text USING fts5 (
-    text,
-    kind   UNINDEXED,
-    name   UNINDEXED,
-    role   UNINDEXED,
-    ticket UNINDEXED,
-    at     UNINDEXED
-);
-
-CREATE VIRTUAL TABLE session_events_fts USING fts5 (text, result);
 
 CREATE TABLE dispatch_streaks (
     host  TEXT    NOT NULL,
@@ -1033,12 +1018,6 @@ CREATE TABLE hand_verdicts (
     PRIMARY KEY (repo, pr)
 ) STRICT;
 
-CREATE VIRTUAL TABLE board_text USING fts5 (
-    title,
-    text,
-    tokenize = 'unicode61 remove_diacritics 2'
-);
-
 CREATE TABLE findings (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     review_id INTEGER NOT NULL REFERENCES reviews (id),
@@ -1071,11 +1050,10 @@ CREATE TABLE works (
     name      TEXT    NOT NULL,
     scope     TEXT    NOT NULL,
     opened_by TEXT    NOT NULL,
-    keeper    TEXT,
     at        INTEGER NOT NULL,
     last_at   INTEGER NOT NULL,
     hidden    INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1))
-) STRICT;
+, answers TEXT) STRICT;
 
 CREATE TABLE lane_reserves (
     host  TEXT    NOT NULL,
@@ -1148,7 +1126,7 @@ CREATE TABLE jobs (
     caller             TEXT,
     edit               TEXT,
     edit_result        TEXT,
-    edit_claimed_at    INTEGER, slot_repo TEXT, slot_host TEXT, slot_removed_at INTEGER, keep INTEGER NOT NULL DEFAULT 0 CHECK (keep IN (0, 1)), sent_findings TEXT, verdict_closed INTEGER NOT NULL DEFAULT 0,
+    edit_claimed_at    INTEGER, slot_repo TEXT, slot_host TEXT, slot_removed_at INTEGER, keep INTEGER NOT NULL DEFAULT 0 CHECK (keep IN (0, 1)), sent_findings TEXT, verdict_closed INTEGER NOT NULL DEFAULT 0, skills TEXT,
     CHECK (run_id IS NOT NULL OR parent IS NOT NULL OR caller IS NOT NULL)
 ) STRICT;
 
@@ -1203,8 +1181,6 @@ CREATE TABLE topic_last (
     owner_sub   INTEGER NOT NULL,
     direct_role TEXT
 , last_id INTEGER NOT NULL DEFAULT 0, closed_id INTEGER, read_id INTEGER NOT NULL DEFAULT 0) STRICT;
-
-CREATE TABLE closed_unstamped (ticket_id INTEGER PRIMARY KEY) STRICT;
 
 CREATE TABLE activation_host (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -1298,7 +1274,7 @@ CREATE TABLE deploys (
     confirmed_at INTEGER,
     ended_at INTEGER,
     outcome TEXT
-, told_at INTEGER, without TEXT NOT NULL DEFAULT '[]', step_at INTEGER, drained_at INTEGER, ending TEXT CHECK (ending IN ('keep', 'undo')), rollback INTEGER NOT NULL DEFAULT 0, schema_before TEXT, own_repo TEXT) STRICT;
+, told_at INTEGER, without TEXT NOT NULL DEFAULT '[]', step_at INTEGER, drained_at INTEGER, ending TEXT CHECK (ending IN ('keep', 'undo')), rollback INTEGER NOT NULL DEFAULT 0, schema_before TEXT, own_repo TEXT, asleep TEXT NOT NULL DEFAULT '[]') STRICT;
 
 CREATE TABLE direct_splits (
     root INTEGER PRIMARY KEY REFERENCES posts(id),
@@ -1374,7 +1350,7 @@ CREATE TABLE commitments (
     even_if_closed INTEGER NOT NULL DEFAULT 0 CHECK (even_if_closed IN (0, 1)),
     listed_at    INTEGER
 , on_time INTEGER NOT NULL DEFAULT 0 CHECK (on_time IN (0, 1)), waiting_since INTEGER, clean_runs INTEGER NOT NULL DEFAULT 0 CHECK (clean_runs >= 0), about_ticket INTEGER, no_event TEXT, normal_model INTEGER NOT NULL DEFAULT 0
-    CHECK (normal_model IN (0, 1))) STRICT;
+    CHECK (normal_model IN (0, 1)), count_query TEXT, count_last INTEGER, count_read_at INTEGER, count_failures INTEGER, count_armed INTEGER) STRICT;
 
 CREATE TABLE commitment_listings (
     activation INTEGER NOT NULL REFERENCES activations (id),
@@ -1466,7 +1442,7 @@ CREATE TABLE yardd_samples (
     now_bytes INTEGER,
     peak_bytes INTEGER,
     cpu_percent REAL
-) STRICT;
+, allocator TEXT) STRICT;
 
 CREATE TABLE check_sightings (
     ticket INTEGER PRIMARY KEY,
@@ -1550,7 +1526,9 @@ CREATE TABLE activations (
     for_kept INTEGER NOT NULL DEFAULT 0 CHECK (for_kept IN (0, 1)),
     prompt_cache TEXT CHECK (prompt_cache IS NULL OR prompt_cache IN ('5m', '1h')),
     owner_caused INTEGER NOT NULL DEFAULT 0 CHECK (owner_caused IN (0, 1)),
-    owner_again INTEGER NOT NULL DEFAULT 0 CHECK (owner_again IN (0, 1)), wake_model INTEGER NOT NULL DEFAULT 0 CHECK (wake_model IN (0, 1)), hand_up TEXT, to_normal INTEGER NOT NULL DEFAULT 0 CHECK (to_normal IN (0, 1)), handed_from INTEGER REFERENCES activations(id), wake_reason TEXT, owner_thread INTEGER, owner_normal TEXT,
+    owner_again INTEGER NOT NULL DEFAULT 0 CHECK (owner_again IN (0, 1)), wake_model INTEGER NOT NULL DEFAULT 0 CHECK (wake_model IN (0, 1)), hand_up TEXT, to_normal INTEGER NOT NULL DEFAULT 0 CHECK (to_normal IN (0, 1)), handed_from INTEGER REFERENCES activations(id), wake_reason TEXT, owner_thread INTEGER, owner_normal TEXT, picks TEXT, repick INTEGER NOT NULL DEFAULT 0 CHECK (repick IN (0, 1)), post_after_settled INTEGER NOT NULL DEFAULT 0
+    CHECK (post_after_settled IN (0, 1)), post_after_settled_owner INTEGER NOT NULL DEFAULT 0
+    CHECK (post_after_settled_owner IN (0, 1)), held TEXT, skills TEXT, held_since INTEGER, held_cause TEXT, held_check_version TEXT,
     CHECK ((state = 'ended') = (end_reason IS NOT NULL))
 ) STRICT;
 
@@ -1646,7 +1624,7 @@ CREATE TABLE external_holds (
     checked_at  INTEGER NOT NULL,
     comment_at  INTEGER,
     comment_url TEXT,
-    set_at      INTEGER NOT NULL,
+    set_at      INTEGER NOT NULL, why TEXT,
     PRIMARY KEY (ticket_id, repo, number),
     CHECK ((comment_at IS NULL) = (comment_url IS NULL))
 ) STRICT, WITHOUT ROWID;
@@ -1664,7 +1642,7 @@ CREATE TABLE "role_batch_members" (
     item INTEGER NOT NULL,
     waiting_since INTEGER NOT NULL,
     handed INTEGER NOT NULL DEFAULT 0 CHECK (handed IN (0, 1)),
-    launched INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)),
+    launched INTEGER NOT NULL DEFAULT 0 CHECK (launched IN (0, 1)), pass_why TEXT,
     PRIMARY KEY (batch, kind, item)
 ) STRICT;
 
@@ -1697,6 +1675,450 @@ CREATE TABLE ticket_comments (
     ticket INTEGER PRIMARY KEY REFERENCES tickets (id),
     root   INTEGER NOT NULL UNIQUE REFERENCES posts (id)
 ) STRICT;
+
+CREATE TABLE push_delivery (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL
+);
+
+CREATE TABLE merge_ready (
+    repo  TEXT PRIMARY KEY,
+    since INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE run_posts (
+    activation INTEGER NOT NULL REFERENCES activations (id),
+    post INTEGER NOT NULL REFERENCES posts (id),
+    PRIMARY KEY (activation, post)
+) STRICT;
+
+CREATE TABLE host_labels (
+    ticket  INTEGER PRIMARY KEY,
+    by_whom TEXT NOT NULL DEFAULT '{}',
+    done    TEXT,
+    why     TEXT
+) STRICT;
+
+CREATE TABLE release_waits (
+    commitment_id INTEGER PRIMARY KEY REFERENCES commitments (id),
+    failures INTEGER NOT NULL,
+    told INTEGER NOT NULL CHECK (told IN (0, 1))
+) STRICT;
+
+CREATE TABLE release_compared (
+    commitment_id INTEGER NOT NULL REFERENCES commitments (id),
+    tag TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    PRIMARY KEY (commitment_id, tag)
+) STRICT;
+
+CREATE TABLE role_defaults (
+    role TEXT PRIMARY KEY,
+    host TEXT NOT NULL
+, configured TEXT) STRICT;
+
+CREATE TABLE role_placements (
+    role TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    host TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    PRIMARY KEY (role, subject)
+) STRICT;
+
+CREATE TABLE activation_placements (
+    activation INTEGER PRIMARY KEY REFERENCES activations(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0)
+) STRICT;
+
+CREATE TABLE role_routes (
+    activation INTEGER PRIMARY KEY REFERENCES activations(id) ON DELETE CASCADE,
+    key TEXT NOT NULL UNIQUE,
+    host TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    account TEXT,
+    runner TEXT,
+    mapping_revision TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE repo_ticket_labels (
+    repo TEXT NOT NULL,
+    label TEXT NOT NULL,
+    uses INTEGER NOT NULL,
+    PRIMARY KEY (repo, label)
+) STRICT;
+
+CREATE TABLE placement_fault_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    seq INTEGER NOT NULL
+);
+
+CREATE TABLE placement_fault_windows (
+    host TEXT NOT NULL,
+    fault TEXT NOT NULL,
+    ticket INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (host, fault, ticket)
+);
+
+CREATE TABLE placement_fault_holds (
+    host TEXT PRIMARY KEY,
+    detail TEXT NOT NULL
+);
+
+CREATE TABLE tool_checks (
+    host TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    passed TEXT,
+    unchecked TEXT,
+    failed TEXT,
+    failed_why TEXT,
+    tried TEXT,
+    tried_why TEXT,
+    tried_at INTEGER,
+    PRIMARY KEY (host, tool)
+) STRICT;
+
+CREATE TABLE activation_hosts (
+    host TEXT PRIMARY KEY,
+    failures INTEGER NOT NULL DEFAULT 0,
+    held INTEGER NOT NULL DEFAULT 0 CHECK (held IN (0, 1))
+, held_since INTEGER, last_error TEXT);
+
+CREATE TABLE session_log_complete (
+    job TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE role_moves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    from_host TEXT NOT NULL,
+    from_generation INTEGER NOT NULL,
+    to_host TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    requested_at INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending', 'done', 'abandoned')),
+    finished_at INTEGER,
+    last_error TEXT
+) STRICT;
+
+CREATE TABLE role_move_stops (
+    activation INTEGER PRIMARY KEY REFERENCES activations (id) ON DELETE CASCADE
+) STRICT;
+
+CREATE TABLE role_lost_jobs (
+    key TEXT PRIMARY KEY,
+    move INTEGER NOT NULL REFERENCES role_moves (id),
+    activation INTEGER REFERENCES activations (id) ON DELETE CASCADE,
+    reconciled_at INTEGER
+) STRICT;
+
+CREATE TABLE ticket_state (
+    ticket     INTEGER PRIMARY KEY REFERENCES tickets (id),
+    -- The last event applied, and the last that is not an annotation.
+    seq        INTEGER NOT NULL,
+    record     INTEGER,
+    -- The state without its growing collections, as JSON.
+    state      TEXT    NOT NULL,
+    -- The event the state cannot be read past, and why.
+    bad_seq    INTEGER,
+    bad_name   TEXT,
+    bad_reason TEXT,
+    -- An append found it kept by another version: fill it again first.
+    rebuild    INTEGER NOT NULL DEFAULT 0 CHECK (rebuild IN (0, 1)),
+    CHECK ((bad_seq IS NULL) = (bad_name IS NULL)
+       AND (bad_seq IS NULL) = (bad_reason IS NULL))
+) STRICT;
+
+CREATE TABLE ticket_state_members (
+    ticket     INTEGER NOT NULL REFERENCES tickets (id),
+    collection TEXT    NOT NULL,
+    ordinal    INTEGER NOT NULL,
+    key        TEXT    NOT NULL,
+    value      TEXT    NOT NULL,
+    PRIMARY KEY (ticket, collection, ordinal)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE ticket_state_version (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    version   INTEGER NOT NULL,
+    unchecked INTEGER NOT NULL DEFAULT 0 CHECK (unchecked IN (0, 1))
+) STRICT;
+
+CREATE TABLE ticket_stops (
+    ticket    INTEGER PRIMARY KEY,
+    -- The stop event that is open.
+    seq       INTEGER NOT NULL,
+    -- Its `parked` reason, or `spend.stopped`.
+    reason    TEXT    NOT NULL,
+    -- The first stop of the unbroken run with that reason.
+    since_seq INTEGER NOT NULL,
+    since_at  INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE park_reminders (
+    park_notice INTEGER NOT NULL,
+    interval_activation INTEGER NOT NULL,
+    post INTEGER NOT NULL,
+    PRIMARY KEY (park_notice, interval_activation)
+);
+
+CREATE TABLE closed_order (
+    ticket INTEGER PRIMARY KEY REFERENCES tickets (id),
+    repo TEXT NOT NULL,
+    at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE speed_figures (
+    day TEXT NOT NULL,
+    source TEXT NOT NULL,
+    device TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    value REAL,
+    samples INTEGER NOT NULL,
+    few INTEGER NOT NULL,
+    PRIMARY KEY (day, source, device, name)
+) STRICT;
+
+CREATE TABLE request_days (
+    day TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    tally TEXT NOT NULL,
+    PRIMARY KEY (day, kind)
+) STRICT;
+
+CREATE TABLE app_notification_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL DEFAULT 'app' CHECK (kind = 'app'),
+    token TEXT NOT NULL UNIQUE CHECK (length(token) = 64 AND token NOT GLOB '*[^0-9a-f]*'),
+    label TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE app_waiting_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL REFERENCES app_notification_devices(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    body TEXT NOT NULL,
+    thread INTEGER,
+    record TEXT,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE app_requests (
+    challenge  TEXT    PRIMARY KEY,
+    name       TEXT    NOT NULL,
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE app_approvals (
+    code_hash     TEXT    PRIMARY KEY,
+    challenge     TEXT    NOT NULL,
+    -- `owner_credentials.id` of the passkey that approved.
+    credential_id INTEGER NOT NULL,
+    name          TEXT    NOT NULL,
+    expires_at    INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE live_pages (
+    name       TEXT PRIMARY KEY,
+    role       TEXT NOT NULL,
+    page       TEXT NOT NULL,
+    revision   INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE yardd_work (
+    at INTEGER NOT NULL,
+    run_started INTEGER NOT NULL,
+    kinds TEXT NOT NULL,
+    PRIMARY KEY (at, run_started)
+) STRICT;
+
+CREATE TABLE rented_machines (
+    id INTEGER PRIMARY KEY,
+    host TEXT NOT NULL,
+    service TEXT NOT NULL,
+    service_id TEXT,
+    label TEXT NOT NULL,
+    wanted TEXT NOT NULL,
+    why TEXT NOT NULL,
+    setup_step TEXT,
+    leaving_step TEXT,
+    question TEXT NOT NULL,
+    size TEXT NOT NULL,
+    hourly_price REAL NOT NULL,
+    storage_price REAL NOT NULL,
+    plan TEXT NOT NULL,
+    monthly_limit REAL NOT NULL,
+    gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1))
+) STRICT;
+
+CREATE TABLE machine_ops (
+    id INTEGER PRIMARY KEY,
+    machine INTEGER NOT NULL REFERENCES rented_machines(id),
+    operation TEXT NOT NULL,
+    operation_key TEXT NOT NULL,
+    sent_at INTEGER NOT NULL,
+    answer TEXT,
+    answered_at INTEGER, start_charge REAL,
+    CHECK ((answer IS NULL) = (answered_at IS NULL))
+) STRICT;
+
+CREATE TABLE machine_runs (
+    id INTEGER PRIMARY KEY,
+    machine INTEGER NOT NULL REFERENCES rented_machines(id),
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    hourly_price REAL NOT NULL,
+    CHECK (ended_at IS NULL OR ended_at >= started_at)
+) STRICT;
+
+CREATE TABLE machine_costs (
+    machine INTEGER NOT NULL REFERENCES rented_machines(id),
+    month TEXT NOT NULL,
+    service_cost REAL,
+    told INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0, 1)),
+    PRIMARY KEY (machine, month)
+) STRICT;
+
+CREATE TABLE machine_host_capacity (
+    machine INTEGER PRIMARY KEY REFERENCES rented_machines(id),
+    lanes INTEGER,
+    repos TEXT NOT NULL,
+    system TEXT
+) STRICT;
+
+CREATE TABLE app_speed_days (
+    day TEXT NOT NULL,
+    device TEXT NOT NULL,
+    app_version TEXT NOT NULL,
+    system_version TEXT NOT NULL,
+    PRIMARY KEY (day, device)
+) STRICT;
+
+CREATE TABLE post_skills (
+    post INTEGER NOT NULL REFERENCES posts(id),
+    name TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    version TEXT NOT NULL,
+    blob TEXT NOT NULL,
+    PRIMARY KEY (post, name)
+) STRICT;
+
+CREATE TABLE activation_skills (
+    activation INTEGER NOT NULL REFERENCES activations(id),
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    PRIMARY KEY (activation, name, version)
+) STRICT;
+
+CREATE TABLE send_skills (
+    send INTEGER NOT NULL REFERENCES sends(id),
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    PRIMARY KEY (send, name, version)
+) STRICT;
+
+CREATE TABLE ticket_counted_state (
+    ticket INTEGER PRIMARY KEY REFERENCES tickets (id),
+    -- The state without its growing collections, as JSON.
+    state  TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE ticket_counted_members (
+    ticket     INTEGER NOT NULL REFERENCES tickets (id),
+    collection TEXT    NOT NULL,
+    ordinal    INTEGER NOT NULL,
+    key        TEXT    NOT NULL,
+    value      TEXT    NOT NULL,
+    PRIMARY KEY (ticket, collection, ordinal)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE post_pages (
+    post      INTEGER PRIMARY KEY REFERENCES posts (id),
+    -- The filled page, JSON v1, at most 512 KiB.
+    page      TEXT    NOT NULL,
+    -- Its plain form, for a reader that draws no page.
+    page_text TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE machine_watch (
+    machine INTEGER PRIMARY KEY REFERENCES rented_machines(id),
+    state TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE role_host_alert_notes (
+    root INTEGER PRIMARY KEY,
+    roles TEXT NOT NULL
+);
+
+CREATE TABLE issue_marks (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket INTEGER NOT NULL UNIQUE REFERENCES tickets (id) ON DELETE CASCADE,
+    repo   TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE check_worktrees_left (
+    host   TEXT    NOT NULL,
+    made   INTEGER NOT NULL CHECK (made IN (0, 1)),
+    ticket INTEGER NOT NULL REFERENCES tickets (id),
+    PRIMARY KEY (host, made, ticket)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE check_sweep_repos (
+    repo TEXT NOT NULL,
+    host TEXT NOT NULL,
+    PRIMARY KEY (repo, host)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE machine_sign_ins (
+    host TEXT PRIMARY KEY,
+    made TEXT NOT NULL
+);
+
+CREATE TABLE role_hand_placements (
+    role TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    PRIMARY KEY (role, subject)
+) STRICT;
+
+CREATE VIRTUAL TABLE archive_text USING fts5 (
+    title, body, content = 'archive', content_rowid = 'id'
+);
+
+CREATE VIRTUAL TABLE search_text USING fts5 (
+    text,
+    kind   UNINDEXED,
+    name   UNINDEXED,
+    role   UNINDEXED,
+    ticket UNINDEXED,
+    at     UNINDEXED
+);
+
+CREATE VIRTUAL TABLE session_events_fts USING fts5 (text, result);
+
+CREATE VIRTUAL TABLE board_text USING fts5 (
+    title,
+    text,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+INSERT INTO "activation_host" VALUES (1, 'control', 0, 0);
+INSERT INTO "activation_hosts" VALUES ('control', 0, 0, NULL, NULL);
+INSERT INTO "counters" VALUES ('claim_gen', 0);
+INSERT INTO "milestones_config_pending" VALUES (1);
+INSERT INTO "placement_fault_cursor" VALUES (1, 0);
+INSERT INTO "push_settings" VALUES (1, 1, 1, 0);
+INSERT INTO "review_trust_epoch" VALUES (1, 0, 0);
+INSERT INTO "unread_marks" VALUES (0);
+INSERT INTO sqlite_sequence (name, seq) VALUES ('findings', 0);
+INSERT INTO sqlite_sequence (name, seq) VALUES ('issue_marks', 0);
+INSERT INTO sqlite_sequence (name, seq) VALUES ('jobs', 0);
+INSERT INTO sqlite_sequence (name, seq) VALUES ('writes', 0);
 
 CREATE UNIQUE INDEX tickets_github_issue
     ON tickets (repo, github_issue)
@@ -1818,31 +2240,6 @@ CREATE INDEX posts_activation ON posts (activation) WHERE activation IS NOT NULL
 
 CREATE INDEX posts_verdicts ON posts (topic) WHERE verdict IS NOT NULL;
 
-CREATE VIEW board_post_rows (id, title, text) AS
-SELECT id,
-       coalesce(title, CASE WHEN length(CAST(line AS BLOB)) > 140
-                         THEN CAST(substr(CAST(line AS BLOB), 1, 137) AS TEXT) ELSE line END),
-       coalesce(text, '')
-         || coalesce((SELECT ' ' || group_concat(f.name, ' ') FROM files f
-                      WHERE f.post = q.id AND f.removed = 0), '')
-FROM (
-    SELECT id, title, head, text, trim(substr(head, 1, instr(head || char(10), char(10)) - 1)) AS line FROM (
-    SELECT p.id, p.title,
-           CASE WHEN p.kind = 'question' AND json_valid(p.body)
-                THEN coalesce(json_extract(p.body, '$.title'), '')
-                ELSE p.body END AS head,
-           CASE WHEN p.kind = 'question' AND json_valid(p.body)
-                THEN (SELECT group_concat(t.value, ' ') FROM json_tree(p.body) t
-                      WHERE t.type = 'text')
-                ELSE p.body END AS text
-    FROM posts p
-    WHERE p.kind NOT IN ('event', 'closed')
-    )
-) q;
-
-CREATE VIEW board_ticket_rows (id, title, text) AS
-SELECT id, 't-' || id || ' ' || title, body FROM tickets;
-
 CREATE INDEX findings_review ON findings (review_id);
 
 CREATE INDEX shelf_items_topic ON shelf_items (topic);
@@ -1883,30 +2280,6 @@ CREATE UNIQUE INDEX sessions_lane ON sessions(key) WHERE kind = 'lane';
 
 CREATE INDEX console_general_last_at ON console_general_last (last_at DESC);
 
-CREATE VIEW console_general_visible_now AS
-SELECT l.root, l.last_at FROM topic_last l JOIN posts r ON r.id = l.root
-WHERE l.work IS NULL AND l.owner_sub = 1 AND l.direct_role IS NULL
-  AND (r.sender <> 'yardd'
-    OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
-               AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
-    OR (r.kind = 'alert' AND NOT EXISTS
-        (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event'
-         AND ((e.sender = 'yardd' AND e.detail = 'card resolved')
-           OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
-    OR (r.kind IN ('question', 'park') AND NOT EXISTS
-        (SELECT 1 FROM posts c WHERE c.topic = r.id AND
-          ((c.kind = 'answer' AND NOT EXISTS
-             (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-           OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))))
-    OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
-          ((c.kind = 'answer' AND NOT EXISTS
-             (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-           OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
-        AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id
-          AND q.kind = 'question' AND q.addressee = 'owner'
-          AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id
-                          AND a.kind = 'answer' AND a.reply_to = q.id))));
-
 CREATE INDEX tickets_open_id ON tickets (id) WHERE state <> 'closed';
 
 CREATE INDEX tickets_by_state ON tickets (state, id);
@@ -1923,22 +2296,6 @@ CREATE INDEX topic_page_work_open ON topic_last (work, root) WHERE closed_id IS 
 
 CREATE INDEX topic_page_behind ON topic_last (root) WHERE owner_sub = 1 AND last_id > read_id;
 
-CREATE VIEW topic_page_notice_visible AS
-SELECT r.id AS root FROM posts r WHERE r.topic IS NULL AND (
- r.sender <> 'yardd'
- OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
- OR (r.kind = 'alert' AND NOT EXISTS (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event' AND
-     ((e.sender = 'yardd' AND e.detail = 'card resolved') OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
- OR (r.kind IN ('question', 'park') AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
-     ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))))
- OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
-     ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
-     AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id AND q.kind = 'question' AND q.addressee = 'owner'
-         AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id AND a.kind = 'answer' AND a.reply_to = q.id)))
-);
-
 CREATE INDEX topic_keys_last ON topic_page_keys (member, place, mine, last_id DESC);
 
 CREATE INDEX topic_keys_closed ON topic_page_keys (member, place, mine, closed_id DESC) WHERE closed_id IS NOT NULL;
@@ -1949,33 +2306,9 @@ CREATE INDEX topic_keys_root ON topic_page_keys (root);
 
 CREATE INDEX topic_roots_ticket ON posts (ticket, id) WHERE topic IS NULL;
 
-CREATE VIEW topic_page_keys_now AS
-WITH members AS (
- SELECT root, '' AS member FROM topic_last
- UNION ALL SELECT topic, name FROM subscriptions WHERE name <> ''
-), places AS (
- SELECT root, '' AS place FROM topic_last
- UNION ALL SELECT l.root, CASE WHEN l.work IS NOT NULL THEN 'w:' || l.work
-    WHEN l.direct_role IS NOT NULL THEN 'd:' || l.direct_role ELSE 'g' END
- FROM topic_last l WHERE l.work IS NOT NULL OR
-   (NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
-    AND (l.direct_role IS NOT NULL OR EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root)))
-)
-SELECT m.member, p.place, l.owner_sub AS mine, l.root, l.last_id, l.closed_id
-FROM topic_last l JOIN members m ON m.root = l.root JOIN places p ON p.root = l.root;
-
 CREATE INDEX between_keys_last ON between_keys (member, place, last_id DESC);
 
 CREATE INDEX between_keys_root ON between_keys (root);
-
-CREATE VIEW between_keys_now AS
-SELECT k.member, CASE WHEN n.none THEN 'none' ELSE k.place END AS place, k.root, k.last_id
-FROM topic_page_keys k JOIN topic_last l ON l.root = k.root
-JOIN (SELECT 0 AS none UNION ALL SELECT 1) n
-WHERE k.mine = 0 AND (k.place = '' OR k.place LIKE 'w:%')
- AND (n.none = 0 OR (k.place = '' AND l.work IS NULL))
- AND (EXISTS (SELECT 1 FROM posts r WHERE r.id = k.root AND r.sender <> 'yardd' AND r.kind NOT IN ('event','closed'))
-  OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = k.root AND p.sender <> 'yardd' AND p.kind NOT IN ('event','closed')));
 
 CREATE INDEX alert_work_by_alert ON alert_work (alert, work);
 
@@ -2004,57 +2337,12 @@ CREATE INDEX commitments_role ON commitments (role, state);
 
 CREATE INDEX app_reports_post ON app_reports (post);
 
-CREATE VIEW topic_page_facts AS
-SELECT r.id AS root,
-    COALESCE((SELECT p.id FROM posts p WHERE p.topic = r.id
-        AND p.kind NOT IN ('event', 'closed') AND p.turn = 0
-        ORDER BY p.id DESC LIMIT 1), r.id) AS last_id,
-    (SELECT c.id FROM posts c WHERE c.topic = r.id AND
-        ((c.kind = 'answer' AND NOT EXISTS
-            (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-         OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))
-        ORDER BY c.id DESC LIMIT 1) AS closed_id,
-    COALESCE((SELECT d.post FROM reads d WHERE d.topic = r.id), 0) AS read_id
-FROM posts r WHERE r.topic IS NULL;
-
 CREATE UNIQUE INDEX shelf_items_shelf_ref
     ON shelf_items (coalesce(work, ''), coalesce(direct, ''), ref);
 
 CREATE INDEX reminder_batch_members_commitment ON reminder_batch_members (commitment);
 
 CREATE INDEX reads_marked ON reads (topic) WHERE marked IS NOT NULL;
-
-CREATE VIEW console_live_candidates AS
-SELECT r.id AS root FROM posts r
-WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
-AND (
-  NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
-    ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-     OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
-  OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
-  OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
-      WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
-  OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner')
-      AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.sender <> 'owner'
-                    AND p.kind NOT IN ('event', 'closed') AND p.turn = 0
-                    AND p.id > COALESCE((SELECT d.post FROM reads d WHERE d.topic = r.id), 0)
-                    -- In a stand-up only what is for the owner, as
-                    -- `TELLS_OWNER` says it (D-1503-1).
-                    AND (NOT EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
-                      OR p.id = (SELECT s.summary FROM standups s WHERE s.topic = r.id)
-                      OR p.addressee = 'owner'
-                      OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')
-                      OR EXISTS (SELECT 1 FROM posts o WHERE o.id = p.reply_to AND o.sender = 'owner'))
-                    AND (EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id) OR p.id > COALESCE((SELECT c.id FROM posts c WHERE c.topic = r.id AND
-                      ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-                       OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')) ORDER BY c.id DESC LIMIT 1), 0)))
-        OR EXISTS (SELECT 1 FROM posts p JOIN reactions x ON x.post_id = p.id
-                    WHERE (p.id = r.id OR p.topic = r.id) AND p.sender = 'owner' AND x."by" <> 'owner'
-                    AND x.at > COALESCE((SELECT d.at FROM reads d WHERE d.topic = r.id), 0)
-                    AND x.at > COALESCE((SELECT c.at FROM posts c WHERE c.topic = r.id AND
-                      ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
-                       OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')) ORDER BY c.id DESC LIMIT 1), 0))))
-);
 
 CREATE INDEX reports_repo ON reports (repo, at);
 
@@ -2103,14 +2391,6 @@ CREATE INDEX activations_role_ended ON activations(role, ended_at) WHERE state =
 
 CREATE INDEX activations_role_queued ON activations(role, queued_at) WHERE state = 'queued';
 
-CREATE VIEW recent_keys_now AS
-SELECT l.root, l.last_id FROM topic_last l JOIN posts r ON r.id = l.root
-WHERE l.owner_sub = 1
-  AND EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root)
-  AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
-  AND (r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
-       AND p.kind NOT IN ('event', 'closed') AND p.turn = 0));
-
 CREATE INDEX recent_keys_last ON recent_keys (last_id DESC);
 
 CREATE INDEX github_calls_at ON github_calls(at);
@@ -2130,28 +2410,233 @@ CREATE INDEX role_batch_members_item ON role_batch_members (kind, item);
 
 CREATE INDEX events_activity_name_at ON events (substr(name, 1), at);
 
-INSERT INTO counters (name, value) VALUES
-    ('claim_gen', 0);
+CREATE INDEX events_moved_from ON events (json_extract(payload, '$.from'), ticket_id) WHERE name = 'placement.moved';
 
-INSERT INTO push_settings (id, needs_you, alerts, replies) VALUES
-    (1, 1, 1, 0);
+CREATE INDEX events_placement_latest ON events (ticket_id, seq) WHERE name IN ('placed', 'placement.moved');
 
-INSERT INTO milestones_config_pending (pending) VALUES
-    (1);
+CREATE INDEX events_host_lost ON events (ticket_id, seq) WHERE name = 'parked' AND json_extract(payload, '$.reason') = 'host_lost';
 
-INSERT INTO review_trust_epoch (id, epoch, event_seq) VALUES
-    (1, 0, 0);
+CREATE INDEX jobs_ended_at ON jobs (ended_at) WHERE ended_at IS NOT NULL;
 
-INSERT INTO activation_host (singleton, host, failures, held) VALUES
-    (1, 'control', 0, 0);
+CREATE INDEX jobs_unremoved_slots ON jobs (id)
+    WHERE slot_repo IS NOT NULL AND slot_host IS NOT NULL
+      AND state IS NOT NULL AND slot_removed_at IS NULL;
 
-INSERT INTO unread_marks (last) VALUES
-    (0);
+CREATE INDEX jobs_live ON jobs (kind, id) WHERE state IS NULL;
 
-INSERT INTO sqlite_sequence (name, seq) VALUES
-    ('findings', 0),
-    ('jobs', 0),
-    ('writes', 0);
+CREATE INDEX jobs_unremoved_edits ON jobs (id)
+    WHERE edit IS NOT NULL AND edit_result IS NOT NULL
+      AND CASE WHEN json_valid(edit_result)
+               THEN json_extract(edit_result, '$.unremoved') = 1 ELSE 1 END;
+
+CREATE INDEX jobs_model_run ON jobs (run_id) WHERE kind != 'check';
+
+CREATE INDEX posts_topic_visible ON posts (topic, id) WHERE kind <> 'closed';
+
+CREATE INDEX tickets_filed ON tickets (created_at, repo);
+
+CREATE INDEX events_merged ON events (at, ticket_id) WHERE name = 'merge.done';
+
+CREATE INDEX events_parked ON events (at, ticket_id) WHERE name = 'parked';
+
+CREATE INDEX events_park_moved ON events (at, ticket_id) WHERE name = 'park.moved';
+
+CREATE INDEX events_questions_done ON events (at, ticket_id) WHERE name = 'questions.done';
+
+CREATE INDEX events_unparked ON events (at) WHERE name = 'unparked';
+
+CREATE INDEX jobs_figured ON jobs (ended_at)
+    WHERE ended_at IS NOT NULL
+      AND (cost_usd IS NOT NULL OR (kind != 'check' AND reason IS NOT 'not started'));
+
+CREATE INDEX jobs_called_helpers ON jobs (ended_at)
+    WHERE kind = 'helper' AND parent IS NULL AND caller IS NOT NULL AND ended_at IS NOT NULL;
+
+CREATE INDEX owner_ticket_edits_at ON events(at)
+    WHERE name = 'ticket.edited' AND json_extract(payload, '$.by') = 'owner';
+
+CREATE INDEX activations_running ON activations (id) WHERE state = 'running';
+
+CREATE INDEX decisions_subject_number ON decisions (ticket_id, topic, n);
+
+CREATE INDEX decisions_any_topic ON decisions (topic, n);
+
+CREATE INDEX events_placement_faults ON events (seq)
+WHERE (name = 'parked' AND json_extract(payload, '$.reason') IN ('environment', 'pass_failed'))
+   OR (name = 'job.ended' AND json_extract(payload, '$.outcome') IN ('done', 'approved', 'findings'))
+   OR (name = 'unparked' AND COALESCE(json_extract(payload, '$.by'), '') NOT IN ('', 'yardd'));
+
+CREATE INDEX events_name_at ON events (name, at);
+
+CREATE INDEX jobs_costless_model ON jobs (kind, run_id)
+    WHERE kind != 'check' AND cost_usd IS NULL;
+
+CREATE INDEX activations_subject_lookup ON activations (subject_kind, subject_id);
+
+CREATE INDEX tickets_activation ON tickets (activation);
+
+CREATE INDEX activations_log_ended ON activations(ended_at) WHERE ended_at IS NOT NULL;
+
+CREATE INDEX events_check_machine ON events (seq)
+WHERE name IN ('check_machine.reserved', 'check_machine.started', 'check_machine.usage');
+
+CREATE UNIQUE INDEX role_moves_pending ON role_moves (role, subject)
+    WHERE state = 'pending';
+
+CREATE INDEX role_lost_jobs_open ON role_lost_jobs (key) WHERE reconciled_at IS NULL;
+
+CREATE INDEX owner_ticket_changes_at ON events(at)
+    WHERE name IN ('ticket.owner_change', 'ticket.priority', 'ticket.merge_hold', 'close.requested')
+      AND json_extract(payload, '$.by') = 'owner';
+
+CREATE INDEX ticket_state_rebuild ON ticket_state (ticket) WHERE rebuild = 1;
+
+CREATE INDEX ticket_state_members_key
+    ON ticket_state_members (ticket, collection, key);
+
+CREATE INDEX standups_topic ON standups (topic);
+
+CREATE INDEX posts_role_sender ON posts (sender || '')
+WHERE NOT (substr(sender, 1, 7) = 'lane-t-'
+    AND substr(sender, 8) <> '' AND substr(sender, 8) NOT GLOB '*[^0-9]*'
+    AND length(ltrim(substr(sender, 8), '0')) BETWEEN 1 AND 19
+    AND (length(ltrim(substr(sender, 8), '0')) < 19
+         OR ltrim(substr(sender, 8), '0') <= '9223372036854775807'));
+
+CREATE INDEX closed_order_repo ON closed_order (repo, at, ticket);
+
+CREATE INDEX closed_order_time ON closed_order (at, ticket);
+
+CREATE INDEX app_waiting_notifications_page ON app_waiting_notifications(device_id, id);
+
+CREATE INDEX app_waiting_notifications_expiry ON app_waiting_notifications(created_at);
+
+CREATE UNIQUE INDEX rented_machines_live_host ON rented_machines(host) WHERE gone = 0;
+
+CREATE UNIQUE INDEX machine_ops_one_open ON machine_ops(machine) WHERE answer IS NULL;
+
+CREATE UNIQUE INDEX machine_runs_one_open ON machine_runs(machine) WHERE ended_at IS NULL;
+
+CREATE INDEX ticket_counted_members_key
+    ON ticket_counted_members (ticket, collection, key);
+
+CREATE INDEX events_key_job ON events (ticket_id, json_extract(payload, '$.job'), name) WHERE json_extract(payload, '$.job') IS NOT NULL;
+
+CREATE INDEX events_key_after_job ON events (ticket_id, json_extract(payload, '$.after_job'), name) WHERE json_extract(payload, '$.after_job') IS NOT NULL;
+
+CREATE INDEX events_key_head ON events (ticket_id, json_extract(payload, '$.head'), name) WHERE json_extract(payload, '$.head') IS NOT NULL;
+
+CREATE INDEX events_key_commit ON events (ticket_id, json_extract(payload, '$.commit'), name) WHERE json_extract(payload, '$.commit') IS NOT NULL;
+
+CREATE INDEX events_key_review ON events (ticket_id, json_extract(payload, '$.review'), name) WHERE json_extract(payload, '$.review') IS NOT NULL;
+
+CREATE INDEX posts_reopened ON posts (topic, id)
+    WHERE kind = 'event' AND sender = 'yardd' AND detail = 'thread reopened';
+
+CREATE INDEX issue_marks_repo ON issue_marks (repo, ticket);
+
+CREATE INDEX check_worktrees_left_made ON check_worktrees_left (host) WHERE made = 1;
+
+CREATE INDEX check_sweep_repos_host ON check_sweep_repos (host);
+
+CREATE INDEX activations_active ON activations (id) WHERE state IN ('queued', 'running');
+
+CREATE VIEW board_post_rows (id, title, text) AS
+SELECT id,
+       coalesce(title, CASE WHEN length(CAST(line AS BLOB)) > 140
+                         THEN CAST(substr(CAST(line AS BLOB), 1, 137) AS TEXT) ELSE line END),
+       coalesce(text, '')
+         || coalesce((SELECT ' ' || group_concat(f.name, ' ') FROM files f
+                      WHERE f.post = q.id AND f.removed = 0), '')
+FROM (
+    SELECT id, title, head, text, trim(substr(head, 1, instr(head || char(10), char(10)) - 1)) AS line FROM (
+    SELECT p.id, p.title,
+           CASE WHEN p.kind = 'question' AND json_valid(p.body)
+                THEN coalesce(json_extract(p.body, '$.title'), '')
+                ELSE p.body END AS head,
+           CASE WHEN p.kind = 'question' AND json_valid(p.body)
+                THEN (SELECT group_concat(t.value, ' ') FROM json_tree(p.body) t
+                      WHERE t.type = 'text')
+                ELSE p.body END AS text
+    FROM posts p
+    WHERE p.kind NOT IN ('event', 'closed')
+    )
+) q;
+
+CREATE VIEW board_ticket_rows (id, title, text) AS
+SELECT id, 't-' || id || ' ' || title, body FROM tickets;
+
+CREATE VIEW console_general_visible_now AS
+SELECT l.root, l.last_at FROM topic_last l JOIN posts r ON r.id = l.root
+WHERE l.work IS NULL AND l.owner_sub = 1 AND l.direct_role IS NULL
+  AND (r.sender <> 'yardd'
+    OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
+               AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
+    OR (r.kind = 'alert' AND NOT EXISTS
+        (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event'
+         AND ((e.sender = 'yardd' AND e.detail = 'card resolved')
+           OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
+    OR (r.kind IN ('question', 'park') AND NOT EXISTS
+        (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+          ((c.kind = 'answer' AND NOT EXISTS
+             (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+           OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))))
+    OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+          ((c.kind = 'answer' AND NOT EXISTS
+             (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+           OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
+        AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id
+          AND q.kind = 'question' AND q.addressee = 'owner'
+          AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id
+                          AND a.kind = 'answer' AND a.reply_to = q.id))));
+
+CREATE VIEW topic_page_notice_visible AS
+SELECT r.id AS root FROM posts r WHERE r.topic IS NULL AND (
+ r.sender <> 'yardd'
+ OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
+ OR (r.kind = 'alert' AND NOT EXISTS (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event' AND
+     ((e.sender = 'yardd' AND e.detail = 'card resolved') OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
+ OR (r.kind IN ('question', 'park') AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+     ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))))
+ OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+     ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
+     AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id AND q.kind = 'question' AND q.addressee = 'owner'
+         AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id AND a.kind = 'answer' AND a.reply_to = q.id)))
+);
+
+CREATE VIEW topic_page_keys_now AS
+WITH members AS (
+ SELECT root, '' AS member FROM topic_last
+ UNION ALL SELECT topic, name FROM subscriptions WHERE name <> ''
+), places AS (
+ SELECT root, '' AS place FROM topic_last
+ UNION ALL SELECT l.root, CASE WHEN l.work IS NOT NULL THEN 'w:' || l.work
+    WHEN l.direct_role IS NOT NULL THEN 'd:' || l.direct_role ELSE 'g' END
+ FROM topic_last l WHERE l.work IS NOT NULL OR
+   (NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
+    AND (l.direct_role IS NOT NULL OR EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root)))
+)
+SELECT m.member, p.place, l.owner_sub AS mine, l.root, l.last_id, l.closed_id
+FROM topic_last l JOIN members m ON m.root = l.root JOIN places p ON p.root = l.root;
+
+CREATE VIEW between_keys_now AS
+SELECT k.member, CASE WHEN n.none THEN 'none' ELSE k.place END AS place, k.root, k.last_id
+FROM topic_page_keys k JOIN topic_last l ON l.root = k.root
+JOIN (SELECT 0 AS none UNION ALL SELECT 1) n
+WHERE k.mine = 0 AND (k.place = '' OR k.place LIKE 'w:%')
+ AND (n.none = 0 OR (k.place = '' AND l.work IS NULL))
+ AND (EXISTS (SELECT 1 FROM posts r WHERE r.id = k.root AND r.sender <> 'yardd' AND r.kind NOT IN ('event','closed'))
+  OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = k.root AND p.sender <> 'yardd' AND p.kind NOT IN ('event','closed')));
+
+CREATE VIEW recent_keys_now AS
+SELECT l.root, l.last_id FROM topic_last l JOIN posts r ON r.id = l.root
+WHERE l.owner_sub = 1
+  AND EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root)
+  AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
+  AND (r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
+       AND p.kind NOT IN ('event', 'closed') AND p.turn = 0));
 
 CREATE TRIGGER events_no_update BEFORE UPDATE ON events
 BEGIN
@@ -2442,34 +2927,6 @@ WHEN OLD.work IS NOT NEW.work AND NEW.topic IS NULL BEGIN
              THEN (SELECT m.name FROM subscriptions m WHERE m.topic = NEW.id AND m.name <> 'owner')
         END)
     WHERE root = NEW.id;
-END;
-
-CREATE TRIGGER closed_unstamped_closed AFTER UPDATE OF state ON tickets
-WHEN NEW.state = 'closed' AND OLD.state <> 'closed'
-BEGIN
-    INSERT OR IGNORE INTO closed_unstamped (ticket_id)
-    SELECT NEW.id WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = NEW.id
-                  AND e.name IN ('after_merge.done', 'close.requested'));
-END;
-
-CREATE TRIGGER closed_unstamped_inserted AFTER INSERT ON tickets
-WHEN NEW.state = 'closed'
-BEGIN
-    INSERT OR IGNORE INTO closed_unstamped (ticket_id)
-    SELECT NEW.id WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = NEW.id
-                  AND e.name IN ('after_merge.done', 'close.requested'));
-END;
-
-CREATE TRIGGER closed_unstamped_reopened AFTER UPDATE OF state ON tickets
-WHEN OLD.state = 'closed' AND NEW.state <> 'closed'
-BEGIN
-    DELETE FROM closed_unstamped WHERE ticket_id = NEW.id;
-END;
-
-CREATE TRIGGER closed_unstamped_stamped AFTER INSERT ON events
-WHEN NEW.name IN ('after_merge.done', 'close.requested')
-BEGIN
-    DELETE FROM closed_unstamped WHERE ticket_id = NEW.ticket_id;
 END;
 
 CREATE TRIGGER console_general_topic_insert AFTER INSERT ON topic_last BEGIN
@@ -2793,4 +3250,257 @@ CREATE TRIGGER recent_keys_post AFTER UPDATE OF addressee, turn ON posts BEGIN
     DELETE FROM recent_keys WHERE root = COALESCE(NEW.topic, NEW.id);
     INSERT OR REPLACE INTO recent_keys SELECT root, last_id FROM recent_keys_now
         WHERE root = COALESCE(NEW.topic, NEW.id);
+END;
+
+CREATE TRIGGER role_routes_immutable BEFORE UPDATE ON role_routes BEGIN
+    SELECT RAISE(ABORT, 'role job routes are immutable');
+END;
+
+CREATE TRIGGER repo_ticket_labels_insert AFTER INSERT ON tickets BEGIN
+    INSERT INTO repo_ticket_labels(repo, label, uses)
+    SELECT NEW.repo, value, 1 FROM json_each(NEW.labels) GROUP BY value
+    ON CONFLICT(repo, label) DO UPDATE SET uses = uses + 1;
+END;
+
+CREATE TRIGGER repo_ticket_labels_delete AFTER DELETE ON tickets BEGIN
+    UPDATE repo_ticket_labels SET uses = uses - 1
+    WHERE repo = OLD.repo AND label IN (SELECT value FROM json_each(OLD.labels));
+    DELETE FROM repo_ticket_labels WHERE uses = 0;
+END;
+
+CREATE TRIGGER repo_ticket_labels_update AFTER UPDATE OF repo, labels ON tickets BEGIN
+    UPDATE repo_ticket_labels SET uses = uses - 1
+    WHERE repo = OLD.repo AND label IN (SELECT value FROM json_each(OLD.labels));
+    DELETE FROM repo_ticket_labels WHERE uses = 0;
+    INSERT INTO repo_ticket_labels(repo, label, uses)
+    SELECT NEW.repo, value, 1 FROM json_each(NEW.labels) GROUP BY value
+    ON CONFLICT(repo, label) DO UPDATE SET uses = uses + 1;
+END;
+
+CREATE TRIGGER activation_placements_immutable BEFORE UPDATE ON activation_placements
+WHEN (SELECT state FROM activations WHERE id = OLD.activation) IS NOT 'queued'
+    OR EXISTS (SELECT 1 FROM role_routes WHERE activation = OLD.activation)
+BEGIN
+    SELECT RAISE(ABORT, 'started placements are immutable');
+END;
+
+CREATE TRIGGER ticket_stop_opened AFTER INSERT ON events
+WHEN NEW.ticket_id IS NOT NULL AND NEW.name IN ('parked', 'spend.stopped')
+BEGIN
+    INSERT INTO ticket_stops (ticket, seq, reason, since_seq, since_at)
+    VALUES (
+        NEW.ticket_id,
+        NEW.seq,
+        CASE
+            WHEN NEW.name = 'spend.stopped' THEN NEW.name
+            WHEN NOT json_valid(NEW.payload) THEN ''
+            WHEN json_type(NEW.payload, '$.reason') = 'text'
+                THEN json_extract(NEW.payload, '$.reason')
+            ELSE ''
+        END,
+        NEW.seq,
+        NEW.at
+    )
+    ON CONFLICT (ticket) DO UPDATE SET
+        seq = excluded.seq,
+        since_seq = CASE WHEN reason = excluded.reason THEN since_seq ELSE excluded.since_seq END,
+        since_at = CASE WHEN reason = excluded.reason THEN since_at ELSE excluded.since_at END,
+        reason = excluded.reason;
+END;
+
+CREATE TRIGGER ticket_stop_released AFTER INSERT ON events
+WHEN NEW.ticket_id IS NOT NULL AND NEW.name IN ('unparked', 'close.requested')
+BEGIN
+    DELETE FROM ticket_stops WHERE ticket = NEW.ticket_id;
+END;
+
+CREATE TRIGGER closed_order_inserted AFTER INSERT ON tickets
+WHEN NEW.state = 'closed'
+BEGIN
+    INSERT INTO closed_order (ticket, repo, at)
+    VALUES (NEW.id, NEW.repo, COALESCE((SELECT e.at FROM events e
+        WHERE e.ticket_id = NEW.id AND e.name IN ('after_merge.done', 'close.requested')
+        ORDER BY e.seq DESC LIMIT 1), 0));
+END;
+
+CREATE TRIGGER closed_order_closed AFTER UPDATE OF state ON tickets
+WHEN NEW.state = 'closed' AND OLD.state <> 'closed'
+BEGIN
+    INSERT INTO closed_order (ticket, repo, at)
+    VALUES (NEW.id, NEW.repo, COALESCE((SELECT e.at FROM events e
+        WHERE e.ticket_id = NEW.id AND e.name IN ('after_merge.done', 'close.requested')
+        ORDER BY e.seq DESC LIMIT 1), 0));
+END;
+
+CREATE TRIGGER closed_order_reopened AFTER UPDATE OF state ON tickets
+WHEN OLD.state = 'closed' AND NEW.state <> 'closed'
+BEGIN
+    DELETE FROM closed_order WHERE ticket = NEW.id;
+END;
+
+CREATE TRIGGER closed_order_repo_changed AFTER UPDATE OF repo ON tickets
+WHEN NEW.state = 'closed'
+BEGIN
+    UPDATE closed_order SET repo = NEW.repo WHERE ticket = NEW.id;
+END;
+
+CREATE TRIGGER closed_order_stamped AFTER INSERT ON events
+WHEN NEW.name IN ('after_merge.done', 'close.requested')
+BEGIN
+    UPDATE closed_order SET at = NEW.at WHERE ticket = NEW.ticket_id;
+END;
+
+CREATE VIEW topic_page_facts AS
+SELECT r.id AS root,
+    COALESCE((SELECT p.id FROM posts p WHERE p.topic = r.id
+        AND p.kind NOT IN ('event', 'closed') AND p.turn = 0
+        ORDER BY p.id DESC LIMIT 1), r.id) AS last_id,
+    (SELECT c.id FROM posts c WHERE c.topic = r.id AND
+        ((c.kind = 'answer' AND NOT EXISTS
+            (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+         OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))
+        AND NOT EXISTS (SELECT 1 FROM posts o WHERE o.topic = c.topic AND o.id > c.id
+            AND o.kind = 'event' AND o.sender = 'yardd' AND o.detail = 'thread reopened')
+        ORDER BY c.id DESC LIMIT 1) AS closed_id,
+    COALESCE((SELECT d.post FROM reads d WHERE d.topic = r.id), 0) AS read_id
+FROM posts r WHERE r.topic IS NULL;
+
+CREATE VIEW console_live_candidates AS
+SELECT r.id AS root FROM posts r
+WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
+AND (
+  NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+    ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+     OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))
+    AND NOT EXISTS (SELECT 1 FROM posts o WHERE o.topic = c.topic AND o.id > c.id
+        AND o.kind = 'event' AND o.sender = 'yardd' AND o.detail = 'thread reopened'))
+  OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
+  OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+      WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
+  OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner')
+      AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.sender <> 'owner'
+                    AND p.kind NOT IN ('event', 'closed') AND p.turn = 0
+                    AND p.id > COALESCE((SELECT d.post FROM reads d WHERE d.topic = r.id), 0)
+                    -- In a stand-up only what is for the owner, as
+                    -- `TELLS_OWNER` says it (D-1503-1).
+                    AND (NOT EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
+                      OR p.id = (SELECT s.summary FROM standups s WHERE s.topic = r.id)
+                      OR p.addressee = 'owner'
+                      OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')
+                      OR EXISTS (SELECT 1 FROM posts o WHERE o.id = p.reply_to AND o.sender = 'owner'))
+                    AND (EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id) OR p.id > COALESCE((SELECT c.id FROM posts c WHERE c.topic = r.id AND
+                      ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+                       OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')) ORDER BY c.id DESC LIMIT 1), 0)))
+        OR EXISTS (SELECT 1 FROM posts p JOIN reactions x ON x.post_id = p.id
+                    WHERE (p.id = r.id OR p.topic = r.id) AND p.sender = 'owner' AND x."by" <> 'owner'
+                    AND x.at > COALESCE((SELECT d.at FROM reads d WHERE d.topic = r.id), 0)
+                    AND x.at > COALESCE((SELECT c.at FROM posts c WHERE c.topic = r.id AND
+                      ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+                       OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')) ORDER BY c.id DESC LIMIT 1), 0))))
+);
+
+CREATE TRIGGER issue_mark_ticket_made AFTER INSERT ON tickets
+WHEN NEW.github_issue IS NOT NULL AND NOT NEW.internal BEGIN
+    DELETE FROM issue_marks WHERE ticket = NEW.id;
+    INSERT INTO issue_marks (ticket, repo) VALUES (NEW.id, NEW.repo);
+END;
+
+CREATE TRIGGER issue_mark_ticket_changed
+AFTER UPDATE OF title, body, labels, milestone, state, repo, internal, github_issue ON tickets
+WHEN OLD.title <> NEW.title OR OLD.body <> NEW.body OR OLD.labels <> NEW.labels
+    OR OLD.milestone IS NOT NEW.milestone OR OLD.state <> NEW.state OR OLD.repo <> NEW.repo
+    OR OLD.internal <> NEW.internal OR OLD.github_issue IS NOT NEW.github_issue
+BEGIN
+    DELETE FROM issue_marks WHERE ticket = NEW.id;
+    INSERT INTO issue_marks (ticket, repo)
+    SELECT NEW.id, NEW.repo WHERE NEW.github_issue IS NOT NULL AND NOT NEW.internal;
+END;
+
+CREATE TRIGGER issue_mark_note_owed AFTER INSERT ON events
+WHEN NEW.name = 'after_merge.done' BEGIN
+    DELETE FROM issue_marks WHERE ticket = NEW.ticket_id;
+    INSERT INTO issue_marks (ticket, repo)
+    SELECT id, repo FROM tickets
+    WHERE id = NEW.ticket_id AND github_issue IS NOT NULL AND NOT internal;
+END;
+
+CREATE TRIGGER issue_mark_published_made AFTER INSERT ON issue_published BEGIN
+    DELETE FROM issue_marks WHERE ticket = NEW.ticket_id;
+    INSERT INTO issue_marks (ticket, repo)
+    SELECT id, repo FROM tickets
+    WHERE id = NEW.ticket_id AND github_issue IS NOT NULL AND NOT internal;
+END;
+
+CREATE TRIGGER issue_mark_published_changed
+AFTER UPDATE OF title, body, labels, milestone ON issue_published
+WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.labels IS NOT NEW.labels
+    OR OLD.milestone IS NOT NEW.milestone
+BEGIN
+    DELETE FROM issue_marks WHERE ticket = NEW.ticket_id;
+    INSERT INTO issue_marks (ticket, repo)
+    SELECT id, repo FROM tickets
+    WHERE id = NEW.ticket_id AND github_issue IS NOT NULL AND NOT internal;
+END;
+
+CREATE TRIGGER check_worktree_left_made AFTER INSERT ON events
+WHEN NEW.name = 'host_check.worktree_made' AND json_type(NEW.payload, '$.host') = 'text' BEGIN
+    DELETE FROM check_worktrees_left
+    WHERE host = json_extract(NEW.payload, '$.host') AND made IN (0, 1) AND ticket = NEW.ticket_id;
+    INSERT INTO check_worktrees_left (host, made, ticket)
+    SELECT json_extract(NEW.payload, '$.host'), 1, NEW.ticket_id
+    WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = NEW.ticket_id
+        AND e.name = 'after_merge.check_worktree_removed'
+        AND json_extract(e.payload, '$.host') = json_extract(NEW.payload, '$.host'));
+END;
+
+CREATE TRIGGER check_worktree_left_removed AFTER INSERT ON events
+WHEN NEW.name = 'after_merge.check_worktree_removed' BEGIN
+    DELETE FROM check_worktrees_left
+    WHERE host = json_extract(NEW.payload, '$.host') AND made IN (0, 1) AND ticket = NEW.ticket_id;
+END;
+
+CREATE TRIGGER check_worktree_left_receipt AFTER INSERT ON check_receipts BEGIN
+    DELETE FROM check_worktrees_left
+    WHERE host = NEW.host AND made IN (0, 1) AND ticket =
+        (SELECT r.ticket_id FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = NEW.job);
+    INSERT INTO check_worktrees_left (host, made, ticket)
+    SELECT NEW.host, 1, r.ticket_id FROM jobs j JOIN runs r ON r.id = j.run_id
+    WHERE j.id = NEW.job
+      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = r.ticket_id
+        AND e.name = 'after_merge.check_worktree_removed'
+        AND json_extract(e.payload, '$.host') = NEW.host);
+END;
+
+CREATE TRIGGER check_worktree_left_receipt_gone AFTER DELETE ON check_receipts
+WHEN NOT EXISTS (
+    SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
+    JOIN events e ON e.ticket_id = r.ticket_id AND e.name = 'host_check.worktree_made'
+    WHERE j.id = OLD.job AND json_extract(e.payload, '$.host') = OLD.host)
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs j JOIN runs r ON r.id = j.run_id
+    JOIN runs r2 ON r2.ticket_id = r.ticket_id JOIN jobs j2 ON j2.run_id = r2.id
+    JOIN check_receipts c ON c.job = j2.id
+    WHERE j.id = OLD.job AND c.host = OLD.host)
+BEGIN
+    INSERT INTO check_worktrees_left (host, made, ticket)
+    SELECT l.host, 0, l.ticket FROM jobs j JOIN runs r ON r.id = j.run_id
+    JOIN check_worktrees_left l ON l.host = OLD.host AND l.made = 1 AND l.ticket = r.ticket_id
+    JOIN tickets t ON t.id = l.ticket
+    JOIN check_sweep_repos s ON s.repo = t.repo AND s.host = l.host
+    WHERE j.id = OLD.job AND j.kind = 'check';
+    DELETE FROM check_worktrees_left WHERE host = OLD.host AND made = 1 AND ticket =
+        (SELECT r.ticket_id FROM jobs j JOIN runs r ON r.id = j.run_id WHERE j.id = OLD.job);
+END;
+
+CREATE TRIGGER check_worktree_left_job AFTER INSERT ON jobs
+WHEN NEW.kind = 'check' AND NEW.run_id IS NOT NULL BEGIN
+    INSERT INTO check_worktrees_left (host, made, ticket)
+    SELECT s.host, 0, t.id FROM runs r JOIN tickets t ON t.id = r.ticket_id
+    JOIN check_sweep_repos s ON s.repo = t.repo
+    WHERE r.id = NEW.run_id
+      AND NOT EXISTS (SELECT 1 FROM check_worktrees_left l
+        WHERE l.host = s.host AND l.made IN (0, 1) AND l.ticket = t.id)
+      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
+        AND e.name = 'after_merge.check_worktree_removed'
+        AND json_extract(e.payload, '$.host') = s.host);
 END;

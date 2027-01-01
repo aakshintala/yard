@@ -54,7 +54,9 @@ The store does not call a service or calculate costs.
   Rewrite `0000_baseline.sql` as a fresh store's schema and seed rows (rows before triggers), delete the migrations it now holds, list them under a new `## squash` line in `replaced.txt`, and replace the fixtures `store/src/store/testdata/pre_squash.db` (a store the build before wrote), `pre_squash_schema.sql` and `pre_squash_rows.txt` (its schema and a fresh store's rows) with ones from the build before.
   `store/src/store/baseline/tests.rs` proves the squash against them.
   A data step the deleted migrations ran in Rust goes with them, unless a fresh store needs it, when it becomes the baseline's.
-  The 2027-01-01 squash (t-3546) folds the prefix through `202612281302_github_call_caller`; later steps remain separate, and the baseline retains its clock-dependent data step.
+  The 2027-01-01 squash (t-3546) folded the prefix through `202612281302_github_call_caller`.
+  The following squash (t-3547) folds the remaining migrations through `202701010900_role_hand_placements`, and retains the clock and ticket-state version data steps in the baseline.
+  Before deployment, the role and chief verify that the running yardd holds every migration being folded.
 - `yardd` and the CLI open the store with `Store::open_configured`: when a migration is pending, a fold included, it first writes a `VACUUM INTO` copy to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db.zst` (compressed, below), the time as `YYYYMMDDTHHMMSSZ`, and refuses to open if the copy fails.
   The config's role names are set on the store before a migration runs, so a data step that asks which names are roles sees the configured ones; the rest of the routing is set after.
   A copy is written under a `.partial` name and renamed once whole, and is never overwritten: its time is later than that of every copy already there, so the newest name is the newest copy.

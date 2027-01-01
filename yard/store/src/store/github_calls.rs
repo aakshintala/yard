@@ -372,7 +372,7 @@ mod tests {
         )
         .unwrap();
         conn.execute_batch(include_str!(
-            "migrations/202612312232_github_call_account.sql"
+            "testdata/squashed/202612312232_github_call_account.sql"
         ))
         .unwrap();
         let row: (String, i64, Option<String>) = conn
