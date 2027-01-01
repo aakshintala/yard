@@ -6,6 +6,39 @@ use super::*;
 use crate::StoreConfig;
 use crate::ports::job_runner::role::RoleAccount;
 
+/// Runner marks that could not be parsed, each with the bytes it had when it
+/// was reported (t-3542). A pass skips a folder whose mark still has those bytes.
+pub(super) struct UnreadableMarks {
+    marks: std::sync::Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// Where a report goes: stderr, unless a test has replaced it to capture reports.
+    pub(super) sink: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Default for UnreadableMarks {
+    fn default() -> Self {
+        Self {
+            marks: Default::default(),
+            sink: Box::new(|line| eprintln!("{line}")),
+        }
+    }
+}
+
+impl UnreadableMarks {
+    fn unchanged(&self, dir: &std::path::Path) -> bool {
+        let marks = self
+            .marks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        marks.get(dir).is_some_and(|known| {
+            std::fs::read(dir.join("runner")).ok().as_deref() == Some(known.as_slice())
+        })
+    }
+
+    fn report(&self, key: &str, error: &str) {
+        (self.sink)(&format!("yardd: reading the runner mark of {key}: {error}"));
+    }
+}
+
 impl Dispatcher {
     pub(super) fn keep_role_logs(&self) {
         let mut task = self.role_logs.borrow_mut();
@@ -25,7 +58,8 @@ impl Dispatcher {
                     continue;
                 }
                 let key = dir.file_name().to_string_lossy().into_owned();
-                if crate::worker::key_kind(&key).is_none() {
+                if crate::worker::key_kind(&key).is_none() || self.unreadable_marks.unchanged(&path)
+                {
                     continue;
                 }
                 match self.store.session_log_whole(&key) {
@@ -46,6 +80,7 @@ impl Dispatcher {
         let config = self.config.clone();
         let clock = self.clock.clone();
         let work = self.shared.work.clone();
+        let unreadable = self.unreadable_marks.clone();
         match std::thread::Builder::new()
             .name("role-session-logs".into())
             .spawn(move || {
@@ -55,10 +90,23 @@ impl Dispatcher {
                         Store::open_configured(&config, clock).map_err(|e| e.to_string())?;
                     let mut failed_sockets = std::collections::HashSet::new();
                     for (key, path) in due {
-                        let socket = match RoleAccount::marked_socket(&path) {
-                            Ok(socket) => socket,
+                        let bytes = match std::fs::read(path.join("runner")) {
+                            Ok(bytes) => bytes,
+                            // Not recorded: a mark that cannot be read is tried again next pass.
                             Err(error) => {
                                 eprintln!("yardd: reading the runner mark of {key}: {error}");
+                                continue;
+                            }
+                        };
+                        let socket = match RoleAccount::marked_socket(&path, &bytes) {
+                            Ok(socket) => socket,
+                            Err(error) => {
+                                unreadable.report(&key, &error.to_string());
+                                unreadable
+                                    .marks
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(path, bytes);
                                 continue;
                             }
                         };

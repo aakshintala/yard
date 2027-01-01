@@ -21,6 +21,234 @@ fn wait(dispatcher: &Dispatcher, store: &Store, keys: &[&str]) {
 }
 
 #[test]
+fn unchanged_empty_runner_mark_is_not_retried() {
+    let (config, _dir) = config("empty-runner-mark");
+    let local = config.jobs.state.join("t-0-activation-1000-1");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("runner"), "").unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    dispatcher.keep_session_log();
+    if let Some(task) = dispatcher.role_logs.borrow_mut().take() {
+        task.join().unwrap();
+        panic!("unchanged empty runner mark was retried");
+    }
+}
+
+/// Sends the dispatcher's mark reports to a list the test can read.
+fn capture_reports(dispatcher: &mut Dispatcher) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    Arc::get_mut(&mut dispatcher.unreadable_marks).unwrap().sink =
+        Box::new(move |line| sink.lock().unwrap().push(line.to_owned()));
+    lines
+}
+
+/// How many reports name this key in the captured lines.
+fn reports_of(lines: &std::sync::Mutex<Vec<String>>, key: &str) -> usize {
+    let prefix = format!("yardd: reading the runner mark of {key}: ");
+    lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with(&prefix))
+        .count()
+}
+
+#[test]
+fn an_empty_runner_mark_beside_a_good_run_is_reported_once() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("empty-mark-beside-good");
+    std::fs::create_dir_all(&config.jobs.state).unwrap();
+    let good = config.jobs.state.join("good.sock");
+    let listener = UnixListener::bind(&good).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let empty = "t-0-activation-1000-1";
+    let ok = "t-0-activation-1000-2";
+    let empty_dir = config.jobs.state.join(empty);
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::write(empty_dir.join("runner"), "").unwrap();
+    let ok_dir = config.jobs.state.join(ok);
+    std::fs::create_dir_all(&ok_dir).unwrap();
+    std::fs::write(
+        ok_dir.join("runner"),
+        serde_json::json!({"account":account,"socket":good}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(ok_dir.join("exit"), "ended").unwrap();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let lines = capture_reports(&mut dispatcher);
+    // First pass: the empty mark is reported once and the good run is stored.
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    assert!(store.session_log_whole(ok).unwrap());
+    assert!(!store.session_log_whole(empty).unwrap());
+    assert_eq!(reports_of(&lines, empty), 1);
+    // Second pass: the unchanged empty mark is skipped, so nothing is reported again.
+    dispatcher.keep_session_log();
+    assert!(dispatcher.role_logs.borrow().is_none());
+    assert_eq!(reports_of(&lines, empty), 1);
+}
+
+#[test]
+fn a_mark_rewritten_in_place_with_its_old_time_is_read_again() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("mark-rewritten-same-size");
+    let key = "t-0-activation-1000-1";
+    let local = config.jobs.state.join(key);
+    std::fs::create_dir_all(&local).unwrap();
+    let socket = config.jobs.state.join("same-size.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let valid = serde_json::json!({"account":account,"socket":socket}).to_string();
+    // Same length as the valid mark, so only the bytes differ.
+    let broken = format!("{} ", &valid[..valid.len() - 1]);
+    let runner = local.join("runner");
+    std::fs::write(&runner, &broken).unwrap();
+    std::fs::write(local.join("exit"), "ended").unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let lines = capture_reports(&mut dispatcher);
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(!store.session_log_whole(key).unwrap());
+    assert_eq!(reports_of(&lines, key), 1);
+    // Rewrite the mark as a valid one of the same size, then restore its old write time.
+    let saved = std::fs::metadata(&runner).unwrap().modified().unwrap();
+    std::fs::write(&runner, &valid).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&runner)
+        .unwrap()
+        .set_modified(saved)
+        .unwrap();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    assert!(store.session_log_whole(key).unwrap());
+    assert_eq!(reports_of(&lines, key), 1);
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_tried_again_on_the_next_pass() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("mark-unreadable");
+    let key = "t-0-activation-1000-1";
+    let local = config.jobs.state.join(key);
+    std::fs::create_dir_all(&local).unwrap();
+    let socket = config.jobs.state.join("unreadable.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let runner = local.join("runner");
+    std::fs::write(
+        &runner,
+        serde_json::json!({"account":account,"socket":socket}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(local.join("exit"), "ended").unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::read(&runner).is_err(),
+        "the test needs a mark it cannot read"
+    );
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let lines = capture_reports(&mut dispatcher);
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(!store.session_log_whole(key).unwrap());
+    // The mark is readable again, so the next pass must read it.
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    assert!(store.session_log_whole(key).unwrap());
+    // A read that fails is printed by the I/O path, not reported through the sink.
+    assert_eq!(lines.lock().unwrap().len(), 0);
+}
+
+#[test]
 fn a_real_role_runner_recovers_sessions_helpers_and_empty_ended_logs_after_an_outage() {
     let (config, dir) = config("role-log-recovery");
     let home = dir.path().join("role-home");

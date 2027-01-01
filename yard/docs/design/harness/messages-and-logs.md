@@ -171,6 +171,8 @@ Socket calls run on a background sweep, never on the dispatcher's tick, includin
 This reads running jobs and old ended jobs alike, so marks left before an upgrade recover missed runs without an import command.
 Yardd opens no file in the role's home.
 An unreachable runner leaves the log incomplete and is retried; accepted event numbers prevent duplicates after either side restarts.
+A runner mark whose bytes do not parse (empty or malformed) is reported once per `yardd` start and not read again until its bytes change (t-3542).
+A runner mark whose file cannot be read is tried again on every pass, and its error is printed each time.
 
 A durable completion receipt records that the job has ended and the reader reached EOF without a partial trailing line.
 Such a log is not requested again, even if it has no harness `end` event or no events at all.
