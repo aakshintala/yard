@@ -259,7 +259,10 @@ impl Worker {
                             Message::Tokens { .. } => serde_json::json!(37),
                             _ => serde_json::Value::Null,
                         };
+                        // A git call is never answered, so the pass that
+                        // made it stays under way.
                         if let Some(id) = message.id()
+                            && !matches!(message, Message::Git { .. })
                             && writer
                                 .write_all(Message::Reply { id, ok }.line().as_bytes())
                                 .is_err()
@@ -705,14 +708,36 @@ fn ask(socket: &std::path::Path, listen: &str, command: Command, token: Option<S
     answer
 }
 
-/// 28 lanes waiting for a build slot and 8 `wait`s, held open at once
-/// (t-3302). The cap on a connection's pages does not change this figure, and
-/// no dispatcher pass runs here.
+/// 22 dispatcher passes under way, one for each of the live host's 22 lanes,
+/// with 14 jobs waiting for a build slot (its cap of 18 jobs less the builds
+/// that hold one) and 8 `wait`s held open beside them (t-3302).
 #[test]
 fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
     let (root, _config, daemon, listen, worker) = fixture();
     let pid = daemon.0.id();
     let socket = root.join("yardd.sock");
+    // Claimed by lane-host's dispatcher, so it runs a pass over each.
+    rusqlite::Connection::open(root.join("yard.db"))
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO claims (ticket_id, holder, claimed_at, expires_at)
+             SELECT id, 'run@lane-host', created_at, 9999999999999
+             FROM tickets WHERE id > 1478;",
+        )
+        .unwrap();
+    let passes = || {
+        std::fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .flatten()
+            .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+            .filter(|name| name.starts_with("pass t-"))
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while passes() < 22 {
+        assert!(Instant::now() < deadline, "only {} passes", passes());
+        std::thread::sleep(Duration::from_millis(100));
+    }
     allocator_sample(&listen, "before-held");
     std::thread::scope(|scope| {
         let (socket, listen) = (&socket, &listen);
@@ -721,18 +746,18 @@ fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
                 let command = Command::Wait(WaitArgs {
                     for_name: "surveyor".to_string(),
                     after: 1_000_000_000,
-                    timeout: Some(20),
+                    timeout: Some(30),
                 });
                 ask(socket, listen, command, None)
             })
         });
-        let takes = (0..28).map(|n| {
+        let takes = (0..14).map(|n| {
             scope.spawn(move || {
                 let job = 31679 + n % 22;
                 let command = Command::Build(BuildCommand::Slot {
                     command: SlotCommand::Take {
                         job: format!("k{job}"),
-                        wait_ms: Some(20_000),
+                        wait_ms: Some(30_000),
                         run: None,
                     },
                 });
@@ -740,15 +765,26 @@ fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
             })
         });
         let held: Vec<_> = waits.chain(takes).collect();
-        std::thread::sleep(Duration::from_secs(10));
+        std::thread::sleep(Duration::from_secs(5));
+        // The middle of twenty readings: a tick's own work comes and goes.
+        let mut readings: Vec<u64> = (0..20)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(500));
+                status_kb(pid, "RssAnon:") / 1024
+            })
+            .collect();
+        readings.sort_unstable();
+        let own = readings[readings.len() / 2];
         let open = held.iter().filter(|request| !request.is_finished()).count();
-        let own = status_kb(pid, "RssAnon:") / 1024;
         allocator_sample(&listen, "held");
-        eprintln!("memory held: open={open} now={own} MiB");
+        eprintln!("readings: {readings:?}");
+        let passing = passes();
+        eprintln!("memory held: passes={passing} open={open} now={own} MiB");
         for request in held {
             eprintln!("answer: {:.200}", request.join().unwrap());
         }
-        assert_eq!(open, 36, "not every request was held open");
+        assert_eq!(open, 22, "not every request was held open");
+        assert_eq!(passing, 22, "not every pass stayed under way");
         assert!(own < 150, "yardd holds {own} MB with {open} requests held");
     });
     drop(worker);
