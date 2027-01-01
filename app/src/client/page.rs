@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
 
+mod shared;
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Page {
@@ -14,6 +16,9 @@ pub(crate) struct Page {
     pub note: Option<String>,
     #[serde(default)]
     queries: BTreeMap<String, String>,
+    /// Rows that parts share through `of`.
+    #[serde(default)]
+    data: shared::Data,
     pub parts: Vec<Part>,
     /// Set by filling; without it the page's sources have no figures yet.
     pub filled_at: Option<i64>,
@@ -37,6 +42,7 @@ pub(crate) enum Figure {
     Text(String),
     Number(f64),
     Query(QueryColumn),
+    Shared(shared::SharedSum),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -215,6 +221,7 @@ pub(crate) enum Part {
     },
     Stats {
         items: Option<Vec<Stat>>,
+        filter: Option<bool>,
         error: Option<String>,
     },
     BarChart {
@@ -225,6 +232,11 @@ pub(crate) enum Part {
         labels: Option<Vec<String>>,
         series: Option<Vec<Series>>,
         from: Option<BarSource>,
+        of: Option<String>,
+        by: Option<String>,
+        sum: Option<String>,
+        split: Option<String>,
+        filter: Option<bool>,
         format: Option<Format>,
         error: Option<String>,
     },
@@ -233,6 +245,10 @@ pub(crate) enum Part {
         label: Option<String>,
         slices: Option<Vec<Bar>>,
         from: Option<BarFrom>,
+        of: Option<String>,
+        by: Option<String>,
+        sum: Option<String>,
+        filter: Option<bool>,
         format: Option<Format>,
         error: Option<String>,
     },
@@ -242,6 +258,11 @@ pub(crate) enum Part {
         labels: Option<Vec<String>>,
         series: Option<Vec<Series>>,
         from: Option<LineFrom>,
+        of: Option<String>,
+        by: Option<String>,
+        sum: Option<String>,
+        split: Option<String>,
+        filter: Option<bool>,
         format: Option<Format>,
         error: Option<String>,
     },
@@ -250,6 +271,9 @@ pub(crate) enum Part {
         columns: Vec<Column>,
         rows: Option<Vec<Row>>,
         from: Option<TableFrom>,
+        of: Option<String>,
+        by: Option<String>,
+        filter: Option<bool>,
         search: Option<bool>,
         filters: Option<Vec<String>>,
         sort: Option<bool>,
@@ -283,7 +307,8 @@ pub(crate) fn check(input: &[u8]) -> Result<Page, String> {
     let value: serde_json::Value =
         serde_json::from_slice(input).map_err(|e| format!("$: invalid JSON: {e}"))?;
     strings(&value, "$")?;
-    let page: Page = serde_json::from_value(value).map_err(|e| format!("$: invalid page: {e}"))?;
+    let mut page: Page =
+        serde_json::from_value(value).map_err(|e| format!("$: invalid page: {e}"))?;
     if page.v != 1 {
         return Err("v: version must be 1".into());
     }
@@ -301,11 +326,14 @@ pub(crate) fn check(input: &[u8]) -> Result<Page, String> {
     if page.filled_at.is_none() && !page.errors.is_empty() {
         return Err("errors: only a filled page has errors".into());
     }
+    shared::check_data(&page)?;
     let mut checker = Checker {
         page: &page,
         count: 0,
     };
     checker.parts(&page.parts, "parts", 1)?;
+    let filled = page.filled_at.is_some();
+    shared::draw(&mut page.parts, &page.data, filled, "parts")?;
     Ok(page)
 }
 
@@ -480,15 +508,17 @@ impl Checker<'_> {
             {
                 id(name, &format!("{p}.id"), &mut ids)?;
             }
+            // One that reads shared rows is refused there for having its own figures.
+            let shares = shared::check_part(part, &p, self.page)?;
             match part {
                 Part::Fold { parts, .. } => {
                     self.parts(parts, &format!("{p}.parts"), depth + 1)?;
                 }
-                Part::Stats { items, error } => match (items, error) {
+                Part::Stats { items, error, .. } => match (items, error) {
                     (None, Some(_)) if self.page.filled_at.is_some() => (),
-                    (Some(items), None) => {
+                    (Some(items), error) if error.is_none() || shares => {
                         size(items.len(), 1, 8, &format!("{p}.items"))?;
-                        let mut queried = 0;
+                        let (mut queried, mut written) = (false, false);
                         for (j, item) in items.iter().enumerate() {
                             let path = format!("{p}.items[{j}].trend");
                             match &item.trend {
@@ -503,8 +533,9 @@ impl Checker<'_> {
                                 }
                                 None => (),
                             }
+                            written |= matches!(item.value, Figure::Text(_) | Figure::Number(_));
                             if let Figure::Query(q) = &item.value {
-                                queried += 1;
+                                queried = true;
                                 if self.page.filled_at.is_some() {
                                     return Err(format!(
                                         "{p}.items[{j}].value: a filled page has figures, not a query"
@@ -513,7 +544,7 @@ impl Checker<'_> {
                                 self.query(&q.query, &format!("{p}.items[{j}].value.query"))?;
                             }
                         }
-                        if queried != 0 && queried != items.len() {
+                        if queried && written {
                             return Err(format!("{p}: provide figures or queries, not both"));
                         }
                     }
@@ -528,12 +559,8 @@ impl Checker<'_> {
                     ..
                 } => {
                     let stacked = labels.is_some() || series.is_some();
-                    self.source(
-                        bars.is_some() || stacked,
-                        from.is_some(),
-                        error.is_some(),
-                        &p,
-                    )?;
+                    let written = bars.is_some() || stacked || shares;
+                    self.source(written, from.is_some(), error.is_some() && !shares, &p)?;
                     if bars.is_some() && stacked {
                         return Err(format!("{p}: provide bars or labels and series, not both"));
                     }
@@ -577,7 +604,12 @@ impl Checker<'_> {
                     error,
                     ..
                 } => {
-                    self.source(slices.is_some(), from.is_some(), error.is_some(), &p)?;
+                    self.source(
+                        slices.is_some() || shares,
+                        from.is_some(),
+                        error.is_some() && !shares,
+                        &p,
+                    )?;
                     if let Some(slices) = slices {
                         size(slices.len(), 0, 8, &format!("{p}.slices"))?;
                         for (j, slice) in slices.iter().enumerate() {
@@ -600,7 +632,12 @@ impl Checker<'_> {
                     ..
                 } => {
                     let written = labels.is_some() || series.is_some();
-                    self.source(written, from.is_some(), error.is_some(), &p)?;
+                    self.source(
+                        written || shares,
+                        from.is_some(),
+                        error.is_some() && !shares,
+                        &p,
+                    )?;
                     if written && (labels.is_none() || series.is_none()) {
                         return Err(format!("{p}: labels and series are required together"));
                     }
@@ -631,7 +668,12 @@ impl Checker<'_> {
                     error,
                     ..
                 } => {
-                    self.source(rows.is_some(), from.is_some(), error.is_some(), &p)?;
+                    self.source(
+                        rows.is_some() || shares,
+                        from.is_some(),
+                        error.is_some() && !shares,
+                        &p,
+                    )?;
                     size(columns.len(), 1, 16, &format!("{p}.columns"))?;
                     let mut names = HashSet::new();
                     for (j, c) in columns.iter().enumerate() {

@@ -122,6 +122,7 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
 }
 
 mod layout;
+mod shared_rows;
 mod table_tests;
 
 #[test]

@@ -450,7 +450,7 @@ where
             Part::Fold {
                 title, open, parts, ..
             } => self.fold(title, open.unwrap_or(false), parts, &at),
-            Part::Stats { items, error } => match (items, error) {
+            Part::Stats { items, error, .. } => match (items, error) {
                 (_, Some(error)) => failed(error, k),
                 (Some(items), None) => self.stats(items),
                 (None, None) => failed("No figures", k),
@@ -702,7 +702,7 @@ where
             let value = match &item.value {
                 Figure::Text(t) => t.clone(),
                 Figure::Number(n) => figure_with_money(*n, item.format, self.zone, whole),
-                Figure::Query(_) => "not filled".into(),
+                Figure::Query(_) | Figure::Shared(_) => "not filled".into(),
             };
             let mut stat = col()
                 .w(column_width)
