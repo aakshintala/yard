@@ -262,6 +262,54 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_post_does_not_read_unchanged_ticket_bodies() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _ = crate::store::testing::store();
+        let dir = crate::testing::temp_path("issue-sync-unrelated-post");
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let config = Arc::new(Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap());
+        let mut store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let repo = "example/widgets";
+        let id = store.new_ticket(&NewTicket {
+            github_issue: Some(IssueNumber(1)), repo: repo.into(), title: "Original".into(),
+            body: "Body".into(), kind: TicketKind::Task, internal: false,
+            blocked_by: vec![], tier: Tier::default(),
+        }).unwrap().id;
+        store.set_published(id, &Published {
+            title: "Original".into(), body: "Body".into(), labels: vec![], milestone: None,
+        }).unwrap();
+        store.close_ticket(id).unwrap();
+        let github = FakeCodeHost::new();
+        let mut idle = Idle::default();
+        let version = idle.observe(config.clone()).unwrap();
+        idle.run(false, || Ok::<_, crate::sync::SyncError>(version), || {
+            crate::sync::publish(&store, &config, &github, repo, &|s| Ok(s.to_string()))?;
+            Ok(true)
+        }).unwrap();
+        store.new_post(&NewPost {
+            sender: "surveyor".into(), addressee: Some("owner".into()), kind: PostKind::Post,
+            ticket: Some(id), reply_to: None, body: "Unrelated update".into(),
+        }).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        crate::store::testing::connection_mut(&mut store).authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Read { table_name: "tickets", column_name: "body" } = ctx.action {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        })).unwrap();
+        let version = idle.observe(config.clone()).unwrap();
+        idle.run(false, || Ok::<_, crate::sync::SyncError>(version), || {
+            crate::sync::publish(&store, &config, &github, repo, &|s| Ok(s.to_string()))?;
+            Ok(true)
+        }).unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "unchanged ticket bodies must not be read after an unrelated post");
+    }
+
+    #[test]
     fn idle_sync_skips_publish_but_changes_are_seen() {
         let generation = Cell::new(0);
         let source = RefCell::new(String::new());
