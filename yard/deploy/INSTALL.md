@@ -651,7 +651,7 @@ The boat.dev lane-host trial (t-3201) used a real account: setup took 28 minutes
 The first ticket took 28 minutes without anyone stepping in; three tickets were built and merged.
 Work started about 30 seconds after a short sleep and 1.5 to 2.5 minutes after a full stop; two full stops passed after the disk-settlement fix, and a deploy missed during sleep was applied on wake.
 Yard counted $0.25, not compared with boat.dev's figure.
-The owner kept the lane host and asked again to keep it on 2027-01-24, so its deletion was not tried; reaching the monthly limit was not tried either.
+The owner is keeping the lane host and will be asked again on 2027-01-24, so its deletion was not tried; reaching the monthly limit was not tried either.
 Other questions the trial did not answer are marked not tried in `docs/design/machines.md`, sections 6 and 9.
 
 Know these things before you start:

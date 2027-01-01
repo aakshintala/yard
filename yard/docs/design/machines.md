@@ -764,7 +764,7 @@ The first ticket took 28 minutes without anyone stepping in, and three tickets w
 After a short sleep work started in about 30 seconds; after a full stop it started in 1.5 to 2.5 minutes, with two full stops passing after the disk-settlement fix.
 A deploy missed while asleep was applied on wake.
 Yard counted $0.25; that figure was not compared with boat.dev's figure.
-The owner kept this lane host, so deleting it was not tried; the owner asked again to keep it on 2027-01-24.
+The owner is keeping this lane host, so deleting it was not tried; the owner will be asked again on 2027-01-24.
 Reaching the monthly limit was not tried.
 The other untried questions are named below and in section 9; the earlier service experiments are distinct from this lane-host trial.
 
