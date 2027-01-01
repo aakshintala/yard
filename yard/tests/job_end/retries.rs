@@ -53,6 +53,19 @@ fn a_denied_ending_parks_without_retry_but_a_recorded_form_wins() {
 }
 
 #[test]
+fn no_result_retry_does_not_unconditionally_require_retesting() {
+    let world = World::new("noresult-retesting");
+    let ticket = world.ticket();
+    for _ in 0..2 {
+        world.jobs.script_text(JobKind::Build, JobState::Succeeded, JobOutput::None, "Tests passed.\n");
+    }
+    world.run(ticket);
+    let builds: Vec<_> = world.jobs.started().into_iter().filter(|spec| spec.kind == JobKind::Build).collect();
+    let retry = &builds[1].brief;
+    assert!(!retry.contains("Carry on from there. Run the tests in the foreground and wait for them to exit"), "retry unconditionally asks for another test run: {retry}");
+}
+
+#[test]
 fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     let world = World::new("noresult");
     let ticket = world.ticket();
