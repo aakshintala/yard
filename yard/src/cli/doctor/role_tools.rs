@@ -10,7 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::Check;
-use crate::config::{Config, role_tools};
+use crate::activations::machine_key;
+use crate::config::{Config, Role, role_tools};
 use crate::store::Store;
 use crate::worker::protocol::{Message, ToolReport};
 use crate::worker::runner::probe_tool;
@@ -77,11 +78,9 @@ fn checks_with_daemon_user(
                 },
             };
             let mut check = line(label, harness, program, &whose, report);
-            // A role with an account checks on that account's machine; the
-            // others check on this host, whose passing checks `store` holds.
-            if role.account.is_none()
-                && let Some(extra) = unpassed_note(config, store, harness)
-            {
+            let extras = unpassed_notes(config, store, role, harness);
+            if !extras.is_empty() {
+                let extra = extras.join("; ");
                 check.note = Some(match check.note.take() {
                     Some(note) => format!("{note}; {extra}"),
                     None => extra,
@@ -93,25 +92,49 @@ fn checks_with_daemon_user(
     checks
 }
 
-/// What doctor says when no activation check has passed `harness` on this
-/// host, so a role switched to it is held until one does. Nothing is said
-/// when no check is set, since none runs.
-fn unpassed_note(config: &Config, store: Option<&Store>, harness: &str) -> Option<String> {
-    let store = store?;
+/// What doctor says when no activation check has passed `harness` where the
+/// role may run, so a role switched there is held until one does: on this
+/// host (a role with no placement runs here, with or without an account), and
+/// for the account of each other machine the role may be placed on, whose
+/// pass is stored under its own key (`activations::machine_key`). Nothing is
+/// said when no check is set, since none runs.
+fn unpassed_notes(
+    config: &Config,
+    store: Option<&Store>,
+    role: &Role,
+    harness: &str,
+) -> Vec<String> {
+    let Some(store) = store else {
+        return Vec::new();
+    };
     if !config
         .jobs
         .activation_check
         .as_deref()
         .is_some_and(|check| !check.is_empty())
     {
-        return None;
+        return Vec::new();
     }
-    let passed = store.tool_check(&config.service.host, harness).ok()?.passed;
-    passed.is_none().then(|| {
-        format!(
+    let unpassed = |key: &str| match store.tool_check(key, harness) {
+        Ok(kept) => kept.passed.is_none(),
+        Err(_) => false,
+    };
+    let mut notes = Vec::new();
+    if unpassed(&config.service.host) {
+        notes.push(format!(
             "no activation check has passed {harness} on this host: a role on it is held until one does"
-        )
-    })
+        ));
+    }
+    for (host, machine) in &role.machines {
+        let key = machine_key(host, &machine.account, &machine.policy_digest);
+        if unpassed(&key) {
+            notes.push(format!(
+                "no activation check has passed {harness} for account {} on {host}: a role placed there is held until one does",
+                machine.account
+            ));
+        }
+    }
+    notes
 }
 
 fn line(

@@ -211,6 +211,12 @@ pub(super) fn old_sign_ins(store: &Store, config: &Config) -> Result<(), StoreEr
 /// there for the attempt, by a name that changes only once an attempt is
 /// recorded: asked again after a lost link or a restart, the runner answers
 /// for the same attempt and starts no other.
+/// The key a placed role's check is stored under: a pass counts only on that
+/// machine, for that account, under that policy.
+pub(crate) fn machine_key(host: &str, account: &str, policy_digest: &str) -> String {
+    format!("{host}/{account}/{policy_digest}")
+}
+
 fn target_holds(
     store: &Store,
     config: &Config,
@@ -257,7 +263,7 @@ fn target_holds(
             format!("the version of {tool} cannot be read {place}"),
         )));
     };
-    let key = format!("{host}/{account}/{policy_digest}");
+    let key = machine_key(host, account, policy_digest);
     let kept = store.tool_check(&key, tool)?;
     if kept.passed.as_ref() == Some(version) {
         return Ok(None);

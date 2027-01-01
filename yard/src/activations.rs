@@ -40,6 +40,7 @@ mod start;
 #[cfg(test)]
 pub(crate) use helpers::slot_checkout;
 pub(crate) use remote::remote_role;
+pub(crate) use tool_check::machine_key;
 mod start_failure;
 mod tool_check;
 mod wake_model;

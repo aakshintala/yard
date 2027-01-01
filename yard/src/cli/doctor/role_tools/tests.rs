@@ -249,3 +249,52 @@ fn a_tool_with_no_passing_check_on_this_host_says_so() {
     assert!(!note(Some(&store)).contains("no activation check has passed"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_role_on_an_account_says_where_no_check_has_passed() {
+    let dir = temp_dir("role-tool-account");
+    let mut config = with_role(&dir, "true");
+    config.jobs.activation_check = Some(vec!["check".to_string()]);
+    let digest = "a".repeat(64);
+    let role = config
+        .roles
+        .as_mut()
+        .and_then(|roles| roles.get_mut("coordinator"))
+        .unwrap();
+    role.account = Some("yard-role-coordinator".to_string());
+    role.runner = Some(dir.join("no-runner.sock"));
+    role.machines.insert(
+        "far".to_string(),
+        crate::config::RoleMachine {
+            account: "yard-role-far".to_string(),
+            uid: 1001,
+            runner: dir.join("far.sock"),
+            policy_digest: digest.clone(),
+        },
+    );
+    let store = Store::open(&dir.join("yard.db"), std::sync::Arc::new(SystemClock)).unwrap();
+    let note = |store: &Store| {
+        checks_with_daemon_user(&config, None, Some(store), || Err("unused".to_string()))
+            .remove(0)
+            .note
+            .unwrap_or_default()
+    };
+    let before = note(&store);
+    assert!(before.contains("no activation check has passed claude on this host"));
+    assert!(before.contains(
+        "no activation check has passed claude for account yard-role-far on far: a role placed there is held until one does"
+    ));
+    // A pass on the other machine, under its own key, clears only that note.
+    let far = crate::activations::machine_key("far", "yard-role-far", &digest);
+    store
+        .tool_passed(&far, "claude", "2.1.337 (Claude Code)")
+        .unwrap();
+    let after_far = note(&store);
+    assert!(after_far.contains("on this host"));
+    assert!(!after_far.contains("for account yard-role-far"));
+    store
+        .tool_passed(&config.service.host, "claude", "2.1.337 (Claude Code)")
+        .unwrap();
+    assert!(!note(&store).contains("no activation check has passed"));
+    let _ = fs::remove_dir_all(&dir);
+}
