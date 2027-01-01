@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use yard::ports::clock::SystemClock;
@@ -419,10 +419,25 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     stuck.yardd = passes;
     stuck.limit = Duration::from_secs(2);
     // A busy disk: the free-space check waits 2.5 s, past the limit, with no
-    // processor ticks.
+    // processor ticks. The first thread watched is the preparation's, and its
+    // progress is a new reading each time; the clean-up's stays still, so
+    // that is the stall this test is about.
+    static PREPARING: AtomicI32 = AtomicI32::new(0);
+    static READS: AtomicU64 = AtomicU64::new(0);
     stuck.free = |_| {
         std::thread::sleep(Duration::from_millis(2500));
         Some(u64::MAX)
+    };
+    stuck.watch_thread = |_, tid| {
+        if tid == 0 {
+            return Vec::new();
+        }
+        let first = PREPARING.compare_exchange(0, tid, Ordering::SeqCst, Ordering::SeqCst);
+        let preparing = first.err().unwrap_or(tid);
+        match tid == preparing {
+            true => vec![(tid, READS.fetch_add(1, Ordering::SeqCst))],
+            false => vec![(tid, 0)],
+        }
     };
     stuck.grace = Duration::from_millis(100);
     stuck.remove = |dir| {
@@ -462,11 +477,14 @@ fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
     late.yardd = churn;
     late.limit = Duration::from_secs(1);
     // A busy disk: the free-space check waits 1.2 s, past the limit, and uses
-    // no processor ticks while it waits.
+    // no processor ticks while it waits. Preparation's progress is a new
+    // reading each time, so only the start is judged by the real one.
+    static READS: AtomicU64 = AtomicU64::new(0);
     late.free = |_| {
         std::thread::sleep(Duration::from_millis(1200));
         Some(u64::MAX)
     };
+    late.watch_thread = |_, _| vec![(1, READS.fetch_add(1, Ordering::SeqCst))];
 
     let report = late.run(&AtomicBool::new(false));
 
