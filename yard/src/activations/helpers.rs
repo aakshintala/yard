@@ -910,7 +910,7 @@ pub(crate) fn wait_helper(
 /// Nothing for a helper that is not kept.
 pub(crate) fn helper_read(store: &Store, id: JobId) -> Result<(), String> {
     store
-        .settle_kept(id, CommitmentState::Done, "its role read it")
+        .settle_kept(id, CommitmentState::Done, crate::store::CLOSED_BY_READ)
         .map_err(|error| error.to_string())
 }
 

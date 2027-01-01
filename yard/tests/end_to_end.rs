@@ -194,6 +194,7 @@ use yard::ports::job_runner::{
     Description, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
     MergeConflict,
 };
+use yard::store::testing::{FactsFold, TicketEvents};
 use yard::store::{
     Cause, Moved, NewTicket, ParkRouting, PostFilter, PostKind, ReceiptKey, Store, StoreError,
     TicketKind, TicketState, command_hash,

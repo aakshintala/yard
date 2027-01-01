@@ -1096,7 +1096,9 @@ impl Server {
         };
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
-        let helper = store.helper(crate::types::JobId(job))?;
+        let helper = store
+            .helper(crate::types::JobId(job))
+            .map_err(|error| not_a_helper(&store, job, error))?;
         if role.as_ref().is_some_and(|role| role != &helper.role) {
             return Err(CliError::Service(format!(
                 "helper job {job} is {}'s",
@@ -1577,9 +1579,9 @@ impl Server {
             store.set_host_mark(id, Some(host), by)?;
             Ok::<_, CliError>(store.ticket(id)?)
         })?;
-        let text = crate::cli::ticket_line(&ticket);
+        let (value, text) = crate::cli::filed_output(store, &ticket)?;
         Ok(Output {
-            value: serde_json::to_value(&ticket).map_err(StoreError::from)?,
+            value,
             text,
             code: 0,
             raw: false,
@@ -1804,6 +1806,26 @@ enum HelperCaller {
     Admin,
     /// Anyone else: a lane, a worker, a role that is not the chief.
     None,
+}
+
+/// Why job `job` has no helper output: what kind of job it is, and the command
+/// that reads that kind (t-3448). An id no job has keeps the store's error.
+fn not_a_helper(store: &Store, job: i64, error: StoreError) -> CliError {
+    match store.job_placed(crate::types::JobId(job)) {
+        Ok(Some((found, ..))) => {
+            // A model job's session is named by its job key, not its number:
+            // `session show <number>` prefers a session run with that number.
+            let kind = found.kind.to_string();
+            let read = match found.kind {
+                crate::ports::job_runner::JobKind::Check => {
+                    format!("`yard job log {job}` reads it")
+                }
+                _ => format!("`yard session show {}` reads its session", found.key),
+            };
+            CliError::Service(format!("job {job} is a {kind} job: {read}"))
+        }
+        _ => error.into(),
+    }
 }
 
 fn helper_caller(caller: &Caller) -> HelperCaller {

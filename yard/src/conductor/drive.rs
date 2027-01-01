@@ -605,7 +605,7 @@ pub(crate) fn queue_sighting<'a>(rows: &'a [EventRow], head: &str) -> Option<&'a
 /// (`docs/design/worker.md`, section 6b).
 pub fn checks_queued(store: &Store, ticket: TicketId) -> Result<bool, StoreError> {
     // A row that does not parse is logged and counted, and left out.
-    let Some(head) = crate::conductor::event_read::lenient_facts(store, ticket)?.pushed else {
+    let Some(head) = crate::store::event_read::lenient_facts(store, ticket)?.pushed else {
         return Ok(false);
     };
     let rows = store.events_named(ticket, &QUEUE_CLOCK)?;
@@ -1525,7 +1525,7 @@ const NOTHING_BUILT_LINES: usize = 20;
 fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
     rows.iter()
         .rev()
-        .filter_map(crate::conductor::event_read::lenient_one)
+        .filter_map(crate::store::event_read::lenient_one)
         .find_map(|event| match event {
             Event::JobModelPicked {
                 job: id, revision, ..
@@ -1540,7 +1540,7 @@ fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
 fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
     rows.iter()
         .rev()
-        .filter_map(crate::conductor::event_read::lenient_one)
+        .filter_map(crate::store::event_read::lenient_one)
         .find_map(|event| match event {
             Event::JobModelPicked { job: id, model, .. } if id == job => Some(Some(model)),
             Event::JobStarted { job: id, .. } if id == job => Some(None),

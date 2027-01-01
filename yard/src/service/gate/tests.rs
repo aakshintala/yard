@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::*;
 use crate::ports::job_runner::{JobModel, JobOutput};
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{store, ticket};
 use crate::types::Tier;
 

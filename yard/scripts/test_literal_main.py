@@ -16,8 +16,11 @@ class LiteralMainCheck(unittest.TestCase):
             root = Path(tmp)
             scripts = root / "yard/scripts"
             scripts.mkdir(parents=True)
-            for name in ("repo-checks.sh", "literal-main.py"):
+            for name in ("repo-checks.sh", "literal-main.py", "ticket-history.py"):
                 shutil.copyfile(SCRIPTS / name, scripts / name)
+            design = root / "yard/docs/design"
+            design.mkdir(parents=True)
+            shutil.copyfile(SCRIPTS.parent / "docs/design/ticket-state.md", design / "ticket-state.md")
             (scripts / "hermetic.sh").write_text("#!/bin/sh\nexit 0\n")
             (root / "yard/values/src").mkdir(parents=True)
             (root / "yard/store/src").mkdir(parents=True)

@@ -1,5 +1,6 @@
 //! Yard-facing store scenarios. Edit for integration coverage, not SQL invariants.
 
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{store, ticket};
 use crate::store::{
     Activation, Exit, MESSAGE_DELIVERED, NewPost, Post, PostKind, Started, Store, Subject,

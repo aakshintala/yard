@@ -953,7 +953,7 @@ impl Conductor<'_> {
             }))
     }
 
-    /// The facts [`Conductor::events`] fold to, from the ticket's kept state
+    /// The facts of the ticket's events, from the ticket's kept state
     /// of the reviews that count. The history is read only where that state
     /// cannot answer: with an event that does not parse, for this pass's own
     /// error, or before a rebuild.
@@ -964,23 +964,15 @@ impl Conductor<'_> {
     /// The fold's state behind [`Conductor::recorded_facts`], for a reader
     /// that adds an event not yet written.
     pub(super) fn recorded_state(&self, ticket: TicketId) -> Result<EventState, ConductorError> {
-        match self.store.counted_state(ticket) {
-            Ok(state) => return Ok(state),
-            Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
-            Err(error) => return Err(error.into()),
-        }
-        let mut state = EventState::default();
-        for event in self.events(ticket)? {
-            state.advance(&event);
-        }
-        Ok(state)
+        crate::store::event_read::counted_state(self.store, ticket).map_err(|error| match error {
+            StoreError::BadEvent {
+                seq, name, source, ..
+            } => ConductorError::BadEvent { seq, name, source },
+            error => error.into(),
+        })
     }
 
-    pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        self.counted(self.store.events(ticket)?)
-    }
-
-    /// Of [`Conductor::events`], those called one of `names`, read without the
+    /// Of the ticket's events, those called one of `names`, read without the
     /// ticket's others. For what one kind of record says, never to fold: the
     /// ticket's progress is [`Conductor::recorded_facts`].
     pub(super) fn events_named(

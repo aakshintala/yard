@@ -74,7 +74,7 @@ fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            if crate::values::position::Facts::fold(&events).failed_here(None) {
+            if super::event_read::replay(&events).failed_here(None) {
                 return Ok(());
             }
         }
@@ -215,6 +215,11 @@ pub struct Ruled<'a> {
     pub not_a_gap: bool,
     pub proof: Option<Proof<'a>>,
 }
+
+/// The entry a model move takes for the park's step, and the step whose
+/// list holds it: `choose` of [`Store::unpark_ruled`].
+pub(super) type Choose<'a> =
+    Box<dyn FnOnce(&crate::values::step::ParkReport) -> Result<(JobKind, String), String> + 'a>;
 
 impl Store {
     /// The last parked record after the last release, with the same legacy
@@ -712,6 +717,23 @@ impl Store {
         recheck: bool,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
+        self.unpark_ruled(ticket, by, ruled, recheck, check, None)
+    }
+
+    /// The body of [`Store::unpark_with_ruling_rechecking`], which also
+    /// serves `yard unpark --model --ruling` (model_pins.rs). With `choose`,
+    /// the entry it takes for the park's step is pinned by the same
+    /// `unparked`, as `step` and `model`; `choose` runs inside the
+    /// transaction before any write, so a refused entry writes nothing.
+    pub(super) fn unpark_ruled(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        ruled: Ruled<'_>,
+        recheck: bool,
+        check: impl FnOnce() -> Result<(), String>,
+        choose: Option<Choose<'_>>,
+    ) -> Result<Decision, StoreError> {
         let Ruled {
             kind,
             ruling,
@@ -811,7 +833,7 @@ impl Store {
             .iter()
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let facts = crate::values::position::Facts::fold(&events);
+        let facts = super::event_read::replay(&events);
         // A ruling on an `environment` park, which a verify's findings raise
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
@@ -863,6 +885,16 @@ impl Store {
                 .collect(),
             _ if facts.environment_findings().is_empty() => gaps,
             _ => Vec::new(),
+        };
+        let moved = match choose {
+            Some(choose) => {
+                let report = open_park_report(&rows).ok_or_else(|| StoreError::Refused {
+                    ticket,
+                    reason: format!("{ticket} is not parked"),
+                })?;
+                Some(choose(&report).map_err(|reason| StoreError::Refused { ticket, reason })?)
+            }
+            None => None,
         };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {
@@ -940,7 +972,11 @@ impl Store {
             why: None,
             pushed: super::workflow_edits::pushed_commit(&pushed),
         };
-        let (name, payload) = unparked.to_row()?;
+        let (name, mut payload) = unparked.to_row()?;
+        if let Some((step, model)) = moved {
+            payload["step"] = serde_json::to_value(step)?;
+            payload["model"] = Value::String(model);
+        }
         self.append_event(ticket, &name, &payload)?;
         if let Some(tx) = tx {
             tx.commit()?;

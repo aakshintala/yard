@@ -16,9 +16,7 @@ use crate::config::{Config, ExportState, Repo};
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::github::{CommentWrite, GitHub};
-use crate::store::{
-    Claim, Hold, Store, StoreError, Ticket, TicketState, WIP_FAILED, WIP_SAVED, is_stop_event,
-};
+use crate::store::{Claim, Hold, Store, StoreError, Ticket, TicketState, WIP_FAILED, WIP_SAVED};
 use crate::types::{CommitSha, IssueNumber, TicketId};
 
 #[derive(Debug, thiserror::Error)]
@@ -241,11 +239,9 @@ fn saved_head(
     store: &Store,
     ticket: TicketId,
 ) -> Result<Result<Option<CommitSha>, String>, StoreError> {
-    let events = store.events(ticket)?;
-    let Some(last) = events
-        .iter()
-        .rev()
-        .find(|event| event.name == WIP_SAVED || event.name == WIP_FAILED)
+    let Some(last) = store
+        .newest_named(ticket, &[WIP_SAVED, WIP_FAILED], i64::MAX)?
+        .pop()
     else {
         return Ok(Ok(None));
     };
@@ -308,20 +304,19 @@ fn comment(
     if !blockers.is_empty() {
         text += &format!("\n\nBlockers:\n{}", blockers.join("\n"));
     }
-    if store.parked(id)? {
-        let events = store.events(id)?;
-        if let Some(park) = events.iter().rev().find(|e| is_stop_event(&e.name)) {
-            let reason = park.payload["reason"].as_str().unwrap_or(&park.name);
-            // Whoever the park's open topic is addressed to now: a move
-            // changes it and leaves the stop event as it was.
-            let taker = store
-                .parks()?
-                .into_iter()
-                .find(|park| park.ticket == id)
-                .map_or_else(|| "nobody named".to_string(), |park| park.taker);
-            let seen = park.payload["seen"].as_str().unwrap_or_default();
-            text += &format!("\n\nParked ({reason}) for {taker}:\n{}", seen.trim());
-        }
+    if store.parked(id)?
+        && let Some(park) = store.kept_stop(id)?.map(|stop| stop.row)
+    {
+        let reason = park.payload["reason"].as_str().unwrap_or(&park.name);
+        // Whoever the park's open topic is addressed to now: a move
+        // changes it and leaves the stop event as it was.
+        let taker = store
+            .parks()?
+            .into_iter()
+            .find(|park| park.ticket == id)
+            .map_or_else(|| "nobody named".to_string(), |park| park.taker);
+        let seen = park.payload["seen"].as_str().unwrap_or_default();
+        text += &format!("\n\nParked ({reason}) for {taker}:\n{}", seen.trim());
     }
     let mut notes: Vec<String> = store
         .ticket_decision_posts(id)?

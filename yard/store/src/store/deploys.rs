@@ -82,8 +82,10 @@ pub struct Deploy {
     pub started_at: Timestamp,
     /// When the updater's result file said the build is kept.
     pub confirmed_at: Option<Timestamp>,
-    /// The hosts `--without` left out.
+    /// The hosts left out: those `--without` named and those asleep.
     pub without: Vec<String>,
+    /// Those of `without` left out because their rented machine sleeps.
+    pub asleep: Vec<String>,
     /// When the step began; `None` in the first one.
     pub step_at: Option<Timestamp>,
     /// When the drain began.
@@ -307,7 +309,7 @@ impl Store {
                 &format!(
                     "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome,
                             without, step_at, drained_at, ending, told_at, rollback,
-                            schema_before, own_repo
+                            schema_before, own_repo, asleep
                      FROM deploys WHERE {wanted} ORDER BY id DESC LIMIT 1"
                 ),
                 [],
@@ -323,6 +325,7 @@ impl Store {
                     let caps: String = row.get(4)?;
                     let without: String = row.get(8)?;
                     let ending: Option<String> = row.get(11)?;
+                    let asleep: String = row.get(16)?;
                     let at = |index| -> rusqlite::Result<Option<Timestamp>> {
                         Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
                     };
@@ -338,6 +341,8 @@ impl Store {
                         confirmed_at: at(6)?,
                         without: serde_json::from_str(&without)
                             .map_err(|error| text(8, error.to_string()))?,
+                        asleep: serde_json::from_str(&asleep)
+                            .map_err(|error| text(16, error.to_string()))?,
                         step_at: at(9)?,
                         drained_at: at(10)?,
                         ending: ending.as_deref().and_then(Ending::parse),
@@ -350,6 +355,33 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// Leave `hosts` out of running deploy `id`, since their machines sleep:
+    /// one it left out already stays as it was. `false`, and nothing recorded,
+    /// when it does not run or none is new.
+    pub fn leave_out_asleep(&self, id: i64, hosts: &[String]) -> Result<bool, StoreError> {
+        self.atomically(|| {
+            let Some(mut deploy) = self.deploy()?.filter(|deploy| deploy.id == id) else {
+                return Ok(false);
+            };
+            let mut new = hosts.to_vec();
+            new.retain(|host| !deploy.without.contains(host));
+            if new.is_empty() {
+                return Ok(false);
+            }
+            deploy.without.extend(new.iter().cloned());
+            deploy.asleep.extend(new);
+            self.conn.execute(
+                "UPDATE deploys SET without = ?2, asleep = ?3 WHERE id = ?1",
+                params![
+                    id,
+                    serde_json::to_string(&deploy.without)?,
+                    serde_json::to_string(&deploy.asleep)?
+                ],
+            )?;
+            Ok(true)
+        })
     }
 
     /// Record that running deploy `id` starts `step`. `false`, and nothing

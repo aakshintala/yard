@@ -1,4 +1,5 @@
 //! Token authority across dispatcher parks and stops. Edit for these scenarios.
+use crate::store::testing::TicketEvents;
 use crate::store::testing::store;
 use crate::store::{NewToken, Store};
 use crate::types::TicketId;

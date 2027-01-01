@@ -90,6 +90,7 @@ fn a_ruling_after_the_churn_alert_closes_it_before_activation() {
     ] {
         watched.store.append_event(id, name, &json!({})).unwrap();
     }
+    watched.fake.advance(Duration::from_secs(5 * 60));
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("churn:{id}")));
     watched
@@ -175,6 +176,7 @@ fn red_main_merge_does_not_invalidate_a_note() {
         .store
         .append_event(id, "wait_ci.merged_main", &json!({"commit":"c4"}))
         .unwrap();
+    watched.fake.advance(Duration::from_secs(5 * 60));
     watched.dispatcher.watch_now().unwrap();
     assert!(!watched.open().contains(&format!("churn:{id}")));
 }
@@ -198,12 +200,12 @@ fn a_roles_note_acknowledges_only_churn_before_the_note() {
         .store
         .note(id, "coordinator", "These merges are expected", None)
         .unwrap();
-    watched.tick_after(0);
+    watched.tick_after(5);
     assert!(watched.alerts().is_empty());
     watched
         .store
         .append_event(id, "merge.repair_started", &json!({}))
         .unwrap();
-    watched.tick_after(2);
+    watched.tick_after(5);
     assert_eq!(watched.alerts().len(), 1);
 }

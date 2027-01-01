@@ -283,13 +283,7 @@ pub(in crate::service::console) fn close(store: &Store, id: &str, body: &[u8]) -
     if input.reason == "duplicate" && into.is_none() {
         return Err(Refusal::new(400, "A duplicate needs into"));
     }
-    let rows = store.events(ticket.id)?;
-    let events = rows
-        .iter()
-        .map(Event::from_row)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| Refusal::new(500, e.to_string()))?;
-    let facts = crate::conductor::Facts::fold(&events);
+    let facts = crate::store::event_read::strict_facts(store, ticket.id)?;
     if facts.close_reason.is_some() {
         return reply(store, ticket.id, "No changes");
     }

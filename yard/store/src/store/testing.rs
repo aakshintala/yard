@@ -25,6 +25,41 @@ use crate::values::ids::{TicketId, Timestamp};
 
 pub const REPO: &str = "example/widgets";
 
+/// Full folds for reference assertions in tests, not application readers.
+pub trait FactsFold {
+    fn fold(events: &[crate::values::event::Event]) -> Self;
+}
+
+impl FactsFold for crate::values::position::Facts {
+    fn fold(events: &[crate::values::event::Event]) -> Self {
+        let mut state = crate::values::position::EventState::default();
+        for event in events {
+            state.advance(event);
+        }
+        state.facts
+    }
+}
+
+/// Place a ticket from a complete reference history in a test.
+pub fn position(
+    shape: crate::values::position::Shape,
+    events: &[crate::values::event::Event],
+    pr: Option<&crate::values::github::PrRead>,
+) -> crate::values::position::Derived {
+    crate::values::position::place(shape, &crate::values::position::Facts::fold(events), pr)
+}
+
+/// Full ticket histories for reference assertions in tests, not application readers.
+pub trait TicketEvents {
+    fn events(&self, ticket: TicketId) -> Result<Vec<super::EventRow>, super::StoreError>;
+}
+
+impl TicketEvents for Store {
+    fn events(&self, ticket: TicketId) -> Result<Vec<super::EventRow>, super::StoreError> {
+        Store::events(self, ticket)
+    }
+}
+
 pub trait StoreTestEnd {
     fn end_job_with_form(
         &self,

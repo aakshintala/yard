@@ -18,6 +18,7 @@ use crate::store::machines::{RentedMachine, utc_date};
 use crate::store::{KeepItem, NewPost, OWNER, PostKind, Store, StoreError, WIP_FAILED, WIP_SAVED};
 use crate::types::TicketId;
 
+use super::cost::{self, Money};
 use super::pass::idle::start_was_refused;
 use super::{Change, NewYes, Request, new_yes};
 
@@ -317,8 +318,10 @@ impl Asks<'_> {
     /// One line on `ticket`'s work that deleting its machine would lose: read
     /// now when the machine answers, else from what yard last knew.
     fn lost_with(&self, ticket: TicketId, connected: bool) -> Result<String, StoreError> {
-        let events = self.store.events(ticket)?;
-        let last = |name: &str| events.iter().rev().find(|event| event.name == name);
+        let events = self
+            .store
+            .newest_named(ticket, &[WIP_SAVED, WIP_FAILED], i64::MAX)?;
+        let last = |name: &str| events.iter().find(|event| event.name == name);
         let (saved, failed) = (last(WIP_SAVED), last(WIP_FAILED));
         let save_failed = match (saved, failed) {
             (Some(saved), Some(failed)) => failed.seq > saved.seq,
@@ -390,7 +393,7 @@ impl Asks<'_> {
                 .and_then(|host| host.rented.as_ref())
                 .map(|rented| rented.monthly_limit_usd.0);
             rows.push(match live.iter().find(|machine| machine.host == host) {
-                Some(machine) => self.row(machine, configured)?,
+                Some(machine) => self.row(machine)?,
                 None => [
                     shown_host(host).to_string(),
                     "-".into(),
@@ -416,11 +419,7 @@ impl Asks<'_> {
         Ok(output(value.into(), text))
     }
 
-    fn row(
-        &self,
-        machine: &RentedMachine,
-        configured: Option<f64>,
-    ) -> Result<[String; 7], CliError> {
+    fn row(&self, machine: &RentedMachine) -> Result<[String; 7], CliError> {
         // A run that has not ended is clipped to `until`, one past now.
         let until = self.now + 1;
         let last = self
@@ -449,7 +448,7 @@ impl Asks<'_> {
                 }),
             None => "-".into(),
         };
-        let limit = configured.map_or(machine.monthly_limit, |now| now.min(machine.monthly_limit));
+        let limit = cost::limit(self.config, machine);
         Ok([
             shown_host(&machine.host).to_string(),
             machine.wanted.clone(),
@@ -464,25 +463,12 @@ impl Asks<'_> {
     /// This UTC month's spend: the higher of yard's own count and the
     /// service's figure.
     fn spent(&self, machine: &RentedMachine) -> Result<f64, CliError> {
-        let today = utc_date(self.now);
-        let day: i64 = today[8..].parse().unwrap_or(1);
-        let from = (self.now.div_euclid(DAY_MS) - (day - 1)) * DAY_MS;
-        let mut own = match machine.service_id {
-            Some(_) => machine.storage_price,
-            None => 0.0,
-        };
-        for run in self
-            .store
-            .machine_runs_between(machine.id, from, self.now)?
-        {
-            let up = run.ended_at.unwrap_or(self.now) - run.started_at;
-            own += up as f64 / 3_600_000.0 * run.hourly_price;
+        if machine.service_id.is_none() {
+            return Ok(0.0);
         }
-        let service = self
-            .store
-            .machine_cost(machine.id, &today[..7])?
-            .and_then(|cost| cost.service_cost);
-        Ok(service.map_or(own, |service| service.max(own)))
+        let watch = self.store.machine_watch(machine.id)?;
+        let money = Money::of(self.store, self.config, machine, &watch, self.now)?;
+        Ok(money.spent())
     }
 }
 

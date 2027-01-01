@@ -62,6 +62,8 @@ pub use decision_life::{
     Withheld, recorder_only_note,
 };
 mod decisions;
+mod host_hours;
+pub use host_hours::LastClosed;
 mod host_label;
 mod host_placement;
 pub use host_label::HostAsk;
@@ -303,9 +305,9 @@ pub use builds::{Pair, RepoHostBuilds};
 pub use claims::blocker_allows_pass;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
-    CiEnd, Commitment, CommitmentState, Counts, ReleaseTarget, ReleaseWait, TEXT_MAX_BYTES,
-    TRIGGER_FORMS, Trigger, YARDD, age_words, days_from_civil, format_at, format_stamp, parse_at,
-    parse_day, parse_stamp, stamp_before,
+    CLOSED_BY_READ, CiEnd, Commitment, CommitmentState, Counts, ReleaseTarget, ReleaseWait,
+    TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words, days_from_civil, format_at,
+    format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use conditions::WaitStat;

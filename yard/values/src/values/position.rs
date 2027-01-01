@@ -5,6 +5,7 @@
 //!
 //! Edit it for: Where a ticket is.
 
+#[cfg(test)]
 use super::event::Event;
 use super::pipeline::{Brief, NodeType, Pipeline};
 use super::rounds::{Limit, Rounds};
@@ -111,11 +112,12 @@ impl Shape {
 
 /// The current position of a ticket: its event record plus a read of its PR.
 /// Pass `None` for `pr` while no PR is open.
+#[cfg(test)]
 pub fn position(shape: Shape, events: &[Event], pr: Option<&PrRead>) -> Derived {
     place(shape, &Facts::fold(events), pr)
 }
 
-/// [`position`] for a caller that already folded the record.
+/// Place a ticket from facts already derived from its record.
 pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     let mut rounds = Rounds::during(shape.round(facts));
     let state = match pr {

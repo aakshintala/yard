@@ -2,6 +2,7 @@
 //! slices of half the lease and renews its claim between them.
 
 use crate::hermetic;
+use yard::store::testing::TicketEvents;
 
 use std::cell::Cell;
 use std::sync::Arc;

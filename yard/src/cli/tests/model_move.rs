@@ -99,12 +99,32 @@ fn move_to(world: &World, model: &str) -> Result<Output, String> {
     world.yard(&args).map_err(|error| error.to_string())
 }
 
+/// The same move, with a ruling given instead of a reason.
+fn move_ruled(world: &World, model: &str) -> Result<Output, String> {
+    let args = [
+        "unpark", "t-1", "--model", model, "--by", "surveyor", "--ruling", "go on",
+    ];
+    world.yard(&args).map_err(|error| error.to_string())
+}
+
 /// A refused move names its rule and writes nothing.
 fn refused(world: &World, model: &str, rule: &str) {
+    refused_by(world, move_to, model, rule);
+}
+
+/// [`refused`] for the move `mover` makes.
+fn refused_by(
+    world: &World,
+    mover: fn(&World, &str) -> Result<Output, String>,
+    model: &str,
+    rule: &str,
+) {
     let before = world.store.events(TicketId(1)).unwrap().len();
-    let error = move_to(world, model).unwrap_err();
+    let decisions = world.store.decisions(TicketId(1)).unwrap().len();
+    let error = mover(world, model).unwrap_err();
     assert!(error.contains(rule), "{error}");
     assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), decisions);
 }
 
 #[test]
@@ -146,11 +166,16 @@ fn a_review_is_refused_an_entry_of_the_builds_family() {
     let mut world = world;
     let like = world.config.models.review.get(Tier::Normal)[0].clone();
     world.config.models.review = step(&[like.clone(), entry(&like, "model-a", "family-a")]);
+    // The refusal names the entries of the list that would run.
+    let works = format!("the entries that would work: {}", like.recorded());
     refused(
         &world,
         "model-a",
         "the family rule: model-a is of family family-a",
     );
+    refused(&world, "model-a", &works);
+    // With a ruling the same refusal holds, and nothing is written.
+    refused_by(&world, move_ruled, "model-a", &works);
 }
 
 /// Under `prefer_different` a role may pin a review to an entry of the
@@ -252,6 +277,99 @@ fn a_pinned_step_whose_provider_is_out_waits_and_runs_on_no_other_entry() {
     );
     assert_eq!(world.jobs.started().len(), started);
     assert_eq!(picks(&world).len(), 1);
+}
+
+/// A ruled move pins the model and records the ruling as a role decision in
+/// the same `unparked` event, which the next job's brief carries.
+#[test]
+fn a_ruled_move_pins_the_model_and_records_the_ruling_in_one_event() {
+    let world = parked_on_fix("model-ruled-pin");
+    let before = world.store.decisions(TicketId(1)).unwrap().len();
+    move_ruled(&world, "model-a").unwrap();
+    let decisions = world.store.decisions(TicketId(1)).unwrap();
+    assert_eq!(decisions.len(), before + 1);
+    let decision = decisions.last().unwrap();
+    assert_eq!(decision.kind, crate::store::DecisionKind::Role);
+    assert_eq!(decision.text, "go on");
+    let row = world.store.events(TicketId(1)).unwrap().pop().unwrap();
+    assert_eq!(row.name, "unparked");
+    assert_eq!(row.payload["ruling"], decision.name());
+    assert_eq!(row.payload["by"], "surveyor");
+    assert_eq!(
+        row.payload["step"],
+        serde_json::to_value(JobKind::Fix).unwrap()
+    );
+    assert_eq!(row.payload["model"], "model-a");
+    let pin = world.store.model_pin(TicketId(1), JobKind::Fix).unwrap();
+    assert_eq!(
+        pin,
+        Some(ModelPin {
+            model: "model-a".to_string(),
+            by: "surveyor".to_string(),
+        })
+    );
+}
+
+/// A ruled move to an entry off the parked step's list is refused with the
+/// entries allowed, and writes no event and no decision.
+#[test]
+fn a_ruled_move_off_the_parked_list_is_refused() {
+    let world = parked_on_fix("model-ruled-list");
+    refused_by(
+        &world,
+        move_ruled,
+        "model-z",
+        "the list rule: model-z is on no tier's fix list, which holds model-a, model-c",
+    );
+    refused_by(
+        &world,
+        move_ruled,
+        "model-b",
+        "the list rule: model-b is on no tier's fix list, which holds model-a, model-c",
+    );
+}
+
+/// `--ruling-file` gives the same move as `--ruling`: the file's text, trimmed,
+/// is the decision, and the model is pinned in the same event.
+#[test]
+fn a_ruled_move_takes_its_ruling_from_a_file() {
+    let world = parked_on_fix("model-ruled-file");
+    let path = crate::testing::temp_path("model-ruled-file-ruling.txt");
+    std::fs::write(&path, "  use the stronger model\n").unwrap();
+    let path_text = path.to_str().unwrap().to_string();
+    let args = [
+        "unpark",
+        "t-1",
+        "--model",
+        "model-a",
+        "--by",
+        "surveyor",
+        "--ruling-file",
+        path_text.as_str(),
+    ];
+    let before = world.store.decisions(TicketId(1)).unwrap().len();
+    world.yard(&args).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let decisions = world.store.decisions(TicketId(1)).unwrap();
+    assert_eq!(decisions.len(), before + 1);
+    assert_eq!(decisions.last().unwrap().text, "use the stronger model");
+    let row = world.store.events(TicketId(1)).unwrap().pop().unwrap();
+    assert_eq!(row.payload["model"], "model-a");
+    assert_eq!(row.payload["ruling"], decisions.last().unwrap().name());
+}
+
+/// A ruled move to a fix entry of the build's family is refused while
+/// another family's entry is usable, and writes nothing.
+#[test]
+fn a_ruled_fix_move_across_the_build_family_is_refused() {
+    let world = parked_on_fix_of("model-ruled-fix-family", Some("family-a"));
+    refused_by(
+        &world,
+        move_ruled,
+        "model-c",
+        "the family rule: model-c is of family family-c, but the build is of family family-a",
+    );
+    move_ruled(&world, "model-a").unwrap();
 }
 
 /// A runner list for `list`, by the live runner's own entry type.

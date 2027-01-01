@@ -25,6 +25,32 @@ pub(super) fn ruling_given(
     )))
 }
 
+/// The ruling `--ruling` or `--ruling-file` gives, trimmed: at most
+/// `NOTE_MAX` characters as given, and not blank. `None` when neither is
+/// given.
+pub(super) fn ruling_text(
+    ruling: Option<&str>,
+    file: Option<&Path>,
+    stdin: &mut dyn Read,
+) -> Result<Option<String>, CliError> {
+    let text = match (ruling, file) {
+        (Some(ruling), _) => ruling.to_string(),
+        (None, Some(path)) => read_text(path, stdin)?,
+        (None, None) => return Ok(None),
+    };
+    // The limit is on the text as given, whitespace included.
+    if text.chars().count() > NOTE_MAX {
+        return Err(CliError::Service(format!(
+            "the ruling is over {NOTE_MAX} characters"
+        )));
+    }
+    let ruling = text.trim();
+    if ruling.is_empty() {
+        return Err(CliError::Service("the ruling is blank".to_string()));
+    }
+    Ok(Some(ruling.to_string()))
+}
+
 pub(super) fn unpark_command(
     command: &Command,
     store: &Store,
@@ -278,30 +304,8 @@ pub(super) fn settle_command(
                 left.then_some("an open finding is left")
             }
             ParkReason::FindingStuck | ParkReason::SpecGap => {
-                let kept_state = match store.kept(*ticket) {
-                    Ok(kept) => match kept.state {
-                        Ok(state) => Some(state),
-                        Err(crate::store::StoreError::BadEvent { .. }) => None,
-                        Err(error) => return Err(error.to_string()),
-                    },
-                    Err(crate::store::StoreError::StateNotReady { .. }) => None,
-                    Err(error) => return Err(error.to_string()),
-                };
-                let mut state = match kept_state {
-                    Some(state) => state,
-                    None => {
-                        // Match the previous lenient interpretation for a ticket
-                        // whose projection cannot be read.
-                        let mut state = crate::ticket_state::position::EventState::default();
-                        for row in store.events(*ticket).map_err(|error| error.to_string())? {
-                            state.advance(&Event::from_row(&row).unwrap_or(Event::Other {
-                                name: row.name,
-                                payload: row.payload,
-                            }));
-                        }
-                        state
-                    }
-                };
+                let mut state = crate::store::event_read::settle_state(store, *ticket)
+                    .map_err(|error| error.to_string())?;
                 state.advance(&settle);
                 let facts = state.facts;
                 if report.reason == ParkReason::SpecGap {
@@ -626,19 +630,14 @@ pub(crate) fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     }
     let ruled = ruling.is_some() || ruling_file.is_some();
     let proof = ci_job.is_some() || *waive_proof;
-    // A socket request skips clap: `--model` is a bare unpark's alone.
+    // A socket request skips clap: `--model` takes a ruling, and no other
+    // decision's flag.
     if model.is_some()
-        && (*overrides
-            || ruled
-            || doc.is_some()
-            || body.is_some()
-            || *not_a_gap
-            || proof
-            || *recheck)
+        && (*overrides || doc.is_some() || body.is_some() || *not_a_gap || proof || *recheck)
     {
         return Err(CliError::Usage(
-            "--model takes no --override, --ruling, --ruling-file, --doc, --body, --not-a-gap, \
-             --ci-job, --waive-proof or --recheck"
+            "--model takes no --override, --doc, --body, --not-a-gap, --ci-job, --waive-proof \
+             or --recheck"
                 .to_string(),
         ));
     }

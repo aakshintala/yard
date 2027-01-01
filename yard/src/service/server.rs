@@ -11,6 +11,8 @@
 
 use crate::StoreConfig;
 use crate::ports::github::reader::reading;
+#[cfg(test)]
+use crate::store::testing::TicketEvents;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -928,9 +930,9 @@ impl Server {
                 file.as_deref(),
                 &self.shared.tokens,
             ),
-            Command::Gh(_) => {
+            Command::Gh(args) => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-                status::gh_record(&store, caller, &request.stdin)
+                status::gh_record(&store, caller, &args.repo, &request.stdin)
             }
             Command::Run(_) => self.run_command(&request.command),
             Command::Adopt(args) => adopted(

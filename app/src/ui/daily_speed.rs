@@ -11,6 +11,13 @@ use std::time::{Duration, Instant, SystemTime};
 use super::{Screen, State, channel, home, signin, system, thread};
 use crate::speed::{Days, Report, Timing};
 
+#[cfg(any(target_os = "ios", test))]
+mod ios;
+#[cfg(any(target_os = "ios", test))]
+use ios::flush;
+#[cfg(any(target_os = "ios", test))]
+pub(super) use ios::{Frames, capture};
+
 /// Longer than this is a machine that slept or a read that waited for a connection.
 const LONGEST: Duration = Duration::from_secs(60);
 /// A longer gap between two scrolling frames is a finger held still, not a slow frame.
@@ -163,14 +170,17 @@ impl Tracker {
     }
 
     fn timing(&mut self, st: &State, kind: Timing, took: Duration) {
+        self.timing_day(&today(st), kind, took);
+    }
+
+    fn timing_day(&mut self, day: &str, kind: Timing, took: Duration) {
         if took > LONGEST {
             return;
         }
-        let day = today(st);
         // To a tenth of a millisecond, which also keeps the saved samples short.
         let ms = (took.as_secs_f64() * 10_000.0).round() / 10.0;
-        self.days.timing(&day, kind, ms);
-        self.days.versions(&day, &self.app, &self.system);
+        self.days.timing(day, kind, ms);
+        self.days.versions(day, &self.app, &self.system);
         self.dirty = true;
     }
 
@@ -214,7 +224,11 @@ impl Tracker {
 
     /// Counts a frame when the list moved in it and in the one before.
     fn scrolled(&mut self, st: &State, clock: Instant) {
-        let Some(now) = position(st) else {
+        self.scroll_at(position(st), || today(st), clock);
+    }
+
+    fn scroll_at(&mut self, position: Option<f32>, day: impl FnOnce() -> String, clock: Instant) {
+        let Some(now) = position else {
             self.scroll = None;
             return;
         };
@@ -227,7 +241,7 @@ impl Tracker {
         if let Some(gap) = moved.map(|at| clock.saturating_duration_since(at))
             && gap <= PAUSE
         {
-            let day = today(st);
+            let day = day();
             self.days.scroll_frame(&day, gap.as_secs_f64() * 1000.0);
             self.days.versions(&day, &self.app, &self.system);
             self.dirty = true;
@@ -244,6 +258,8 @@ impl Tracker {
 
 /// A frame begins.
 pub(super) fn frame(st: &mut State) {
+    #[cfg(any(target_os = "ios", test))]
+    flush(st);
     if let Some(t) = &mut st.speed {
         t.get_mut().began = Instant::now();
     }
@@ -256,8 +272,21 @@ pub(super) fn drawn(st: &State) {
     }
 }
 
+/// On iOS Rune calls this after the first frame actually drawn.
+#[cfg(any(target_os = "ios", test))]
+pub(super) fn ios_ready(st: &State, wall: SystemTime, clock: Instant) {
+    if let Some(t) = &st.speed {
+        t.borrow_mut().drawn(st, wall, clock);
+    }
+    if let Some(frames) = &st.speed_frames {
+        frames.borrow_mut().ready = true;
+    }
+}
+
 /// The app went off screen, where iOS may end it with no further word.
 pub(super) fn hidden(st: &mut State) {
+    #[cfg(any(target_os = "ios", test))]
+    flush(st);
     if let Some(t) = &mut st.speed {
         t.get_mut().gone();
     }
@@ -281,6 +310,8 @@ pub(super) fn reported(st: &mut State, reports: &[Report]) {
 
 /// Saves what is new. One that fails is tried again at the next save.
 pub(super) fn save(st: &mut State) {
+    #[cfg(any(target_os = "ios", test))]
+    flush(st);
     if let Some(t) = st.speed.as_mut().map(RefCell::get_mut)
         && t.dirty
     {

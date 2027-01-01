@@ -1,5 +1,5 @@
-//! Timing for the inspection-only viewer. `on_frame_drawn` is submission-side, not scanout.
-//! A poll requests the next scroll position; only drawn callbacks contribute intervals.
+//! Timing for the inspection-only viewer: Mac submission callbacks and iOS frame polls.
+//! Neither signal verifies on-screen presentation.
 
 use std::time::Instant;
 
@@ -15,6 +15,8 @@ pub(super) struct Measure {
     intervals: Vec<Value>,
     disturbed: bool,
     done: bool,
+    #[cfg(any(target_os = "ios", test))]
+    ready: bool,
     pub target: Option<f32>,
 }
 
@@ -30,6 +32,8 @@ impl Measure {
             intervals: Vec::new(),
             disturbed: false,
             done: false,
+            #[cfg(any(target_os = "ios", test))]
+            ready: false,
             target: None,
         }
     }
@@ -50,6 +54,68 @@ impl Measure {
         target
     }
 
+    #[cfg(target_os = "ios")]
+    pub fn ready(&mut self) {
+        let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        for line in self.ready_at(ms) {
+            eprintln!("yard-page-measure {line}");
+        }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn ready_at(&mut self, ms: f64) -> Vec<Value> {
+        if self.ready || self.done {
+            return Vec::new();
+        }
+        self.ready = true;
+        if !self.scrolling {
+            self.done = true;
+        }
+        vec![json!({"event": "first_draw", "ms": ms, "signal": "ui_frame_poll"})]
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn poll_frame(&mut self, pos: ScrollPos) {
+        let ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        for line in self.poll_frame_at(ms, pos) {
+            eprintln!("yard-page-measure {line}");
+        }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn poll_frame_at(&mut self, ms: f64, pos: ScrollPos) -> Vec<Value> {
+        if !self.ready || self.done || pos.max[1] <= 0.0 || pos.viewport[1] <= 0.0 {
+            return Vec::new();
+        }
+        let offset = pos.offset[1];
+        if let Some(previous) = self.previous_offset {
+            if (offset - previous).abs() <= 0.5 {
+                self.target = self.requested;
+                return Vec::new();
+            }
+            if self
+                .requested
+                .is_none_or(|target| (offset - target).abs() > 0.5)
+            {
+                self.disturbed = true;
+            } else if let Some(previous_ms) = self.previous_ms {
+                self.intervals
+                    .push(json!({"ms": ms - previous_ms, "offset": offset}));
+            }
+        }
+        self.previous_ms = Some(ms);
+        self.previous_offset = Some(offset);
+        if offset >= pos.max[1] - 0.5 && !self.intervals.is_empty() {
+            self.done = true;
+            self.target = None;
+            return vec![json!({"event": "scroll", "intervals": self.intervals,
+                "disturbed": self.disturbed, "signal": "ui_frame_poll"})];
+        }
+        self.target = Some((offset + 40.0).min(pos.max[1]));
+        Vec::new()
+    }
+
+    #[cfg(not(target_os = "ios"))]
     pub fn drawn(&mut self, pos: ScrollPos) {
         let ms = self.start.elapsed().as_secs_f64() * 1000.0;
         for line in self.drawn_at(ms, pos) {
@@ -57,6 +123,7 @@ impl Measure {
         }
     }
 
+    #[cfg(any(not(target_os = "ios"), test))]
     fn drawn_at(&mut self, ms: f64, pos: ScrollPos) -> Vec<Value> {
         if self.done {
             return Vec::new();
@@ -150,6 +217,62 @@ mod tests {
         m.drawn_at(32.0, pos);
         pos.offset[1] = 80.0;
         assert_eq!(m.drawn_at(48.0, pos)[0]["disturbed"], true);
+    }
+
+    #[test]
+    fn phone_scroll_completes_without_counting_repeated_offsets() {
+        let mut m = Measure::new(true);
+        let mut pos = ScrollPos::default();
+        pos.max = [0.0, 80.0];
+        pos.viewport = [300.0, 200.0];
+        m.ready_at(1.0);
+        m.poll_frame_at(10.0, pos);
+        assert_eq!(m.take_target(), Some(40.0));
+        m.poll_frame_at(20.0, pos);
+        assert_eq!(m.take_target(), Some(40.0));
+        pos.offset[1] = 40.0;
+        m.poll_frame_at(30.0, pos);
+        assert_eq!(m.take_target(), Some(80.0));
+        pos.offset[1] = 80.0;
+        assert_eq!(
+            m.poll_frame_at(46.0, pos),
+            vec![json!({
+                "event": "scroll", "signal": "ui_frame_poll", "disturbed": false,
+                "intervals": [{"ms": 20.0, "offset": 40.0}, {"ms": 16.0, "offset": 80.0}]
+            })]
+        );
+    }
+
+    #[test]
+    fn phone_polls_count_only_reached_targets_and_mark_foreign_offsets() {
+        let mut m = Measure::new(true);
+        let mut pos = ScrollPos::default();
+        pos.max = [0.0, 120.0];
+        pos.viewport = [300.0, 200.0];
+        assert!(m.poll_frame_at(1.0, pos).is_empty());
+        assert_eq!(m.ready_at(10.0)[0]["signal"], "ui_frame_poll");
+        assert!(m.poll_frame_at(20.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(40.0));
+        assert!(m.poll_frame_at(30.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(40.0));
+        pos.offset[1] = 40.0;
+        assert!(m.poll_frame_at(40.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(80.0));
+        pos.offset[1] = 60.0;
+        assert!(m.poll_frame_at(50.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(100.0));
+        pos.offset[1] = 100.0;
+        assert!(m.poll_frame_at(60.0, pos).is_empty());
+        assert_eq!(m.take_target(), Some(120.0));
+        pos.offset[1] = 120.0;
+        let result = m.poll_frame_at(80.0, pos);
+        assert_eq!(
+            result[0],
+            json!({"event": "scroll", "signal": "ui_frame_poll",
+            "disturbed": true, "intervals": [{"ms": 20.0, "offset": 40.0},
+            {"ms": 10.0, "offset": 100.0}, {"ms": 20.0, "offset": 120.0}]})
+        );
+        assert!(!m.active());
     }
 
     #[test]

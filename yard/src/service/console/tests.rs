@@ -8,6 +8,7 @@ use super::*;
 use crate::config::Config;
 use crate::ports::clock::fake::FakeClock;
 use crate::service::holder;
+use crate::store::testing::TicketEvents;
 use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 

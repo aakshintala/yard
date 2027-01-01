@@ -507,7 +507,7 @@ fn repeated_park_at_alert_role_is_named_on_the_notice_not_alerted() {
             .append_event(id, "wait_ci.merged_main", &json!({}))
             .unwrap();
     }
-    watched.tick_after(2);
+    watched.tick_after(5);
     assert!(watched.open().contains(&key));
 }
 
@@ -1830,7 +1830,7 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
         .store
         .append_event(id, "wait_ci.merged_main_before_rerun", &json!({}))
         .unwrap();
-    watched.tick_after(2);
+    watched.tick_after(5);
     let alerts = watched.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
@@ -1843,6 +1843,45 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
         .unwrap();
     watched.tick_after(2);
     assert!(!watched.open().contains(&churn), "{:?}", watched.open());
+}
+
+/// Recent steps suppress merge churn, including the recheck before a role wakes.
+#[test]
+fn merge_churn_waits_for_quiet_and_rechecks_new_activity() {
+    for name in ["review.done", "check.done", "push.done", "fix.done"] {
+        let (mut watched, _dir) = Watched::new("watch-merge-quiet");
+        let id = ticket(&watched.store, "a", &[]).id;
+        let key = format!("churn:{id}");
+        for _ in 0..3 {
+            watched
+                .store
+                .append_event(id, "wait_ci.merged_main", &json!({}))
+                .unwrap();
+        }
+        watched.store.append_event(id, name, &json!({})).unwrap();
+        watched.fake.advance(Duration::from_secs(1));
+        watched.dispatcher.watch_now().unwrap();
+        assert!(!watched.open().contains(&key), "{name} after 1 second");
+        watched.fake.advance(Duration::from_secs(29));
+        watched.dispatcher.watch_now().unwrap();
+        assert!(!watched.open().contains(&key), "{name} after 30 seconds");
+        watched.fake.advance(Duration::from_secs(269));
+        watched.dispatcher.watch_now().unwrap();
+        assert!(!watched.open().contains(&key), "{name} before five minutes");
+        watched.fake.advance(Duration::from_secs(1));
+        watched.dispatcher.watch_now().unwrap();
+        assert!(watched.open().contains(&key), "{name} after five minutes");
+        assert_eq!(watched.alerts().len(), 1);
+        watched
+            .store
+            .append_event(id, "fix.done", &json!({}))
+            .unwrap();
+        watched.dispatcher.recheck_watch().unwrap();
+        assert!(
+            !watched.open().contains(&key),
+            "new activity closes before activation"
+        );
+    }
 }
 
 #[test]
@@ -1871,7 +1910,7 @@ fn merge_churn_does_not_alert_while_a_job_is_running() {
         )
         .contains(&id)
     );
-    watched.tick_after(0);
+    watched.tick_after(5);
     assert!(
         !watched.open().contains(&format!("churn:{id}")),
         "{:?}",
@@ -1895,7 +1934,7 @@ fn ci_running_suppresses_merges_but_not_repeated_test_failures() {
             .unwrap();
     }
     watched.store.see_checks(id, true).unwrap();
-    watched.tick_after(0);
+    watched.tick_after(5);
     assert!(!watched.open().contains(&format!("churn:{id}")));
     for commit in ["c4", "c5"] {
         watched
@@ -1971,7 +2010,7 @@ fn merge_churn_waits_for_a_running_local_check() {
         .store
         .set_job_handle(check.id, "check-running")
         .unwrap();
-    watched.tick_after(0);
+    watched.tick_after(5);
     assert!(!watched.open().contains(&format!("churn:{id}")));
 }
 
@@ -2067,7 +2106,7 @@ fn adopted_head_invalidates_old_ci_sighting() {
         watched.store.see_checks(id, true).unwrap();
         watched.fake.advance(Duration::from_secs(1));
         watched.store.append_event(id, name, &payload).unwrap();
-        watched.tick_after(0);
+        watched.tick_after(5);
         assert!(watched.open().contains(&format!("churn:{id}")), "{name}");
     }
 }
@@ -2138,7 +2177,7 @@ fn churn_after_a_roles_ruling_newer_than_the_green_head_does_not_alert() {
             None,
         )
         .unwrap();
-    watched.tick_after(2);
+    watched.tick_after(5);
     assert_eq!(
         watched.alerts(),
         Vec::<String>::new(),

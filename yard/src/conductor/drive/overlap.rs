@@ -36,7 +36,7 @@ fn open_overlap(rows: &[EventRow]) -> Option<OpenOverlap> {
         .rev()
         .find(|row| row.name == "merge.overlap_wait" || row.name == "merge.overlap_done")?;
     // A row that does not parse is logged and counted: no open wait read.
-    match crate::conductor::event_read::lenient_one(last)? {
+    match crate::store::event_read::lenient_one(last)? {
         Event::MergeOverlapWait { behind, files } => Some(OpenOverlap {
             behind,
             files,
@@ -67,12 +67,12 @@ pub(crate) fn overlap_stands(
         return Ok(false);
     };
     let me = store.ticket(ticket)?;
-    let mine = crate::conductor::event_read::lenient_facts(store, ticket)?;
+    let mine = crate::store::event_read::lenient_facts(store, ticket)?;
     let passed = config
         .repo_pipelines(&me.repo)
         .for_kind(me.kind)
         .reviews_passed(&mine);
-    let ahead = crate::conductor::event_read::lenient_facts(store, open.behind)?;
+    let ahead = crate::store::event_read::lenient_facts(store, open.behind)?;
     let checks = store.events_named(open.behind, &CHECKS)?;
     Ok(end_reason(store, &open, &ahead, &checks, passed, wait)?.is_none())
 }

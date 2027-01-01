@@ -44,6 +44,8 @@ use view::{cut, posts};
 
 pub(super) use post_link::fade;
 pub(crate) use post_link::open_at;
+#[cfg(any(target_os = "ios", test))]
+pub(super) use seen::drawn as speed_drawn;
 pub(super) use seen::measure_position;
 #[cfg(any(target_os = "macos", test))]
 pub(super) use seen::measure_reveal_all;
@@ -126,7 +128,7 @@ pub(crate) struct Thread {
     /// Mark unread was pressed on this screen, which is being left: it tells no read.
     pub(super) left: bool,
     /// Where the posts' viewport was last laid out, and the content it was laid out with.
-    scroll: Rc<Cell<(ScrollPos, u64)>>,
+    pub(super) scroll: Rc<Cell<(ScrollPos, u64)>>,
     pull_armed: bool,
     pull_busy: bool,
     /// Whether reaching the top may reveal more: not again until the view has left the top,

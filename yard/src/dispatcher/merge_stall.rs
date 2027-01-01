@@ -239,7 +239,7 @@ impl Dispatcher {
         }
         // An approval can land with no pass to see it, so the record's
         // approvals decide the second review, not the wait alone.
-        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        let facts = crate::store::event_read::lenient_facts(&self.store, ticket.id)?;
         Ok(facts.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == facts.pushed.as_ref()
                 && !facts.approvals.iter().any(|(role, head)| {

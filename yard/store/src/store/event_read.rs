@@ -13,7 +13,17 @@ use std::sync::Mutex;
 use crate::store::{EventRow, Store, StoreError};
 use crate::values::ids::TicketId;
 
+use crate::values::position::EventState;
 use crate::values::{Event, Facts};
+
+/// Replay supplied events for storage recovery and historical decisions.
+pub(super) fn replay(events: &[Event]) -> Facts {
+    let mut state = EventState::default();
+    for event in events {
+        state.advance(event);
+    }
+    state.facts
+}
 
 /// The rows dropped since start: how many, and the latest.
 struct Dropped {
@@ -86,17 +96,91 @@ pub fn lenient_one(row: &EventRow) -> Option<Event> {
 pub fn lenient_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreError> {
     match store.facts_at_head(ticket) {
         Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
-            Ok(Facts::fold(&lenient(&store.history(ticket)?)))
+            Ok(replay(&lenient(&store.history(ticket)?)))
         }
         facts => facts,
     }
+}
+
+/// Whole-ticket facts, including every push, with unreadable events logged.
+pub fn lenient_whole_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreError> {
+    match store.facts(ticket) {
+        Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
+            Ok(replay(&lenient(&store.history(ticket)?)))
+        }
+        facts => facts,
+    }
+}
+
+/// The record and strict state for adoption, replayed when kept state is unavailable.
+pub fn adoption_state(
+    store: &Store,
+    ticket: TicketId,
+) -> Result<super::ticket_state::KeptTicket, StoreError> {
+    match store.kept(ticket) {
+        Ok(kept) if kept.state.is_ok() => return Ok(kept),
+        Ok(_) | Err(StoreError::StateNotReady { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let rows = store.events(ticket)?;
+    let seq = rows.last().map_or(0, |row| row.seq);
+    let last_at = rows.last().map(|row| row.at);
+    let record = super::last_record(&rows).cloned();
+    let state = strict(&rows).map(|events| {
+        let mut state = EventState::default();
+        for event in &events {
+            state.advance(event);
+        }
+        state
+    });
+    Ok(super::ticket_state::KeptTicket {
+        seq,
+        last_at,
+        record,
+        state,
+    })
+}
+
+/// The counted state, with strict replay when the projection cannot answer.
+pub fn counted_state(store: &Store, ticket: TicketId) -> Result<EventState, StoreError> {
+    match store.counted_state(ticket) {
+        Ok(state) => return Ok(state),
+        Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let mut state = EventState::default();
+    for row in store.counting(store.events(ticket)?)? {
+        state.advance(&strict_one(&row)?);
+    }
+    Ok(state)
+}
+
+/// State for a settling guard: unparseable events retain their old Other meaning.
+pub fn settle_state(store: &Store, ticket: TicketId) -> Result<EventState, StoreError> {
+    match store.kept(ticket) {
+        Ok(kept) => match kept.state {
+            Ok(state) => return Ok(state),
+            Err(StoreError::BadEvent { .. }) => {}
+            Err(error) => return Err(error),
+        },
+        Err(StoreError::StateNotReady { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    let mut state = EventState::default();
+    for row in store.events(ticket)? {
+        state.advance(&Event::from_row(&row).unwrap_or(Event::Other {
+            name: row.name,
+            payload: row.payload,
+        }));
+    }
+    Ok(state)
 }
 
 /// `ticket`'s whole facts, or the error of its first row that does not
 /// parse: what [`strict`] rows fold to.
 pub fn strict_facts(store: &Store, ticket: TicketId) -> Result<Facts, StoreError> {
     match store.facts(ticket) {
-        Err(StoreError::StateNotReady { .. }) => Ok(Facts::fold(&strict(&store.history(ticket)?)?)),
+        Err(StoreError::StateNotReady { .. }) => Ok(replay(&strict(&store.history(ticket)?)?)),
         facts => facts,
     }
 }
@@ -140,6 +224,38 @@ mod tests {
             matches!(error, StoreError::BadEvent { ticket, seq, .. } if ticket == row.ticket && seq == row.seq)
         );
         assert!(text.contains("claim.done"), "{text}");
+    }
+
+    #[test]
+    fn replay_helpers_keep_strict_guards_and_lenient_settling() {
+        let (store, _clock) = crate::store::testing::store();
+        let bad = bad_row(&store);
+        store
+            .append_event(bad.ticket, "open_pr.done", &serde_json::json!({"pr": 42}))
+            .unwrap();
+
+        assert!(
+            matches!(counted_state(&store, bad.ticket), Err(StoreError::BadEvent { seq, .. }) if seq == bad.seq)
+        );
+        let adoption = adoption_state(&store, bad.ticket).unwrap();
+        assert!(matches!(adoption.state, Err(StoreError::BadEvent { seq, .. }) if seq == bad.seq));
+        assert_eq!(
+            settle_state(&store, bad.ticket)
+                .unwrap()
+                .facts
+                .pr
+                .unwrap()
+                .0,
+            42
+        );
+        assert_eq!(
+            lenient_whole_facts(&store, bad.ticket)
+                .unwrap()
+                .pr
+                .unwrap()
+                .0,
+            42
+        );
     }
 
     /// A bad row is left out, counted and shown in the status line.

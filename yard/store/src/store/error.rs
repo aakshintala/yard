@@ -224,6 +224,10 @@ pub enum StoreError {
     NotFired(String),
     #[error("the text is blank")]
     BlankCommitmentText,
+    #[error(
+        "\"its role read it\" is the text yard writes when a read closes a commitment; say how this one was finished"
+    )]
+    ReservedCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
     CommitmentTextTooLong(usize),
     #[error("commitment C-{0} does not exist")]

@@ -437,6 +437,7 @@ fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::testing::TicketEvents;
     use std::path::Path;
     use std::sync::Arc;
 

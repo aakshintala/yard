@@ -20,7 +20,7 @@
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
 //! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
-//! | `churn:<ticket>` | repeated parks other than workflow edits or a park held by the alert's sole role, 3 main merges or repairs since its last green head, or a test failing on three successive heads | `[alerts] churn`, unset: the same |
+//! | `churn:<ticket>` | repeated parks other than workflow edits or a park held by the alert's sole role, 3 main merges or repairs since its last green head with no work running and no event for five minutes, or a test failing on three successive heads | `[alerts] churn`, unset: the same |
 //! | `build-blockage:<host>` | the same commands fill the host's build slots for two hours | the chief, or `[alerts] idle` when no chief is configured |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `session-log:<role>` | ended sessions missing a whole log after 15 minutes, within 24 hours | `[alerts] yardd`, else `[alerts] host` |
