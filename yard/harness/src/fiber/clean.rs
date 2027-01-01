@@ -30,8 +30,9 @@ const HOME_DIRS: [&str; 9] = [
 ];
 /// Session state in `projects/<key>`. Its rules, settings and instructions
 /// are not on the list.
-const PROJECT_FILES: [&str; 3] = ["history.jsonl", "legacy-key", "protected-paths"];
-const PROJECT_DIRS: [&str; 2] = ["sessions", "worktrees"];
+const PROJECT_FILES: [&str; 2] = ["history.jsonl", "legacy-key"];
+const PROJECT_DIRS: [&str; 3] = ["sessions", "worktrees", "protected-paths"];
+const PROTECTED_FILES: [&str; 3] = ["active.lock", "baseline.json", "baseline.lock"];
 /// A provider extension's own parts; `skills` and `prompts` would add to
 /// what the session is told.
 const EXTENSION_FILES: [&str; 2] = ["extension.json", ".fiber.json"];
@@ -137,11 +138,15 @@ fn projects(path: &Path) -> Result<(), String> {
     if kind(path)?.is_none() {
         return Ok(());
     }
-    for (_, project, kind) in entries(path)? {
-        if !kind.is_dir() {
+    for (_, project, project_kind) in entries(path)? {
+        if !project_kind.is_dir() {
             return Err(not_allowed(&project));
         }
         only(&project, &PROJECT_FILES, &PROJECT_DIRS)?;
+        let protected = project.join("protected-paths");
+        if kind(&protected)?.is_some() {
+            only(&protected, &PROTECTED_FILES, &[])?;
+        }
     }
     Ok(())
 }
@@ -368,6 +373,20 @@ mod tests {
         let link = home.0.join(".fiber/logs");
         std::os::unix::fs::symlink("/tmp", &link).unwrap();
         assert_eq!(home.refusal(), not_allowed(&link));
+    }
+
+    #[test]
+    fn fiber_protected_paths_folder_is_accepted() {
+        let home = Home::new("protected-paths");
+        for file in ["active.lock", "baseline.json", "baseline.lock"] {
+            home.write(&format!(".fiber/projects/p/protected-paths/{file}"), "");
+        }
+        assert_eq!(check(&home.0, MODEL), Ok(()));
+        home.write(".fiber/projects/p/protected-paths/unexpected", "");
+        assert_eq!(
+            home.refusal(),
+            not_allowed(&home.0.join(".fiber/projects/p/protected-paths/unexpected"))
+        );
     }
 
     #[test]
