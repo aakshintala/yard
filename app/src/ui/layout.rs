@@ -188,7 +188,13 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     system_panel::layer(st, &k, cx, &mut layer);
     thread::subscribers::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
-    pages::layer(st, &k, cx.window_size(), &mut layer);
+    pages::layer(
+        st,
+        &k,
+        cx.window_size(),
+        [top, right, bottom, left],
+        &mut layer,
+    );
     rune_kit::root(body, layer)
 }
 

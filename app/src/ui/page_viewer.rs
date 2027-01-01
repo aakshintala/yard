@@ -156,7 +156,9 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
                 let get = getter(move |s: &Viewer| page(s, i));
                 let get_mut = getter_mut(move |s: &mut Viewer| page_mut(s, i));
                 body = body.child(PageView::view(s, get, get_mut, &k, width, s.zone, None));
-                if let Some(full) = PageView::full_screen(s, get, get_mut, &k, (w, h)) {
+                if let Some(full) =
+                    PageView::full_screen(s, get, get_mut, &k, (w, h), [top, right, bottom, left])
+                {
                     layers.push(full);
                 }
             }

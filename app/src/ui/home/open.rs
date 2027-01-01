@@ -68,7 +68,6 @@ pub(in crate::ui) fn open_kept(st: &mut State) -> bool {
         return false;
     }
     let kept = crate::prefs::get::<String>(&st.prefs, PLACE).unwrap_or_default();
-    let phone = st.device.phone;
     let Some(home) = find(st) else { return false };
     let Read::Ready(lists) = &home.read else {
         return false;
@@ -82,7 +81,7 @@ pub(in crate::ui) fn open_kept(st: &mut State) -> bool {
     }
     home.opened = true;
     let nav = &lists.nav;
-    let pages = nav.pages && !phone;
+    let pages = nav.pages;
     let general = Place::Channel(Channel::General, "General".into());
     let place = match kept.split_once(':') {
         Some(("work", slug)) => nav

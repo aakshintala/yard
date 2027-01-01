@@ -145,6 +145,7 @@ impl PageView {
         get_mut: G,
         k: &Kit,
         size: (f32, f32),
+        safe: [f32; 4],
     ) -> Option<El>
     where
         F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
@@ -153,7 +154,7 @@ impl PageView {
         let view = get(s);
         let (nodes, edges) = graph::find(&view.page.parts, &view.root, view.full.as_deref()?)?;
         Some(graph::full_screen(
-            nodes, edges, &view.zoom, get_mut, k, size,
+            nodes, edges, &view.zoom, get_mut, k, size, safe,
         ))
     }
 
