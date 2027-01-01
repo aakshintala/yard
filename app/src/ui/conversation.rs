@@ -157,7 +157,7 @@ pub(crate) fn recipients(
     let informed: Vec<_> = fyi.iter().map(|n| label(n)).collect();
     let mut words = Vec::new();
     if !names.is_empty() {
-        words.push(format!("to {}", names.join(", ")));
+        words.push(format!("@ {}", names.join(", ")));
     }
     if !informed.is_empty() {
         words.push(format!("fyi {}", informed.join(", ")));

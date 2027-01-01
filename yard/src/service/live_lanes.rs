@@ -941,7 +941,7 @@ pub(super) fn known(config: &Config, host: &str) -> Result<(), PortError> {
 /// none. A store that cannot be opened, or a token that cannot be issued, is
 /// an error, so the launch it was for does not start without one.
 pub(crate) fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
-    let (config, tokens) = (config.clone(), tokens.clone());
+    let (config, tokens) = (crate::config::shared_copy(config), tokens.clone());
     Arc::new(move |ticket| {
         let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
             PortError::Failed {
@@ -957,7 +957,7 @@ pub(crate) fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken
 pub(crate) fn reopen_count_from(
     config: &Config,
 ) -> Arc<dyn Fn(TicketId) -> Result<u64, PortError> + Send + Sync> {
-    let config = config.clone();
+    let config = crate::config::shared_copy(config);
     Arc::new(move |ticket| {
         let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
             PortError::Failed {
@@ -1171,7 +1171,7 @@ impl LiveLanes {
         let file = self.config.get();
         let store = self.pass_store(&file, shared)?;
         let repo = store.ticket(ticket)?.repo;
-        let config = &*crate::conductor::settings::in_force(&file, &store)?;
+        let config = &*crate::settings::in_force_shared(&file, &store)?;
         let host = &shared.host_of(ticket, config);
         match ports {
             Some((github, git)) => self.pass_on(

@@ -51,7 +51,7 @@ channel-list "" 301 89 318 2288 bg=#e0e0e0 ink=#202020
 - "Yard" 355 2129 28 20 bg=#e0e0e0 ink=#e0e0e0
 - "needs you" 397 2133 55 12 bg=#e0e0e0 ink=#e0e0e0
 - "12:58" 466 2133 28 12 bg=#e0e0e0 ink=#e0e0e0
-- "to you" 501 2133 32 12 bg=#e0e0e0 ink=#e0e0e0
+- "@ you" 501 2133 33 12 bg=#e0e0e0 ink=#e0e0e0
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 2153 248 67 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 413 2230 8 12 bg=#e0e0e0 ink=#e0e0e0
 - "2 replies" 431 2230 44 12 bg=#e0e0e0 ink=#e0e0e0
@@ -61,7 +61,7 @@ mark-owner "" 317 2264 28 28 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 327 2272 8 12 bg=#e0e0e0 ink=#e0e0e0
 - "You" 355 2264 24 20 bg=#e0e0e0 ink=#e0e0e0
 - "12:30" 387 2268 28 12 bg=#e0e0e0 ink=#e0e0e0
-- "to surveyor, flywheel" 423 2268 108 12 bg=#e0e0e0 ink=#e0e0e0
+- "@ surveyor, flywheel" 423 2268 109 12 bg=#e0e0e0 ink=#e0e0e0
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 2288 248 45 bg=#e0e0e0 ink=#e0e0e0
 tick-70 "" 452 2319 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 2341 16 16 bg=#e0e0e0 ink=#e0e0e0
@@ -95,7 +95,7 @@ mark-owner "" 644 -1477 28 28 empty
 - "Y" 654 -1469 8 12 empty
 - "You" 682 -1477 24 20 empty
 - "11:10" 712 -1473 24 12 empty
-- "to surveyor" 741 -1473 59 12 empty
+- "@ surveyor" 741 -1473 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 682 -1455 394 45 empty
 tick-10 "" 851 -1424 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 644 -1404 432 12 empty
@@ -114,7 +114,7 @@ mark-owner "" 644 -422 28 28 empty
 - "Y" 654 -414 8 12 empty
 - "You" 682 -422 24 20 empty
 - "11:21" 712 -418 23 12 empty
-- "to design, switchyard" 741 -418 111 12 empty
+- "@ design, switchyard" 741 -418 111 12 empty
 - "Yes, drop the per-answer touch.\u{a0}\u{e000}" 682 -400 394 22 empty
 tick-13 "" 899 -392 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 692 -366 46 22 empty
@@ -123,7 +123,7 @@ tick-13 "" 899 -392 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 - "Reply" 667 11 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 682 -318 43 20 empty
 - "11:40" 731 -314 26 12 empty
-- "to switchyard, flywheel, coordinator" 763 -314 186 12 empty
+- "@ switchyard, flywheel, coordinator" 763 -314 187 12 empty
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 682 -296 394 45 empty
 - "Role" 693 -233 76 22 empty
 - "Asked" 789 -233 103 22 empty

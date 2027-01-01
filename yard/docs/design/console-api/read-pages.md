@@ -33,5 +33,5 @@ It has the fields of one `pages[]` row, and:
 | `page` | object, or null | The page with its figures and `filled_at`, as `yard page fill` gives it. Null before the first fill ends, when its figures were dropped to make room, and when its role is not configured | memory |
 | `filling` | boolean | Newer figures are being read, or wait for their turn | memory |
 | `refresh_secs` | integer | Seconds until a read may start the next fill; 0 when one may now | memory |
-| `failures` | object | By a failed part's place, such as `parts[1]`: `error`, and `figures_at` (ms), the time of the older figures the part still shows, null when it has none and carries its own `error` | memory |
+| `failures` | object | By a failed part's place, such as `parts[1]`: `error`, and `figures_at` (ms), the time of the older figures the part still shows, null when it has none and carries its own `error`. A part that reads shared rows is listed the same way, and `page.data` holds the older rows | memory |
 | `failure` | string, or null | Why the last fill gave no page at all; `page` is then the one before it | memory |

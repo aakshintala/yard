@@ -43,14 +43,14 @@ channel-list "" 301 89 790 452 bg=#e0e0e0 ink=#202020
 - "2 Dec" 681 336 30 12 bg=#e0e0e0 ink=#808080
 - "needs you" 397 364 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 364 28 12 bg=#e0e0e0 ink=#808080
-- "to you" 501 364 32 12 bg=#e0e0e0 ink=#606060
+- "@ you" 501 364 33 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 384 720 22 bg=#e0e0e0 ink=#202020
 - "Y" 413 416 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 431 416 44 12 bg=#e0e0e0 ink=#2080e0
 - "Last reply 13:00" 481 416 82 12 bg=#e0e0e0 ink=#808080
 mark-owner "" 317 450 28 28 bg=#e0e0e0 ink=#e0e0e0
 - "12:30" 387 454 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor, flywheel" 423 454 108 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor, flywheel" 423 454 109 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 474 720 22 bg=#e0e0e0 ink=#202020
 tick-70 "" 671 482 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 505 16 16 bg=#e0e0e0 ink=#202020

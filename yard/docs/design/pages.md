@@ -4,8 +4,8 @@ Status: step 1 in build, step 3 built, step 4 built; of step 2, a role can post 
 Of step 3, roles keep named pages, `yardd` fills the ones being read, and the app shows them under Pages ("Pages in the app").
 
 A **page** is one JSON file of parts and figures.
-It holds no code and no formulas.
-The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, folding and layout.
+It holds no code and no formulas; the one sum it may ask for is over shared rows.
+The app draws it with Rune's own parts, and the app does the searching, sorting, filtering, summing of shared rows, folding and layout.
 A page can sit in a message, or have its own place in the app and show live figures.
 The first live page is the spend dashboard.
 
@@ -78,11 +78,11 @@ A query is one read-only `yard query`, so a role can add a chart with no change 
 
 | Rule | Value |
 |---|---|
-| Limits per page | 10 queries, 500 rows each (the limit of `yard query` today), 1 second each, 512 KB in all |
+| Limits per page | 10 queries, 500 rows each (the limit of `yard query` today) or 2,000 for one that parts share, 1 second each, 512 KB in all |
 | When they run | Only while a page is open, at most once a minute for all devices together. `yardd` is over its CPU target today, so an unopened page must cost nothing |
 | Which rights | Those of the role that made the page, never more |
-| Formats | The part names one: money, number, percent, duration or time. No formulas: sums and shares are done in the query, and table totals by the app |
-| A failed query | The part keeps its last figures, with their time and the failure |
+| Formats | The part names one: money, number, percent, duration or time. No formulas: sums and shares are done in the query, and table totals by the app. The one exception is the sum over shared rows |
+| A failed query | The part keeps its last figures, with their time and the failure; shared rows stay as they last were |
 | New figures while reading | Search, filters and scroll position stay as they are |
 | Money | Labelled as list price, with the number of runs that recorded no cost |
 
@@ -90,6 +90,45 @@ In a blind trial on 2026-12-30, Opus 5.6 low, Sonnet 5.6 low and Haiku 5.5 each 
 All three written pages passed first try; one of three query pages did, and the other two failed only on `WITH`.
 Every figure compared matched a separate `yard query`.
 The pages were not drawn.
+
+### Shared rows
+
+Parts can draw from one set of rows, so the app knows that they show the same figures and can make them filter each other with no new query.
+`yardd` checks, fills and prints such parts; the app does not draw them yet.
+
+```json
+{"v":1,"title":"Spend",
+ "queries":{"runs":"SELECT day, model, usd FROM ..."},
+ "parts":[
+  {"type":"bar_chart","id":"days","of":"runs","by":"day","sum":"usd","format":"money"},
+  {"type":"table","id":"models","of":"runs","by":"model","columns":[{"id":"model","title":"Model"},{"id":"usd","title":"Spend","kind":"number","format":"money"}]}]}
+```
+
+`of` names a query, or an entry of the page's optional `data`, which an author may write by hand: `{"runs":{"columns":["day","usd"],"rows":[["Thu 24",12.5]]}}`.
+It replaces the part's own figures and `from`.
+
+| Part | Keys beside `of` | What it shows |
+|---|---|---|
+| `bar_chart` | `by`, `sum`, optional `split` | A bar for each `by` value; with `split`, stacked by that column |
+| `line_chart` | `by`, `sum`, optional `split` | A point for each `by` value; with `split`, a line for each of its values |
+| `donut_chart` | `by`, `sum` | A slice for each `by` value |
+| `table` | optional `by` | With `by`, a row for each value: the `by` column and number columns, each summed. Without it, the rows themselves |
+| A stat's `value` | `sum` | `{"of":"runs","sum":"usd"}`, the sum of every row |
+
+- The only arithmetic is a sum.
+  To count, select `1 AS n` and sum it.
+  Averages and ratios stay in SQL, in a part with its own query.
+- `by` and `split` columns hold text, and a row with NULL there is left out of that part only.
+  So a day with no spend keeps its bar through a row with the day, NULL for the other texts and 0; a chart with `split` leaves that row out.
+- Summed columns hold numbers, and NULL adds nothing.
+  Any other type, or a missing column, is an error in the parts that use it.
+- Shared rows hold text, finite numbers and NULL.
+  Filling puts `true` where a query gave a BLOB or an infinity, so every part that uses that column shows an error, also a table that only lists it.
+- Bars, lines and their points come in the order their value first appears in the rows.
+  A pair of `by` and `split` values with no row is 0.
+- Donuts, and tables with `by`, come largest first by their first summed column, ties by name.
+- `"filter": false` keeps a part out: it is never filtered, and its marks cannot be pressed.
+  It is allowed only with `of`, and `true` is refused, because filtering needs nothing written.
 
 ## Filling a checked page
 
@@ -99,6 +138,10 @@ Each part fed by a failed query, missing column, missing stat row, wrong type or
 Empty charts, tables and timelines are valid, and NULL is an empty table cell but an error in a chart.
 The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
+A query that some part reads with `of` has 2,000 rows and 16 columns instead.
+Its columns and rows go into the page's `data` once, however many parts read them, and the query itself is dropped.
+The parts that read them stay as written, with an `error` beside that when the query failed or the rows cannot be grouped.
+`data` holds only rows that some part reads, so a page with no `of` has no `data` key: installed apps refuse a key they do not know.
 All results together are limited to 512 KiB.
 The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
 It points to `briefs/spend-page.md`, which holds the whole spend dashboard ready to publish.
@@ -169,6 +212,8 @@ A page is open while something reads it: the app reads it again while it is on a
   After a restart the first read fills again.
 - A part whose query fails keeps its last figures; the failure and the time of those figures are given beside the page.
   A part that never had figures shows the failure alone.
+- A failed query that parts share keeps its last `data` entry, and each part that reads it has the failure and the time of those rows under its own place.
+  When the query worked but a part cannot group the new rows, that part shows its error, since its older rows are gone.
 - A page that fills to more than 512 KiB keeps the figures it had, with the failure.
 - Replacing a page, or removing it and adding it again, drops its figures, so new parts are never shown with old ones.
 - When the page's role is no longer configured, the answer says so, holds no figures and runs nothing.
@@ -222,7 +267,8 @@ A lane may not: it reads text from repositories, and what it wants shown goes th
 The app checks again before it draws.
 
 - Unknown parts and properties, missing values and anything over a limit are refused with the place and the reason.
-- Limits: 512 KB a file, 256 parts, 8 levels of nesting, 2,000 rows in a table, 16 columns, 64 points on a chart.
+- Limits: 512 KB a file, 256 parts, 8 levels of nesting, 2,000 rows in a table or in shared rows, 16 columns, 64 points on a chart.
+- Shared rows written in the page are grouped by the check, so a wrong type or too many groups is refused; rows from a query are grouped when it is filled.
 - A web link shows its full address and asks before it opens.
 - Each page has a plain-text form, made by `yardd`, for notifications, `yard read` and older apps.
 - A part that cannot be drawn shows an error in its own place, and the rest of the page stays.
@@ -448,7 +494,7 @@ The format uses the part properties in the tested page guide, except that cards 
 An `empty` part has a required `title` and optional `text`, takes no query, and is drawn centered in the app theme with an accessible label containing both lines.
 Charts, tables and timelines keep their own empty text.
 The title and text each share the 16 KiB string limit, and the part counts toward the page's part and nesting limits.
-A page has version `v: 1`, a title, an optional note, optional named queries, and parts.
+A page has version `v: 1`, a title, an optional note, optional named queries, optional `data`, and parts.
 Each query is one statement beginning with SELECT or WITH after any leading SQL comments; filling still runs it through the read-only query path.
 SQL line and block comments do not introduce quotes or statement separators; a trailing comment after the SELECT's semicolon is allowed.
 Stats values may be strings, numbers or query-and-column references.
@@ -457,8 +503,13 @@ A trend has at most 64 points; fewer than two shows no line and is not an error.
 NULL, a missing column or a failed trend query errors the whole stats part, leaving other parts intact.
 The line has no axes or hover, fits a phone and has an accessibility label stating its figures; plain text gives its first and last values (or names its query before filling).
 Bar charts, donut charts, line charts, tables and timelines may instead name a query and its result columns in `from`; figures and `from` cannot appear together.
+Bar charts, donut charts, line charts, tables and stat values may instead read shared rows with `of` ("Shared rows"); `of` cannot appear with figures or `from`.
+Each `data` entry has `columns`, which are unique names, and `rows`, each an array with one cell for each column; its name cannot also be a query's.
+`by`, `sum`, `split` and `filter` are refused without `of`.
+In a table with `by`, that column is one of `columns` and every other one is `kind: number`.
+In one stats part, `of` values may stand beside written or queried ones.
 Formats are money (US dollars), number, percent (0–100), duration (milliseconds), and time (epoch milliseconds).
-No formulas are supported.
+No formulas are supported, except the sum over shared rows.
 Unknown keys are refused.
 
 Bar charts accept either single `bars`, or stacked `labels` and `series`, or a `from` source: single bars use `query`, `name`, and `value`, while stacked bars use `query`, `label`, and `series` with named columns as for line charts.
@@ -467,12 +518,13 @@ Stacked values must be nonnegative; each series has one value per label.
 Stacked bars show a legend and an accessible description of their figures.
 The existing single-bar form is unchanged.
 
-Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points or bars, 64 points per stat trend, eight chart series, eight donut slices, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string.
+Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 2,000 shared rows with 16 columns, 64 chart points or bars, 64 points per stat trend, eight chart series, eight donut slices, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string.
 Numbers must be finite; donut slice values must also be nonnegative.
 A donut has `id`, optional `label` and `format`, and either `slices` (objects with `name` and `value`) or `from` with `query`, `name` and `value` columns.
 Empty slices are allowed.
 Graph edge endpoints must name nodes, and positions are forbidden.
-A query reference must name a declared query.
+The limits on bars, points, series and slices hold for the unfiltered groups of shared rows.
+A query reference must name a declared query, and `of` a query or a `data` entry.
 Validation does not run queries.
 `yard page check <file>` sends the file to yardd for this validation and returns its plain-text form, naming each query that feeds a part rather than evaluating it.
 Invalid input is refused with locations and reasons.

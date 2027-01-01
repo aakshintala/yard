@@ -11,7 +11,7 @@ thread-about "About t-38." 16 745 358 12 bg=#e0e0e0 ink=#606060
 - "Y" 26 809 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 801 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 805 28 12 bg=#e0e0e0 ink=#808080
-- "to you" 122 805 32 12 bg=#e0e0e0 ink=#606060
+- "@ you" 122 805 33 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 54 823 320 45 bg=#e0e0e0 ink=#202020
 - "Show the detail" 66 874 96 20 bg=#e0e0e0 ink=#202020
 owner-card-60 "" 54 900 320 118 bg=#e0e0e0 ink=#202020

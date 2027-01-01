@@ -43,6 +43,13 @@ pub const QUERY_ROWS: usize = 500;
 /// The longest a query may run.
 pub const QUERY_TIME: Duration = Duration::from_secs(5);
 
+/// The most one query may take: its time and the rows it returns.
+#[derive(Debug, Clone, Copy)]
+pub struct QueryLimits {
+    pub time: Duration,
+    pub rows: usize,
+}
+
 /// How long a `count:` commitment's query may run.
 const COUNT_TIME: Duration = Duration::from_secs(1);
 
@@ -220,11 +227,14 @@ pub struct SearchHit {
 pub struct QueryRows {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
-    /// More rows matched than [`QUERY_ROWS`]; only the first are shown.
+    /// More rows matched than the query's limit ([`QUERY_ROWS`] for
+    /// `yard query`); only the first are shown.
     pub more: bool,
-    /// A REAL with no JSON number (an infinity) reads as null in `rows`.
+    /// The row and column of each cell that `rows` cannot give as it is: a
+    /// REAL with no JSON number (an infinity) reads as null there, and a BLOB
+    /// as a text with its size.
     #[serde(skip)]
-    non_finite: bool,
+    pub inexact: Vec<(usize, usize)>,
 }
 
 /// One table `yard query` reads and its columns.
@@ -570,19 +580,25 @@ impl Store {
     /// than through `journal_own` are refused with the reason. An unknown
     /// column or table is answered with the real names after the error.
     pub fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
-        self.query_within(sql, QUERY_TIME)
+        self.query_within(
+            sql,
+            QueryLimits {
+                time: QUERY_TIME,
+                rows: QUERY_ROWS,
+            },
+        )
     }
 
-    /// `query` with its time given. The statement runs on a thread of its
-    /// own and the caller waits at most `time` by the clock: a built-in
+    /// `query` with its limits given. The statement runs on a thread of its
+    /// own and the caller waits at most `limits.time` by the clock: a built-in
     /// function (`trim`, `printf`) spends its time inside one VM step, where
     /// no progress handler or interrupt reaches, so the wait, not the
     /// statement, enforces the deadline. A statement past it is abandoned
     /// and its result is never read. A lookup that fails is
     /// counted, as one that returned no rows.
-    pub fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
+    pub fn query_within(&self, sql: &str, limits: QueryLimits) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
-        let result = run_timed(self.query_path()?, reader, sql, time);
+        let result = run_timed(self.query_path()?, reader, sql, limits);
         let counted = result.as_ref().map_or(0, |rows| rows.rows.len());
         self.record_lookup("query", counted)?;
         result
@@ -591,8 +607,13 @@ impl Store {
     /// `query_within`, read as `role`'s `yard query` would read it, whoever
     /// the caller is, and counted as no lookup: a posted page is filled with
     /// its role's rights, and one that is refused writes nothing.
-    pub fn query_as(&self, role: &str, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
-        run_timed(self.query_path()?, Some(role.to_string()), sql, time)
+    pub fn query_as(
+        &self,
+        role: &str,
+        sql: &str,
+        limits: QueryLimits,
+    ) -> Result<QueryRows, StoreError> {
+        run_timed(self.query_path()?, Some(role.to_string()), sql, limits)
     }
 }
 
@@ -604,10 +625,18 @@ impl Store {
 /// (`yard count-check`).
 pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
     let path = path.to_string_lossy().into_owned();
-    let result = run_timed(path, Some(role.to_string()), sql, COUNT_TIME)?;
+    let result = run_timed(
+        path,
+        Some(role.to_string()),
+        sql,
+        QueryLimits {
+            time: COUNT_TIME,
+            rows: QUERY_ROWS,
+        },
+    )?;
     let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
         ([row], 1, false) => match &row[0] {
-            serde_json::Value::Null if !result.non_finite => Some(0),
+            serde_json::Value::Null if result.inexact.is_empty() => Some(0),
             value => value.as_i64(),
         },
         _ => None,
@@ -618,33 +647,33 @@ pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
 }
 
 /// `sql` run on the store at `path` as `role`'s `yard query` would run it,
-/// whoever the caller is, for at most `time`. No lookup is recorded, and no
+/// whoever the caller is, within `limits`. No lookup is recorded, and no
 /// connection of the caller's is used, so a slow statement holds nothing.
 pub fn query_at(
     path: &Path,
     role: &str,
     sql: &str,
-    time: Duration,
+    limits: QueryLimits,
 ) -> Result<QueryRows, StoreError> {
     let path = path.to_string_lossy().into_owned();
-    run_timed(path, Some(role.to_string()), sql, time)
+    run_timed(path, Some(role.to_string()), sql, limits)
 }
 
-/// [`run_query`] on a thread of its own, waited for at most `time`.
+/// [`run_query`] on a thread of its own, waited for at most `limits.time`.
 fn run_timed(
     path: String,
     reader: Option<String>,
     sql: &str,
-    time: Duration,
+    limits: QueryLimits,
 ) -> Result<QueryRows, StoreError> {
     let (send, receive) = std::sync::mpsc::channel();
     let sql = sql.to_string();
     std::thread::spawn(move || {
-        let _ = send.send(run_query(&path, reader, &sql, time));
+        let _ = send.send(run_query(&path, reader, &sql, limits));
     });
-    match receive.recv_timeout(time) {
+    match receive.recv_timeout(limits.time) {
         Ok(result) => result,
-        Err(_) => Err(StoreError::Lookup(stopped(time))),
+        Err(_) => Err(StoreError::Lookup(stopped(limits.time))),
     }
 }
 
@@ -747,19 +776,20 @@ fn run_query(
     path: &str,
     reader: Option<String>,
     sql: &str,
-    time: Duration,
+    limits: QueryLimits,
 ) -> Result<QueryRows, StoreError> {
-    run_query_try(path, reader, sql, time, Instant::now(), None)
+    run_query_try(path, reader, sql, limits, Instant::now(), None)
 }
 
 fn run_query_try(
     path: &str,
     reader: Option<String>,
     sql: &str,
-    time: Duration,
+    limits: QueryLimits,
     started: Instant,
     first_error: Option<StoreError>,
 ) -> Result<QueryRows, StoreError> {
+    let QueryLimits { time, rows: most } = limits;
     let aliases = first_error.is_some();
     {
         let expired = move || started.elapsed() > time;
@@ -933,7 +963,7 @@ fn run_query_try(
                 if missing
                     && matches!(&first, StoreError::Lookup(msg) if msg.starts_with("the query failed: no such column:"))
                 {
-                    return run_query_try(path, reader.clone(), sql, time, started, Some(first));
+                    return run_query_try(path, reader.clone(), sql, limits, started, Some(first));
                 }
                 return Err(first);
             }
@@ -958,17 +988,21 @@ fn run_query_try(
         let width = columns.len();
         let mut out = Vec::new();
         let mut more = false;
-        let mut non_finite = false;
+        let mut inexact = Vec::new();
         let mut rows = statement.query([]).map_err(refusal)?;
         while let Some(row) = rows.next().map_err(refusal)? {
-            if out.len() == QUERY_ROWS {
+            if out.len() == most {
                 more = true;
                 break;
             }
             let values = (0..width)
                 .map(|at| {
                     let value = row.get_ref(at)?;
-                    non_finite |= matches!(value, ValueRef::Real(x) if !x.is_finite());
+                    if matches!(value, ValueRef::Blob(_))
+                        || matches!(value, ValueRef::Real(x) if !x.is_finite())
+                    {
+                        inexact.push((out.len(), at));
+                    }
                     Ok::<_, rusqlite::Error>(json_value(value))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -980,7 +1014,7 @@ fn run_query_try(
             columns,
             rows: out,
             more,
-            non_finite,
+            inexact,
         })
     }
 }
@@ -1474,7 +1508,13 @@ mod tests {
             }))
             .unwrap();
         let started = Instant::now();
-        let result = store.query_within("SELECT 1", Duration::from_secs(1));
+        let result = store.query_within(
+            "SELECT 1",
+            QueryLimits {
+                time: Duration::from_secs(1),
+                rows: QUERY_ROWS,
+            },
+        );
         assert!(started.elapsed() < stall, "{:?}", started.elapsed());
         assert_eq!(result.unwrap().rows.len(), 1);
     }

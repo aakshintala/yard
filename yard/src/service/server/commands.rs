@@ -3,6 +3,8 @@
 use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
+use std::time::Duration;
+
 use serde_json::json;
 
 use super::super::actor::{self, Caller, Presented};
@@ -11,7 +13,7 @@ use super::super::holder;
 use crate::cli::{
     CliError, Command, HostCommand, JobCommand, MilestoneCommand, Output, Pace, RestartCommand,
     SlotCommand, TicketCommand, execute_store_on, named, outcome, record_lane_stop, stop_why,
-    wait_output,
+    wait_for_posts, woken_output,
 };
 use crate::config::Enforce;
 use crate::dispatcher::{self, admit, pass};
@@ -667,18 +669,23 @@ impl Server {
             other => other.name(),
         };
         let lane = super::super::slot::caller(&identity, scope, command)?;
-        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-        match command {
-            SlotCommand::Take { job, wait_ms, run } => super::super::slot::take_run(
-                &self.config.get(),
-                &store,
+        if let SlotCommand::Take { job, wait_ms, run } = command {
+            // Held while the caller waits: no connection of its own.
+            let config = self.config.get();
+            return super::super::slot::take_run(
+                &config,
+                &self.shared.reads.under(config.clone(), &self.clock),
                 &self.shared,
                 lane,
                 job,
                 run.as_deref(),
                 super::super::slot::take_wait(*wait_ms),
                 gone,
-            ),
+            );
+        }
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        match command {
+            SlotCommand::Take { .. } => unreachable!("answered above"),
             SlotCommand::Waited { job, cause } => {
                 super::super::slot::waited(&store, lane, job, cause)
             }
@@ -1457,8 +1464,11 @@ impl Server {
             return Err(crate::cli::not_this_command(command));
         };
         let _waiting = Waiting::begin(&self.shared.waits);
-        let store = Store::open_configured(&self.config.get(), self.clock.clone())?
-            .with_caller(&caller.actor.name());
+        let open = || {
+            Store::open_configured(&self.config.get(), self.clock.clone())
+                .map(|store| store.with_caller(&caller.actor.name()))
+        };
+        let store = open()?;
         let pace = Pace {
             clock: self.clock.as_ref(),
             sleep: &std::thread::sleep,
@@ -1474,7 +1484,18 @@ impl Server {
         } else {
             None
         };
-        let output = wait_output(&store, &pace, for_name, *after, *timeout, gone);
+        // No connection of its own while it waits.
+        drop(store);
+        let posts = wait_for_posts(
+            &self.shared.reads.under(self.config.get(), &self.clock),
+            &pace,
+            for_name,
+            *after,
+            timeout.map(Duration::from_secs),
+            gone,
+        );
+        let store = open()?;
+        let output = posts.and_then(|posts| woken_output(&store, for_name, posts));
         if let Some(waiter) = waiter
             && let Err(error) = store.waiter_closed(waiter)
         {

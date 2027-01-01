@@ -407,7 +407,7 @@ pub use reviews::{
 pub use role_names::Labels;
 pub use roles::{RoleState, RoleStatus};
 pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Spent};
-pub use search::{QUERY_ROWS, QueryRows, QueryTable, SearchFilter};
+pub use search::{QUERY_ROWS, QueryLimits, QueryRows, QueryTable, SearchFilter};
 #[cfg(any(test, feature = "test-support"))]
 pub use sends::MESSAGE_DELIVERED;
 pub use sends::{LANE, author_side, frame, takes_decisions};

@@ -140,13 +140,13 @@ fn channel_entry_shows_names_from_its_root_on_both_devices() {
                 .and_then(|e| e.accessible_name)
                 .unwrap();
             assert!(
-                label.contains("to you, unknown-role") && label.contains("fyi flywheel"),
+                label.contains("@ you, unknown-role") && label.contains("fyi flywheel"),
                 "{label}"
             );
             assert!(
                 words
                     .iter()
-                    .any(|w| w.contains("to you, unknown-role") && w.contains("fyi")),
+                    .any(|w| w.contains("@ you, unknown-role") && w.contains("fyi")),
                 "{words:?}"
             );
             compare(&mut rt, &format!("recipients-channel-{device}-{theme}"));

@@ -87,16 +87,16 @@ fn recipients_on_adjacent_posts_keep_their_headers() {
                 .and_then(|e| e.accessible_name)
                 .unwrap();
             assert!(
-                label.contains("to unknown-role, you, everyone") && label.contains("fyi Nyx"),
+                label.contains("@ unknown-role, you, everyone") && label.contains("fyi Nyx"),
                 "{label}"
             );
             assert!(
                 words
                     .iter()
-                    .any(|w| w.contains("to unknown-role, you, everyone") && w.contains("fyi Nyx")),
+                    .any(|w| w.contains("@ unknown-role, you, everyone") && w.contains("fyi Nyx")),
                 "{words:?}"
             );
-            assert!(words.iter().any(|w| w == "to unknown-role"), "{words:?}");
+            assert!(words.iter().any(|w| w == "@ unknown-role"), "{words:?}");
             compare(&mut rt, &format!("recipients-{device}-{theme}"));
             if device == "phone" {
                 rt.set_system_text_scale(3.0);
@@ -134,18 +134,18 @@ fn direct_thread_hides_only_its_participants() {
         .and_then(|e| e.accessible_name)
         .unwrap();
     assert!(
-        !first.contains("to you") && !first.contains("fyi coordinator"),
+        !first.contains("@ you") && !first.contains("fyi coordinator"),
         "{first}"
     );
     assert!(
-        second.contains("to you, visitor") && second.contains("fyi coordinator"),
+        second.contains("@ you, visitor") && second.contains("fyi coordinator"),
         "{second}"
     );
     let words = texts(&rt);
     assert!(
         words
             .iter()
-            .any(|w| w.contains("to you, visitor") && w.contains("fyi coordinator")),
+            .any(|w| w.contains("@ you, visitor") && w.contains("fyi coordinator")),
         "{words:?}"
     );
 }
@@ -163,7 +163,7 @@ fn long_recipient_names_wrap_at_the_largest_text_size() {
     let elements = rt.elements();
     let recipient = elements
         .iter()
-        .find(|e| e.text.as_deref() == Some("to BartholomewChandlerABCDE"))
+        .find(|e| e.text.as_deref() == Some("@ BartholomewChandlerABCDE"))
         .expect("recipient text");
     let [width, _] = recipient.text_size.expect("measured recipient text");
     assert!(
@@ -190,7 +190,7 @@ fn direct_recipients_and_owner_question_cards_omit_only_redundant_names() {
             false
         )
         .as_deref(),
-        Some("to you, flywheel, other")
+        Some("@ you, flywheel, other")
     );
     assert_eq!(
         recipients(&names(&["owner"]), &names(&["other"]), None, true).as_deref(),

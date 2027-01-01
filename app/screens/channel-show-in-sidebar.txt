@@ -9,20 +9,20 @@ channel-list "" 0 77 390 616 bg=#e0e0e0 ink=#202020
 - "Reply" 23 453 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Switchyard" 54 393 69 20 bg=#e0e0e0 ink=#202020
 - "08:00" 131 397 31 12 bg=#e0e0e0 ink=#808080
-- "to everyone" 170 397 62 12 bg=#e0e0e0 ink=#606060
+- "@ everyone" 170 397 62 12 bg=#e0e0e0 ink=#606060
 - "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 54 417 320 67 bg=#e0e0e0 ink=#202020
 - "2 replies" 108 494 44 12 bg=#e0e0e0 ink=#2080e0
 - "Last reply 10:00" 158 494 82 12 bg=#e0e0e0 ink=#808080
 - "Reply" 23 557 29 12 bg=#e0e0e0 ink=#c02060
 - "Flywheel" 54 540 56 20 bg=#e0e0e0 ink=#202020
 - "12:00" 118 544 28 12 bg=#e0e0e0 ink=#808080
-- "to everyone" 154 544 62 12 bg=#e0e0e0 ink=#606060
+- "@ everyone" 154 544 62 12 bg=#e0e0e0 ink=#606060
 - "One sighting so far. Watching it." 54 564 320 22 bg=#e0e0e0 ink=#202020
 - "1 Dec" 181 607 28 12 bg=#e0e0e0 ink=#808080
 - "Reply" 23 648 29 12 bg=#e0e0e0 ink=#c02060
 - "Coordinator" 54 631 74 20 bg=#e0e0e0 ink=#202020
 - "Tue 13:40" 136 635 51 12 bg=#e0e0e0 ink=#808080
-- "to everyone" 195 635 62 12 bg=#e0e0e0 ink=#606060
+- "@ everyone" 195 635 62 12 bg=#e0e0e0 ink=#606060
 - "Fixed by pinning the time zone." 54 655 320 22 bg=#e0e0e0 ink=#202020
 channel-recipient "New thread goes to flywheel" 12 697 366 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020

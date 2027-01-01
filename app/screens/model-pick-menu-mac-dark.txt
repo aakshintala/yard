@@ -51,7 +51,7 @@ channel-list "" 301 89 318 364 bg=#000000 ink=#e0e0e0
 - "Yard" 355 205 28 20 bg=#000000 ink=#e0e0e0
 - "needs you" 397 209 55 12 bg=#202020 ink=#e0a060
 - "12:58" 466 209 28 12 bg=#000000 ink=#c0c0c0
-- "to you" 501 209 32 12 bg=#000000 ink=#e0e0e0
+- "@ you" 501 209 33 12 bg=#000000 ink=#e0e0e0
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 229 248 67 bg=#000000 ink=#e0e0e0
 - "Y" 413 306 8 12 bg=#404040 ink=#e0e0e0
 - "2 replies" 431 306 44 12 bg=#000000 ink=#80c0e0
@@ -61,7 +61,7 @@ mark-owner "" 317 340 28 28 bg=#404040 ink=#e0e0e0
 - "Y" 327 348 8 12 bg=#404040 ink=#e0e0e0
 - "You" 355 340 24 20 bg=#000000 ink=#e0e0e0
 - "12:30" 387 344 28 12 bg=#000000 ink=#c0c0c0
-- "to surveyor, flywheel" 423 344 108 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor, flywheel" 423 344 109 12 bg=#000000 ink=#e0e0e0
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 364 248 45 bg=#000000 ink=#e0e0e0
 tick-70 "" 452 395 8 8 bg=#000000 ink=#80c0e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 417 16 16 bg=#404040 ink=#e0e0e0
@@ -95,24 +95,24 @@ thread-top "" 644 236 432 16 bg=#000000 ink=#000000
 - "Coordinator" 682 292 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 762 296 24 12 bg=#000000 ink=#c0c0c0
 - "· Sonnet" 791 296 43 12 bg=#000000 ink=#e0e0e0
-- "to surveyor" 840 296 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 840 296 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 1" 682 314 394 22 bg=#000000 ink=#e0e0e0
 - "Reply" 667 363 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 682 355 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 762 359 24 12 bg=#000000 ink=#c0c0c0
 - "· Opus" 791 359 34 12 bg=#000000 ink=#e0e0e0
-- "to surveyor" 831 359 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 831 359 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 2" 682 377 394 22 under the menu ink=#feffffff
 - "Reply" 667 425 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 682 417 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 762 421 24 12 bg=#000000 ink=#c0c0c0
 - "· Opus" 791 421 34 12 bg=#000000 ink=#e0e0e0
-- "to surveyor" 831 421 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 831 421 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 3" 682 439 394 22 under the menu ink=#feffffff
 - "Reply" 667 488 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 682 480 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 762 484 24 12 bg=#000000 ink=#c0c0c0
-- "to surveyor" 791 484 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 791 484 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 4" 682 502 394 22 under the menu ink=#feffffff
 reply "" 646 595 428 51 bg=#000000 ink=#e0e0e0
 reply-model "" 909 656 109 24 under the menu ink=none label="Model: Opus, effort: High"

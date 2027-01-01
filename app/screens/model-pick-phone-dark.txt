@@ -10,24 +10,24 @@ thread-top "" 16 428 358 16 bg=#000000 ink=#000000
 - "Coordinator" 54 484 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 488 24 12 bg=#000000 ink=#c0c0c0
 - "· Sonnet" 163 488 43 12 bg=#000000 ink=#e0e0e0
-- "to surveyor" 212 488 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 212 488 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 1" 54 506 320 22 bg=#000000 ink=#e0e0e0
 - "Reply" 39 555 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 546 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 550 24 12 bg=#000000 ink=#c0c0c0
 - "· Opus" 163 550 34 12 bg=#000000 ink=#e0e0e0
-- "to surveyor" 203 550 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 203 550 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 2" 54 568 320 22 bg=#000000 ink=#e0e0e0
 - "Reply" 39 617 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 609 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 613 24 12 bg=#000000 ink=#c0c0c0
 - "· Opus" 163 613 34 12 bg=#000000 ink=#e0e0e0
-- "to surveyor" 203 613 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 203 613 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 3" 54 631 320 22 bg=#000000 ink=#e0e0e0
 - "Reply" 39 679 29 12 bg=#000000 ink=#e0e0e0
 - "Coordinator" 54 671 74 20 bg=#000000 ink=#e0e0e0
 - "11:10" 134 675 24 12 bg=#000000 ink=#c0c0c0
-- "to surveyor" 163 675 59 12 bg=#000000 ink=#e0e0e0
+- "@ surveyor" 163 675 59 12 bg=#000000 ink=#e0e0e0
 - "Reply 4" 54 693 320 22 bg=#000000 ink=#e0e0e0
 phone-shell "" 16 741 358 96 bg=#000000 ink=#e0e0e0
 reply "" 28 751 334 34 bg=#000000 ink=#c0c0c0

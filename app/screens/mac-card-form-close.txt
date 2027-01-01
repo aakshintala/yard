@@ -51,7 +51,7 @@ channel-list "" 301 89 318 2088 bg=#e0e0e0 ink=#202020
 - "Yard" 355 1929 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 397 1933 55 12 bg=#e0e0e0 ink=#806000
 - "12:58" 466 1933 28 12 bg=#e0e0e0 ink=#808080
-- "to you" 501 1933 32 12 bg=#e0e0e0 ink=#606060
+- "@ you" 501 1933 33 12 bg=#e0e0e0 ink=#606060
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 1953 248 67 bg=#e0e0e0 ink=#202020
 - "Y" 413 2030 8 12 bg=#e0e0e0 ink=#202020
 - "2 replies" 431 2030 44 12 bg=#e0e0e0 ink=#2080e0
@@ -61,7 +61,7 @@ mark-owner "" 317 2064 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 2072 8 12 bg=#e0e0e0 ink=#202020
 - "You" 355 2064 24 20 bg=#e0e0e0 ink=#202020
 - "12:30" 387 2068 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor, flywheel" 423 2068 108 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor, flywheel" 423 2068 109 12 bg=#e0e0e0 ink=#606060
 - "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 2088 248 45 bg=#e0e0e0 ink=#202020
 tick-70 "" 452 2119 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 12:31"
 mark-owner "" 409 2141 16 16 bg=#e0e0e0 ink=#202020
@@ -95,7 +95,7 @@ mark-owner "" 644 -667 28 28 empty
 - "Y" 654 -659 8 12 empty
 - "You" 682 -667 24 20 empty
 - "11:10" 712 -663 24 12 empty
-- "to surveyor" 741 -663 59 12 empty
+- "@ surveyor" 741 -663 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 682 -645 394 45 empty
 tick-10 "" 851 -614 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 644 -594 432 12 empty
@@ -114,7 +114,7 @@ mark-owner "" 644 388 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 654 396 8 12 bg=#e0e0e0 ink=#202020
 - "You" 682 388 24 20 bg=#e0e0e0 ink=#202020
 - "11:21" 712 392 23 12 bg=#e0e0e0 ink=#808080
-- "to design, switchyard" 741 392 111 12 bg=#e0e0e0 ink=#606060
+- "@ design, switchyard" 741 392 111 12 bg=#e0e0e0 ink=#606060
 - "Yes, drop the per-answer touch.\u{a0}\u{e000}" 682 410 394 22 bg=#e0e0e0 ink=#202020
 tick-13 "" 899 419 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 692 445 46 22 bg=#e0e0e0 ink=#606060
@@ -123,7 +123,7 @@ tick-13 "" 899 419 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 - "Reply" 667 821 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 682 493 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 731 497 26 12 bg=#e0e0e0 ink=#808080
-- "to switchyard, flywheel, coordinator" 763 497 186 12 bg=#e0e0e0 ink=#606060
+- "@ switchyard, flywheel, coordinator" 763 497 187 12 bg=#e0e0e0 ink=#606060
 - "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 682 515 394 45 bg=#e0e0e0 ink=#202020
 - "Role" 693 578 76 22 bg=#e0e0e0 ink=#202020
 - "Asked" 789 578 103 22 bg=#e0e0e0 ink=#202020

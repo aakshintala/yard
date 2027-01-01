@@ -1,50 +1,61 @@
 //! Fill checked pages with the results of their queries, run by whoever's
 //! rights the caller gives.
 
-use super::Page;
-use crate::store::{QueryRows, Store, StoreError};
+use super::{Page, SharedRows, shared};
+use crate::store::{QUERY_ROWS, QueryLimits, QueryRows, Store, StoreError};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 /// The longest one query of a page may run.
-pub(crate) const QUERY_TIME: Duration = Duration::from_secs(1);
+const QUERY_TIME: Duration = Duration::from_secs(1);
 
 pub(crate) type Results = BTreeMap<String, Result<QueryRows, String>>;
 
 /// [`fill_with`] the rights of `store`'s caller.
 pub fn fill(page: &Page, store: &Store) -> Result<Value, String> {
-    fill_at(page, store, |sql| store.query_within(sql, QUERY_TIME))
+    fill_at(page, store, |sql, limits| store.query_within(sql, limits))
 }
 
 /// [`fill`] with the rights of `role`, whoever the caller is.
 pub fn fill_as(page: &Page, store: &Store, role: &str) -> Result<Value, String> {
-    fill_at(page, store, |sql| store.query_as(role, sql, QUERY_TIME))
+    fill_at(page, store, |sql, limits| store.query_as(role, sql, limits))
 }
 
 /// [`fill_with`] at the time of `store`'s clock.
 fn fill_at(
     page: &Page,
     store: &Store,
-    run: impl Fn(&str) -> Result<QueryRows, StoreError>,
+    run: impl Fn(&str, QueryLimits) -> Result<QueryRows, StoreError>,
 ) -> Result<Value, String> {
-    fill_with(page, store.now().0, |sql| {
-        run(sql).map_err(|e| e.to_string())
+    fill_with(page, store.now().0, |sql, limits| {
+        run(sql, limits).map_err(|e| e.to_string())
     })
 }
 
-/// Evaluate each query once through `run`, holding one to 500 rows and all
-/// of them to 512 KiB.
+/// Evaluate each query once through `run`, holding one to 500 rows, one
+/// whose name is in `shared` to 2,000 rows and 16 columns, and all of them to
+/// 512 KiB.
 pub(crate) fn run_all(
     queries: &BTreeMap<String, String>,
-    run: impl Fn(&str) -> Result<QueryRows, String>,
+    shared: &BTreeSet<String>,
+    run: impl Fn(&str, QueryLimits) -> Result<QueryRows, String>,
 ) -> Results {
     let mut results = Results::new();
     let mut bytes = 0;
     for (name, sql) in queries {
-        let result = run(sql).and_then(|rows| {
+        let shares = shared.contains(name);
+        let most = if shares { shared::ROWS } else { QUERY_ROWS };
+        let limits = QueryLimits {
+            time: QUERY_TIME,
+            rows: most,
+        };
+        let result = run(sql, limits).and_then(|rows| {
             if rows.more {
-                return Err("query returned more than 500 rows".into());
+                return Err(format!("query returned more than {most} rows"));
+            }
+            if shares {
+                shared::check_columns(&rows.columns)?;
             }
             let size = serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len();
             if bytes + size > 512 * 1024 {
@@ -63,12 +74,14 @@ pub(crate) fn run_all(
 pub(crate) fn fill_with(
     page: &Page,
     now: i64,
-    run: impl Fn(&str) -> Result<QueryRows, String>,
+    run: impl Fn(&str, QueryLimits) -> Result<QueryRows, String>,
 ) -> Result<Value, String> {
-    let results = run_all(&page.queries, run);
+    let names = shared::names(&page.parts);
+    let results = run_all(&page.queries, &names, run);
     let mut result = serde_json::to_value(page).map_err(|e| e.to_string())?;
+    let data = share(&mut result, page, &names, &results)?;
     let parts = result["parts"].as_array_mut().ok_or("page parts missing")?;
-    fill_parts(parts, &results)?;
+    fill_parts(parts, &results, &data)?;
     result["filled_at"] = json!(now);
     result["errors"] = json!(
         results
@@ -77,6 +90,63 @@ pub(crate) fn fill_with(
             .collect::<BTreeMap<_, _>>()
     );
     Ok(result)
+}
+
+/// Put the rows that parts read with `of` in `filled`'s `data`, once each and
+/// as their query gave them, and drop those queries. Rows no part reads are
+/// left out, so a page without `of` has no `data` key.
+fn share(
+    filled: &mut Value,
+    page: &Page,
+    names: &BTreeSet<String>,
+    results: &Results,
+) -> Result<BTreeMap<String, SharedRows>, String> {
+    let mut data = BTreeMap::new();
+    let mut shown = serde_json::Map::new();
+    for name in names {
+        if let Some(rows) = page.data.get(name) {
+            data.insert(name.clone(), rows.clone());
+            shown.insert(name.clone(), filled["data"][name].take());
+        } else if let Some(Ok(rows)) = results.get(name) {
+            let inexact = &rows.inexact;
+            let mut rows = json!({ "columns": rows.columns, "rows": rows.rows });
+            // Neither text, number nor NULL, so every part that uses the
+            // column refuses it, here and wherever the rows are grouped again.
+            for (row, column) in inexact {
+                rows["rows"][row][column] = json!(true);
+            }
+            let read = serde_json::from_value(rows.clone()).map_err(|e| e.to_string())?;
+            data.insert(name.clone(), read);
+            shown.insert(name.clone(), rows);
+        }
+    }
+    let object = filled.as_object_mut().ok_or("page is not an object")?;
+    object.remove("data");
+    if !shown.is_empty() {
+        object.insert("data".into(), shown.into());
+    }
+    if let Some(queries) = object.get_mut("queries").and_then(Value::as_object_mut) {
+        queries.retain(|name, _| !names.contains(name));
+        if queries.is_empty() {
+            object.remove("queries");
+        }
+    }
+    Ok(data)
+}
+
+/// Why `part`, as its page was checked, cannot group the rows it reads.
+fn unshared(
+    part: &Value,
+    results: &Results,
+    data: &BTreeMap<String, SharedRows>,
+) -> Result<(), String> {
+    let part = serde_json::from_value(part.clone()).map_err(|e| e.to_string())?;
+    for name in shared::reads(&part) {
+        if let Some(Err(error)) = results.get(name) {
+            return Err(error.clone());
+        }
+    }
+    shared::grouped(&part, data).map(|_| ())
 }
 
 fn rows<'a>(results: &'a Results, name: &str) -> Result<&'a QueryRows, String> {
@@ -112,15 +182,20 @@ fn field<'a>(obj: &'a Value, name: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing text field {name}"))
 }
 
-fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
+fn fill_parts(
+    parts: &mut [Value],
+    results: &Results,
+    data: &BTreeMap<String, SharedRows>,
+) -> Result<(), String> {
     for part in parts {
+        let grouped = unshared(part, results, data);
         if let Some(nested) = part.get_mut("parts").and_then(Value::as_array_mut) {
-            fill_parts(nested, results)?;
+            fill_parts(nested, results, data)?;
         }
         if let Some(items) = part.get_mut("items").and_then(Value::as_array_mut) {
             for item in items {
                 if let Some(nested) = item.get_mut("parts").and_then(Value::as_array_mut) {
-                    fill_parts(nested, results)?;
+                    fill_parts(nested, results, data)?;
                 }
             }
         }
@@ -133,7 +208,8 @@ fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
             let filled = items
                 .into_iter()
                 .map(|mut item| {
-                    if item["value"].is_object() {
+                    // A sum of shared rows stays as written.
+                    if item["value"].get("query").is_some() {
                         let source = &item["value"];
                         let result = (|| {
                             let rows = rows(results, field(source, "query")?)?;
@@ -184,6 +260,12 @@ fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
                     object.insert("error".into(), json!(e));
                 }
             }
+        }
+        // A part that reads shared rows stays as written, beside its error.
+        if let Err(e) = grouped
+            && part.get("error").is_none()
+        {
+            part["error"] = json!(e);
         }
     }
     Ok(())
