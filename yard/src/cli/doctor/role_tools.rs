@@ -61,9 +61,13 @@ fn checks_with_daemon_user(
                     .map_err(|e| format!("cannot check: {}: {e}", socket.display())),
                 None => match daemon_user() {
                     // SAFETY: geteuid cannot fail.
-                    Ok(uid) if uid == unsafe { libc::geteuid() } => {
-                        Ok(probe_tool(harness, program, &config.jobs.path, &models))
-                    }
+                    Ok(uid) if uid == unsafe { libc::geteuid() } => Ok(probe_tool(
+                        harness,
+                        program,
+                        &config.jobs.path,
+                        &models,
+                        None,
+                    )),
                     Ok(_) => Err("tool unknown: doctor is not running as yardd's user".to_string()),
                     Err(why) => Err(format!("tool unknown: {why}")),
                 },

@@ -144,6 +144,10 @@ pub struct ToolReport {
     /// runner that does not check it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<Result<(), String>>,
+    /// The day, `YYYY-MM-DD`, the Claude sign-in the machine's roles share
+    /// was made; `None` from an account that signed in its own way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_made: Option<String>,
 }
 
 /// The reply to `tool_check`: how an attempt at a tool's activation check

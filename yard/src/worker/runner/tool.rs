@@ -12,6 +12,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::role::{SIGN_IN_NAME, SignIn};
 use crate::worker::protocol::ToolReport;
 
 /// How long `--version` may take.
@@ -23,8 +24,16 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// version, and whether `harness`'s own status command says it is signed in. It starts no
 /// model, and nothing the command prints is read. `signed_in` is `None` when
 /// the tool has no way to ask, or the command did not finish. With `models`,
-/// this user's Fiber home is checked for a role that runs on them.
-pub(crate) fn probe(harness: &str, program: &str, path: &str, models: &[String]) -> ToolReport {
+/// this user's Fiber home is checked for a role that runs on them. `sign_in`
+/// is the token Claude Code's sessions here are given, if any.
+pub(crate) fn probe(
+    harness: &str,
+    program: &str,
+    path: &str,
+    models: &[String],
+    sign_in: Option<&SignIn>,
+) -> ToolReport {
+    let sign_in = sign_in.filter(|_| harness == "claude");
     let Some(file) = find(program, path) else {
         return ToolReport {
             found: false,
@@ -32,16 +41,18 @@ pub(crate) fn probe(harness: &str, program: &str, path: &str, models: &[String])
             login_unread: false,
             version: None,
             home: None,
+            sign_in_made: None,
         };
     };
     let asks = harness::Driver::named(harness).and_then(harness::Driver::login_status_args);
-    let signed_in = asks.and_then(|args| succeeds(&file, args, path));
+    let signed_in = asks.and_then(|args| succeeds(&file, args, path, sign_in));
     ToolReport {
         found: true,
         signed_in,
         login_unread: asks.is_some() && signed_in.is_none(),
         version: version(harness, &file, path),
         home: (!models.is_empty()).then(|| fiber_home(models)),
+        sign_in_made: sign_in.and_then(|sign_in| sign_in.made.clone()),
     }
 }
 
@@ -70,9 +81,10 @@ pub(super) fn find(program: &str, path: &str) -> Option<PathBuf> {
         .find(|file| runs(file))
 }
 
-fn succeeds(program: &Path, args: &[&str], path: &str) -> Option<bool> {
+fn succeeds(program: &Path, args: &[&str], path: &str, sign_in: Option<&SignIn>) -> Option<bool> {
     let mut command = Command::new(program);
     command.args(args).env("PATH", path).stdout(Stdio::null());
+    command.envs(sign_in.map(|sign_in| (SIGN_IN_NAME, &sign_in.token)));
     run(command, LOGIN_TIMEOUT).map(|status| status.success())
 }
 
@@ -154,7 +166,7 @@ mod tests {
         if std::env::var_os("YARD_TEST_PROBE_HOME").is_some() {
             let said = |models: &[&str]| {
                 let models: Vec<String> = models.iter().map(|m| m.to_string()).collect();
-                probe("fiber", "true", "/usr/bin:/bin", &models).home
+                probe("fiber", "true", "/usr/bin:/bin", &models, None).home
             };
             assert_eq!(said(&[]), None);
             let served = ["fiber/opencode-go/m", "fiber/opencode-go/n"];

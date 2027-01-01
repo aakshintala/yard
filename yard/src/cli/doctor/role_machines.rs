@@ -70,10 +70,31 @@ pub(super) fn lines(
             }
         }
     }
+    lines.extend(sign_ins(status, host));
     if status.is_err() {
         lines.push("role runtime state unavailable: yardd could not be asked".into());
     }
     Ok(lines)
+}
+
+/// A line for each machine whose roles share a Claude sign-in: its age.
+fn sign_ins(status: &Result<Value, String>, host: Option<&str>) -> Vec<String> {
+    let hosts = status.as_ref().ok().and_then(|s| s["hosts"].as_array());
+    hosts
+        .into_iter()
+        .flatten()
+        .filter_map(|reading| {
+            let name = reading["name"].as_str()?;
+            let made = reading["claude_sign_in"]["made"].as_str()?;
+            let days = reading["claude_sign_in"]["days"].as_i64()?;
+            host.is_none_or(|wanted| wanted == name).then(|| {
+                format!(
+                    "machine {}: its roles' Claude sign-in was made {made}, {days} days ago; it is good for 365",
+                    shown_host(name)
+                )
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -90,7 +111,8 @@ mod tests {
         let host = &config.service.host;
         let status = Ok(
             json!({"role_machines": [{"role":"flywheel", "machines":{"default_host":"chosen"}}],
-            "hosts":[{"name":host, "connected":true,"role_hold":{"held":true,"remedy":"resume this machine"}}]}),
+            "hosts":[{"name":host, "connected":true,"role_hold":{"held":true,"remedy":"resume this machine"},
+                "claude_sign_in":{"made":"2026-12-01","days":31}}]}),
         );
         let text = lines(&config, &status, Some("flywheel"), Some(host))
             .unwrap()
@@ -99,6 +121,7 @@ mod tests {
         assert!(text.contains("harness readiness unknown"));
         assert!(text.contains("remedy: resume this machine"));
         assert!(!text.contains("running"));
+        assert!(text.contains("Claude sign-in was made 2026-12-01, 31 days ago"));
         assert!(lines(&config, &status, Some("missing"), None).is_err());
         assert!(lines(&config, &status, None, Some("missing")).is_err());
     }
