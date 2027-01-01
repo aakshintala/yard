@@ -103,6 +103,11 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
 
     let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
     spent(&conn);
+    conn.execute_batch(&format!(
+        "INSERT INTO jobs(kind,key,started_at,ended_at,model,cost_usd,caller)
+         VALUES ('review','two',unixepoch({NOON},'-1 day')*1000,unixepoch({NOON},'-1 day')*1000,'B',0.5,'test');"
+    ))
+    .unwrap();
     let ticket = crate::store::testing::ticket(&store, "merged", &[]).id;
     conn.execute(
         &format!(
@@ -120,20 +125,30 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
     let filled = fill(&page, &store);
     assert_eq!(
         serde_json::json!(values(&filled)),
-        serde_json::json!([2.5, 1.25 / 7.0, 1.25, 1])
+        serde_json::json!([2.5, 1.75 / 7.0, 1.75, 1])
     );
-    let bars = filled["parts"][1]["bars"].as_array().unwrap();
-    assert_eq!(bars.len(), 8);
-    assert_eq!(
-        (&bars[6]["value"], &bars[7]["value"]),
-        (&1.25.into(), &2.5.into())
-    );
-    for (part, name) in [(3, "A"), (5, "build")] {
-        assert_eq!(
-            filled["parts"][part]["rows"],
-            serde_json::json!([{"name": name, "today": 2.5, "week": 1.25, "missing": 1.0}])
-        );
-    }
+    let rows = filled["data"]["runs"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 9, "a row for each empty day: {rows:?}");
+    let sums = |column: usize| {
+        let mut sums = Vec::<(&str, f64, f64)>::new();
+        for row in rows {
+            let Some(name) = row[column].as_str() else {
+                continue;
+            };
+            let (usd, missing) = (row[3].as_f64().unwrap(), row[4].as_f64().unwrap());
+            match sums.iter_mut().find(|sum| sum.0 == name) {
+                Some(sum) => (sum.1, sum.2) = (sum.1 + usd, sum.2 + missing),
+                None => sums.push((name, usd, missing)),
+            }
+        }
+        sums
+    };
+    let days = sums(0);
+    assert_eq!(days.len(), 8);
+    assert_eq!((days[6].1, days[6].2), (1.75, 0.0));
+    assert_eq!(days[7], ("Today", 2.5, 1.0));
+    assert_eq!(sums(1), [("A", 3.75, 1.0), ("B", 0.5, 0.0)]);
+    assert_eq!(sums(2), [("build", 3.75, 1.0), ("review", 0.5, 0.0)]);
     assert_eq!(
         filled["parts"][7]["rows"],
         serde_json::json!([
@@ -151,7 +166,7 @@ fn guide_examples_check_and_spend_fills() {
         .skip(1)
         .map(|s| s.split("\n```").next().unwrap())
         .collect();
-    assert_eq!(examples.len(), 3);
+    assert_eq!(examples.len(), 2);
     let (_, html) = guide.split_once("```html\n").unwrap();
     let html = html.split("\n```").next().unwrap();
     assert_eq!(super::html::queries(html.as_bytes()).unwrap().len(), 1);
@@ -162,22 +177,21 @@ fn guide_examples_check_and_spend_fills() {
     let (dir, store) = disk();
     let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
     spent(&conn);
-    let filled = fill(&at_noon(examples[1]), &store);
+    let filled = fill(&at_noon(examples[0]), &store);
     assert_eq!(filled["filled_at"], 1234);
+    assert_eq!(filled["errors"], serde_json::json!({}));
+    let rows = filled["data"]["runs"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
     assert_eq!(
-        filled["parts"][0]["rows"],
-        serde_json::json!([{"model":"A","today":2.5,"previous_seven_days":1.25,"missing_cost":1.0}])
-    );
-    conn.execute_batch("INSERT INTO jobs(kind,key,started_at,model,cost_usd,caller) VALUES ('build','old',unixepoch('2000-01-02')*1000,'B',1,'test');").unwrap();
-    let days = fill(&pages[2], &store);
-    assert_eq!(
-        days["parts"][0]["rows"],
+        serde_json::json!([rows[4], rows[6]]),
         serde_json::json!([
-            {"day":"2000-01-01", "runs":0},
-            {"day":"2000-01-02", "runs":1},
-            {"day":"2000-01-03", "runs":0}
+            ["2026-12-08", null, 0, 0, 0],
+            ["2026-12-10", "A", 2.5, 2, 1.0]
         ])
     );
+    for page in &pages {
+        assert_eq!(super::unlinked(page), None);
+    }
 }
 
 #[test]
