@@ -108,12 +108,12 @@ fn direct_entries_show_recipients_only_when_they_add_information() {
             (
                 json!(["owner", "visitor"]),
                 json!(["coordinator"]),
-                Some("to you, visitor · fyi coordinator"),
+                Some("@ you, visitor · fyi coordinator"),
             ),
             (
                 json!(["owner"]),
                 json!(["visitor"]),
-                Some("to you · fyi visitor"),
+                Some("@ you · fyi visitor"),
             ),
         ] {
             let fake = Arc::new(Fake::console());
@@ -130,7 +130,7 @@ fn direct_entries_show_recipients_only_when_they_add_information() {
             let words = texts(&rt);
             let actual = words
                 .iter()
-                .find(|s| s.starts_with("to ") || s.starts_with("fyi "));
+                .find(|s| s.starts_with("@ ") || s.starts_with("fyi "));
             assert_eq!(actual.map(String::as_str), expected, "{words:?}");
         }
     }

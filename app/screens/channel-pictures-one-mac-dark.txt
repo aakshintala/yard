@@ -49,7 +49,7 @@ channel-list "" 301 89 790 452 bg=#000000 ink=#e0e0e0
 - "Reply" 324 225 29 12 bg=#000000 ink=#000000
 - "Coordinator" 355 193 74 20 bg=#000000 ink=#e0e0e0
 - "Mon 00:54" 437 197 57 12 bg=#000000 ink=#c0c0c0
-- "to you" 502 197 32 12 bg=#000000 ink=#e0e0e0
+- "@ you" 502 197 33 12 bg=#000000 ink=#e0e0e0
 - "Thread 1" 355 217 720 22 bg=#000000 ink=#e0e0e0
 mark-owner "" 387 248 16 16 bg=#404040 ink=#e0e0e0
 - "Y" 391 250 8 12 bg=#404040 ink=#e0e0e0
@@ -58,7 +58,7 @@ mark-owner "" 387 248 16 16 bg=#404040 ink=#e0e0e0
 - "Reply" 324 353 29 12 bg=#000000 ink=#000000
 - "Coordinator" 355 284 74 20 bg=#000000 ink=#e0e0e0
 - "Mon 00:55" 437 288 56 12 bg=#000000 ink=#c0c0c0
-- "to you" 501 288 32 12 bg=#000000 ink=#e0e0e0
+- "@ you" 501 288 33 12 bg=#000000 ink=#e0e0e0
 - "Thread 2" 355 308 720 22 bg=#000000 ink=#e0e0e0
 file-801 "" 355 334 72 72 bg=#000000 ink=#e0e080 label="Image, screen-801.png"
 mark-owner "" 387 414 16 16 bg=#404040 ink=#e0e0e0
@@ -68,7 +68,7 @@ mark-owner "" 387 414 16 16 bg=#404040 ink=#e0e0e0
 - "Reply" 324 481 29 12 bg=#000000 ink=#000000
 - "Coordinator" 355 450 74 20 bg=#000000 ink=#e0e0e0
 - "Mon 00:56" 437 454 57 12 bg=#000000 ink=#c0c0c0
-- "to you" 501 454 32 12 bg=#000000 ink=#e0e0e0
+- "@ you" 501 454 33 12 bg=#000000 ink=#e0e0e0
 - "Thread 3" 355 474 720 22 bg=#000000 ink=#e0e0e0
 mark-owner "" 387 505 16 16 bg=#404040 ink=#e0e0e0
 - "Y" 391 507 8 12 bg=#404040 ink=#e0e0e0

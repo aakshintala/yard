@@ -11,7 +11,7 @@ mark-owner "" 16 -121 28 28 empty
 - "You" 54 -121 24 20 empty
 - "needs you" 92 -117 55 12 empty
 - "11:10" 160 -117 24 12 empty
-- "to surveyor" 192 -117 59 12 empty
+- "@ surveyor" 192 -117 59 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -97 320 45 empty
 tick-10 "" 296 -66 8 8 empty label="Picked up by Surveyor, 11:11"
 - "+3" 130 -42 14 12 empty
@@ -22,7 +22,7 @@ mark-owner "" 16 4 28 28 under the header
 - "Y" 26 12 8 12 under the header
 - "You" 54 4 24 20 under the header
 - "11:50" 86 8 26 12 under the header
-- "to surveyor" 119 8 59 12 under the header
+- "@ surveyor" 119 8 59 12 under the header
 - "If I answer in two places, which counts?\u{a0}\u{e000}" 54 28 320 22 under the header
 tick-75 "" 321 37 8 8 under the header label="Sent"
 - "2 replies" 86 61 44 12 bg=#e0e0e0 ink=#2080e0
@@ -33,7 +33,7 @@ mark-owner "" 16 135 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 143 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 135 24 20 bg=#e0e0e0 ink=#202020
 - "Sun 18:20" 86 139 51 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 145 139 59 12 bg=#e0e0e0 ink=#606060
+- "@ surveyor" 145 139 59 12 bg=#e0e0e0 ink=#606060
 - "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 54 159 320 22 bg=#e0e0e0 ink=#202020
 tick-80 "" 334 167 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:21"
 mark-owner "" 86 189 16 16 bg=#e0e0e0 ink=#202020
@@ -46,7 +46,7 @@ mark-owner "" 16 265 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 273 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 265 24 20 bg=#e0e0e0 ink=#202020
 - "12:40" 86 269 28 12 bg=#e0e0e0 ink=#808080
-- "to design" 122 269 48 12 bg=#e0e0e0 ink=#606060
+- "@ design" 122 269 49 12 bg=#e0e0e0 ink=#606060
 - "The page on localhost still talks about passkeys that can't work there." 54 289 320 45 bg=#e0e0e0 ink=#202020
 - "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 54 346 320 157 bg=#e0e0e0 ink=#202020
 - "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…\u{a0}\u{e000}" 54 515 320 134 bg=#e0e0e0 ink=#202020

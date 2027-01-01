@@ -231,7 +231,7 @@ A tag names a configured role or `owner`.
 `yardd` stores tags in `posts.tags` (a JSON array).
 Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there.
 Tags have no count limit of their own.
-The app shows the names in `for` in post headers as "to a, b" (app.md, A post's header).
+The app shows the names in `for` in post headers as "@ a, b" (app.md, A post's header).
 
 A role that wants the owner to see a thread names the owner in `--to owner`.
 

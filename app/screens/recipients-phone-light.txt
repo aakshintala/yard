@@ -11,7 +11,7 @@ mark-owner "" 16 458 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 466 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 458 24 20 bg=#e0e0e0 ink=#202020
 - "11:10" 84 462 24 12 bg=#e0e0e0 ink=#808080
-- "to unknown-role, you, everyone · fyi Nyx" 113 462 211 12 bg=#e0e0e0 ink=#606060
+- "@ unknown-role, you, everyone · fyi Nyx" 113 462 212 12 bg=#e0e0e0 ink=#606060
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 480 320 45 bg=#e0e0e0 ink=#202020
 tick-10 "" 296 510 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
 - "Reply" 39 562 29 12 bg=#e0e0e0 ink=#202020
@@ -19,7 +19,7 @@ mark-owner "" 16 542 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 550 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 542 24 20 bg=#e0e0e0 ink=#202020
 - "11:10" 84 546 24 12 bg=#e0e0e0 ink=#808080
-- "to unknown-role" 113 546 85 12 bg=#e0e0e0 ink=#606060
+- "@ unknown-role" 113 546 86 12 bg=#e0e0e0 ink=#606060
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 564 320 45 bg=#e0e0e0 ink=#202020
 - "Reply" 39 647 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 627 28 28 bg=#e0e0e0 ink=#202020
