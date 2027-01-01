@@ -173,6 +173,144 @@ fn a_day_of_use_is_sent_whole_once_it_is_over_and_taken() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A confirmed iOS frame records an opening, while polls without a confirmed drawing cannot
+/// turn an idle gap into a false duration.
+#[test]
+fn ios_first_frame_and_confirmed_opening() {
+    let fake = Arc::new(Fake::console());
+    let mut prefs = Prefs::memory();
+    prefs.set("origin", KEPT).unwrap();
+    let mut rt = runtime_with(&fake, prefs, device_for(PHONE), PHONE);
+    rt.update(|st, _| signin::given(st));
+    let limit = Instant::now();
+    while !ready(&rt.state) {
+        assert!(
+            limit.elapsed() < Duration::from_secs(10),
+            "home never ready"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        rt.frame(1.0 / 60.0);
+    }
+    let frames = std::rc::Rc::new(RefCell::new(Frames::default()));
+    let wall = SystemTime::now();
+    let clock = Instant::now();
+    rt.update(|st, _| {
+        st.speed_frames = Some(frames.clone());
+        let tracker = st.speed.as_mut().unwrap().get_mut();
+        tracker.start = Some(wall - Duration::from_millis(500));
+        tracker.drawn = false;
+        capture(st);
+        ios_ready(st, wall, clock);
+    });
+    let figures = |rt: &Runtime<State>| {
+        serde_json::to_value(&rt.state.speed.as_ref().unwrap().borrow().days).unwrap()
+    };
+    let day = figures(&rt);
+    assert_eq!(day["days"]["2026-12-02"]["timings"]["start_ms"][0], 500.0);
+
+    // Confirmed scrolling samples use the live layout offset and discard a held-still gap.
+    let pull = match rt.state.top() {
+        Screen::Home(h) => h.pull.clone(),
+        _ => panic!("home not shown"),
+    };
+    let origin = Instant::now();
+    for (offset, ms) in [
+        (0.0, 0),
+        (10.0, 10),
+        (20.0, 20),
+        (30.0, 40),
+        (40.0, 50),
+        (50.0, 1050),
+    ] {
+        pull.set(offset);
+        let time = origin + Duration::from_millis(ms);
+        let mut frames = rt.state.speed_frames.as_ref().unwrap().borrow_mut();
+        frames.begin(time);
+        frames.confirmed(wall, time);
+        drop(frames);
+        rt.update(|st, _| frame(st));
+    }
+    let day = figures(&rt);
+    assert_eq!(day["days"]["2026-12-02"]["frames"], 3);
+    assert_eq!(day["days"]["2026-12-02"]["over"], 1);
+
+    rt.update(|st, _| system::open(st));
+    let limit = Instant::now();
+    while !ready(&rt.state) {
+        assert!(
+            limit.elapsed() < Duration::from_secs(10),
+            "system never ready"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        rt.frame(1.0 / 60.0);
+    }
+    // A ready view and even a later poll do not count without a drawn-frame observation.
+    rt.frame(1.0);
+    let day = figures(&rt);
+    assert!(day["days"]["2026-12-02"]["timings"]["system_ms"].is_null());
+    {
+        let mut frames = rt.state.speed_frames.as_ref().unwrap().borrow_mut();
+        frames.begin(Instant::now());
+        frames.confirmed(SystemTime::now(), Instant::now());
+    }
+    rt.update(|st, _| frame(st));
+    let day = figures(&rt);
+    assert_eq!(
+        day["days"]["2026-12-02"]["timings"]["system_ms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// Content which lands after the first frame is counted only after a later drawn frame.
+#[test]
+fn ios_content_after_first_frame() {
+    let fake = Arc::new(Fake::console());
+    let mut prefs = Prefs::memory();
+    prefs.set("origin", KEPT).unwrap();
+    let mut rt = runtime_with(&fake, prefs, device_for(PHONE), PHONE);
+    let wall = SystemTime::now();
+    let frames = std::rc::Rc::new(RefCell::new(Frames::default()));
+    rt.update(|st, _| {
+        assert!(!ready(st));
+        st.speed_frames = Some(frames);
+        let tracker = st.speed.as_mut().unwrap().get_mut();
+        tracker.start = Some(wall - Duration::from_millis(500));
+        tracker.drawn = false;
+        capture(st);
+        ios_ready(st, wall, Instant::now());
+        signin::given(st);
+    });
+    let limit = Instant::now();
+    while !ready(&rt.state) {
+        assert!(
+            limit.elapsed() < Duration::from_secs(10),
+            "home never ready"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        rt.frame(1.0 / 60.0);
+    }
+    let figures = |rt: &Runtime<State>| {
+        serde_json::to_value(&rt.state.speed.as_ref().unwrap().borrow().days).unwrap()
+    };
+    assert!(figures(&rt)["days"]["2026-12-02"]["timings"]["content_ms"].is_null());
+    {
+        let mut frames = rt.state.speed_frames.as_ref().unwrap().borrow_mut();
+        frames.begin(Instant::now());
+        frames.confirmed(SystemTime::now(), Instant::now());
+    }
+    rt.update(|st, _| frame(st));
+    assert_eq!(
+        figures(&rt)["days"]["2026-12-02"]["timings"]["content_ms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 /// A run that moves by itself would be sent as the owner's use.
 #[test]
 fn a_measuring_run_or_a_copy_is_not_ordinary_use() {
