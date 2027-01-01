@@ -373,6 +373,19 @@ A release `page-viewer` copy was measured on a real iPhone on 2026-12-31, in thr
 The iPhone simulator's first-draw and scrolling figures, the actual Mac installed bundle size, and actual App Store download sizes remain unmeasured.
 Simulator RSS without draw/scroll callback logs does not establish the memory target.
 
+A later release page-viewer copy measured on 2026-12-31 with the t-3464 meter missed 15, 19 and 16 of 300 counted scroll intervals in three rounds; the worst was 23.5 ms against the unchanged 16.667 ms budget.
+Across the rounds, late offsets recurred every 80 points from about 200 to 900, with intervals of 18 to 20 ms and main-thread CPU of 2 to 5 ms, rising to 7 to 13 ms near 720 to 920 points.
+They then recurred every 160 points from 1,320 to about 2,120, with intervals of 17 to 23.5 ms and CPU of 4 to 7 ms.
+Median CPU per step was 5.7 ms; at most five of 301 steps exceeded 8.3 ms, and the first step took 15 to 16 ms in two rounds.
+These CPU and interval figures do not name the wait or prove a frame reached the screen.
+
+The iOS inspection meter records a `trace_scroll` event after a completed scroll, with each reached offset's elapsed milliseconds from source loading and its phone wall-clock Unix time in milliseconds, including the initial offset; repeated polls at the same offset are not anchors.
+A missing wall-clock reading is null, not zero, and the event carries the scroll's disturbance flag.
+To investigate a late interval, capture an Instruments System Trace of the phone while running the ten-page inspection case, retain the raw meter output and trace, align their absolute times after checking phone and trace clock agreement, and inspect the main thread's state and call stacks between the two anchors around the late offset.
+Check successive wall-clock differences against elapsed-time differences and allow for clock skew and timestamp uncertainty; if the clocks cannot be aligned closely enough, or a timestamp is missing or the scroll disturbed, that interval is unmeasured rather than a finding.
+The trace may distinguish a blocked call, runnable delay and active work, but neither the anchors nor a scheduler gap alone identify a resource; name a cause only when the trace supplies evidence for it.
+The meter remains inspection-only and recording or tracing overhead may alter timing, so compare the instrumented run with the ordinary inspection runs.
+
 Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured.
 The iPhone missed two targets on 2026-12-31; pages are on there by decision, and t-3464 works on the misses.
 
