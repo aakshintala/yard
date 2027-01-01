@@ -624,6 +624,11 @@ impl Store {
             (CommitmentState::Done | CommitmentState::Dropped, Some(text)) => check_text(text)?,
             _ => return Err(StoreError::BlankCommitmentText),
         }
+        // Only `settle_kept` writes the read text: a commitment closed by hand
+        // with it would look closed by a read (t-3448).
+        if state == CommitmentState::Done && text == Some(CLOSED_BY_READ) {
+            return Err(StoreError::ReservedCommitmentText);
+        }
         let tx = self.transaction()?;
         let commitment = self.commitment(id)?;
         // Already done by its role's read of a helper job: `done` again is

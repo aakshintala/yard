@@ -2369,8 +2369,9 @@ fn yard_post_takes_skills_and_refuses_one_it_cannot_give() {
 fn a_commitment_its_role_read_is_closed_already_and_a_dropped_one_is_still_refused() {
     // t-3448: yardd closes a commitment "its role read it" when the role reads
     // the helper job; `done` on it says so and changes nothing.
-    let world = World::new("read-commitments");
-    world.new_ticket("one", &[]);
+    let mut world = World::new("read-commitments");
+    world.activate_flywheel();
+    let (_store, read) = super::parks::read_commitment(&world);
     let add = |when: &str| {
         world
             .yard(&[
@@ -2390,17 +2391,8 @@ fn a_commitment_its_role_read_is_closed_already_and_a_dropped_one_is_still_refus
             .unwrap()
             .to_string()
     };
-    let read = add("ticket:t-1:merged");
     let dropped = add("ticket:t-1:closed");
     let id = |name: &str| name.trim_start_matches("C-").parse::<i64>().unwrap();
-    world
-        .store
-        .close_commitment(
-            id(&read),
-            crate::store::CommitmentState::Done,
-            Some(crate::store::CLOSED_BY_READ),
-        )
-        .unwrap();
     world
         .yard(&[
             "commitment",
@@ -2425,4 +2417,46 @@ fn a_commitment_its_role_read_is_closed_already_and_a_dropped_one_is_still_refus
 
     let refused = world.yard(&["commitment", "done", &dropped]).unwrap_err();
     assert!(refused.to_string().contains("dropped"), "{refused}");
+}
+
+#[test]
+fn a_commitment_closed_by_hand_with_the_read_text_is_refused_and_stays_open() {
+    // t-3448: the read text is yardd's own; a hand-typed `--text` with it
+    // must not make the commitment look closed by a read.
+    let world = World::new("read-text-by-hand");
+    world.new_ticket("one", &[]);
+    let added = world
+        .yard(&[
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            "ticket:t-1:merged",
+            "--then",
+            "rebase t-2",
+        ])
+        .unwrap()
+        .text;
+    let name = added.split('\t').next().unwrap().to_string();
+    let refused = world
+        .yard(&[
+            "commitment",
+            "done",
+            &name,
+            "--text",
+            crate::store::CLOSED_BY_READ,
+        ])
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("say how this one was finished"),
+        "{refused}"
+    );
+    let open = world
+        .store
+        .commitment(name.trim_start_matches("C-").parse().unwrap())
+        .unwrap();
+    assert_eq!(open.state, crate::store::CommitmentState::Open);
 }

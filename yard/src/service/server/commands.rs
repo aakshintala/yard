@@ -1813,14 +1813,14 @@ enum HelperCaller {
 fn not_a_helper(store: &Store, job: i64, error: StoreError) -> CliError {
     match store.job_placed(crate::types::JobId(job)) {
         Ok(Some((found, ..))) => {
-            let (kind, read) = match found.kind {
-                crate::ports::job_runner::JobKind::Build => {
-                    ("build", format!("`yard job log {job}` reads it"))
-                }
+            // A model job's session is named by its job key, not its number:
+            // `session show <number>` prefers a session run with that number.
+            let kind = found.kind.to_string();
+            let read = match found.kind {
                 crate::ports::job_runner::JobKind::Check => {
-                    ("check", format!("`yard job log {job}` reads it"))
+                    format!("`yard job log {job}` reads it")
                 }
-                _ => ("model", format!("`yard session show {job}` reads it")),
+                _ => format!("`yard session show {}` reads its session", found.key),
             };
             CliError::Service(format!("job {job} is a {kind} job: {read}"))
         }

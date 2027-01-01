@@ -2872,12 +2872,10 @@ fn activation_end_waiting_on_a_ticket_records_the_wait_and_refuses_a_closed_one(
     assert_eq!(ended.end_reason, Some(crate::store::EndReason::Waiting));
 }
 
-#[test]
-fn hand_up_naming_a_commitment_its_role_read_says_it_is_closed_already() {
-    // t-3448: `--only` on a commitment its role closed by reading the helper
-    // job says so; nothing is handed up.
-    let mut world = World::new("hand-up-read");
-    world.activate_flywheel();
+/// A commitment its role closed by reading a kept helper job (t-3448): a
+/// park starts the role's activation, the activation runs, its kept helper
+/// is read through `helper_read`. Returns the store and the commitment's name.
+pub(super) fn read_commitment(world: &World) -> (Store, String) {
     let store = Store::open(&world.config.database, world.clock.clone())
         .unwrap()
         .with_routing(world.config.park_routing());
@@ -2889,32 +2887,24 @@ fn hand_up_naming_a_commitment_its_role_read_says_it_is_closed_already() {
     // The park queues the role's activation, as in the test above.
     let payload = serde_json::json!({"step": "build", "reason": "job_failed"});
     store.append_event(ticket, "parked", &payload).unwrap();
-    let added = world
-        .yard(&[
-            "commitment",
-            "add",
-            "--role",
-            "flywheel",
-            "--when",
-            "ticket:t-1:merged",
-            "--then",
-            "rebase t-2",
-        ])
-        .unwrap()
-        .text;
-    let read = added.split('\t').next().unwrap().to_string();
-    store
-        .close_commitment(
-            1,
-            crate::store::CommitmentState::Done,
-            Some(crate::store::CLOSED_BY_READ),
-        )
-        .unwrap();
     let started = crate::store::Started {
         key: "A-1".to_string(),
         ..crate::store::Started::default()
     };
     store.mark_running(1, &started).unwrap();
+    let store = store.with_activation(1, "flywheel");
+    let (helper, kept) = store.new_kept_helper("model-a", 1).unwrap();
+    crate::activations::helper_read(&store, helper.id).unwrap();
+    (store, kept.name())
+}
+
+#[test]
+fn hand_up_naming_a_commitment_its_role_read_says_it_is_closed_already() {
+    // t-3448: `--only` on a commitment its role closed by reading the helper
+    // job says so; nothing is handed up.
+    let mut world = World::new("hand-up-read");
+    world.activate_flywheel();
+    let (_store, read) = read_commitment(&world);
     let said = world
         .yard_in(
             1,

@@ -2055,9 +2055,37 @@ fn session_show_of_a_session_run_number_that_is_also_a_job_means_the_run() {
     assert!(show.text.contains("job two's narrow fix"), "{}", show.text);
 }
 
-/// A pipeline run with the same number as a job does not stop that job's
-/// session log from being shown: run 3 exists, job 3 has a log, and
-/// `session show 3` shows the log.
+#[test]
+fn a_job_key_shows_its_own_session_not_the_session_run_with_its_number() {
+    // t-3448: `job output` names a model job's session by its job key, since
+    // the number 1 is also session run 1, which is job 2's. The key shows
+    // job 1's own session, which has no log here, not job 2's.
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("session-show-by-key");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    let no_log = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let with_log = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    assert_eq!(no_log.id.0, 1, "the test needs job 1 to have no log");
+    let batch = [json!({"kind": "said", "at": 1_000, "text": "job two's narrow fix"})];
+    world.store.log_append(&with_log.key, 0, &batch).unwrap();
+
+    let session = world.yard(&["session", "show", &no_log.key]).unwrap_err();
+    assert!(
+        session.to_string().contains("has no session log"),
+        "{session}"
+    );
+    let shown = world.yard(&["session", "show", &with_log.key]).unwrap();
+    assert!(
+        shown.text.contains("job two's narrow fix"),
+        "{}",
+        shown.text
+    );
+}
 #[test]
 fn session_show_takes_a_job_number_that_a_pipeline_run_also_has() {
     use crate::ports::job_runner::JobKind;
