@@ -379,6 +379,7 @@ fn activation_and_role_commands_show_selected_separately_from_actual() {
         &Command::Role {
             command: RoleCommand::Show {
                 role: "flywheel".into(),
+                host: None,
             },
         },
         &store,
@@ -519,6 +520,7 @@ fn session_and_role_commands_write_words_not_machine_json() {
         Command::Role {
             command: RoleCommand::Show {
                 role: "flywheel".into(),
+                host: None,
             },
         },
         Command::Session {
@@ -585,4 +587,59 @@ fn a_hosts_role_sessions_are_the_running_ones_on_it() {
         .unwrap();
     let on = |host| store.role_sessions_on(host).unwrap();
     assert_eq!(["lane-host", "old-host", "empty-host"].map(on), [1, 1, 0]);
+}
+
+#[test]
+fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
+    use crate::cli::{Command, RoleCommand};
+    let store = setup();
+    let idle = thread(&store, "idle thread");
+    crate::store::testing::connection(&store)
+        .execute(
+            "INSERT INTO role_placements VALUES ('flywheel', ?1, 'previous-host', 2)",
+            [format!("topic:{idle}")],
+        )
+        .unwrap();
+    let row = queued(&store);
+    let config = crate::config::Config::parse(
+        &crate::config::testing::full("test.db"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    let show = |host: &str| {
+        crate::cli::execute_store(
+            &Command::Role {
+                command: RoleCommand::Show {
+                    role: "flywheel".into(),
+                    host: Some(host.into()),
+                },
+            },
+            &store,
+            &config,
+            &mut std::io::empty(),
+        )
+        .unwrap()
+    };
+    let output = show("lane-host");
+    let on = &output.value[0]["on_host"];
+    assert_eq!(on["default"], true);
+    assert_eq!(on["sessions"][0]["activation"], row.id);
+    assert_eq!(on["sessions"][0]["state"], "queued");
+    assert_eq!(on["threads"], serde_json::json!([]));
+    assert!(!output.text.contains('{'));
+
+    crate::store::testing::connection(&store)
+        .execute(
+            "INSERT INTO jobs (kind, key, started_at, parent, caller, host) VALUES ('helper', 'there', 1, ?1, 'flywheel', 'previous-host')",
+            [row.id],
+        )
+        .unwrap();
+    let output = show("previous-host");
+    let on = &output.value[0]["on_host"];
+    assert_eq!(on["default"], false);
+    assert_eq!(on["sessions"], serde_json::json!([]));
+    assert_eq!(on["helpers"].as_array().unwrap().len(), 1);
+    assert_eq!(on["threads"], serde_json::json!([format!("topic:{idle}")]));
+    assert_eq!(on["moves"], serde_json::json!([]));
+    assert_eq!(on["lost"], serde_json::json!([]));
 }

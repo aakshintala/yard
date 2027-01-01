@@ -1354,6 +1354,42 @@ A `role_launch` order must name the mapped role and that digest; wrong peer uid,
 A moved thread starts a new conversation on the other machine from the board's memory; its old files stay where they were.
 While the machine is unreachable its threads wait for it.
 
+### Removing the role
+
+Run this from `yard/` on yardd's machine, as an administrator whose SSH and `sudo` reach `<host>`.
+The first command checks everything, prints what it would do and changes nothing; the second does it.
+
+```sh
+python3 deploy/role-machine.py remove <host> --role <name>
+python3 deploy/role-machine.py remove <host> --role <name> --confirm
+```
+
+It is refused, and changes nothing, while yard still has any of these on `<host>`; it names each one:
+
+- a queued or running session of the role, or a helper of one: wait for it or stop it;
+- a thread placed there, idle ones included: move each with `yard role move <name> --subject topic:<n> --host <other> --confirm`;
+- a move not finished, or a job lost there and not accounted for;
+- the role's default: choose another machine with `yard role host <name> <other>`.
+
+`yard role show <name> --host <host>` prints how many of each there are, and its `--json` form names them.
+It also refuses an account `role-machine.py add` did not make: take that one away by hand.
+
+With `--confirm` it works in this order:
+
+1. It takes the role's table for `<host>` out of yard's configuration, then runs `yard config check` and `yard config reload`.
+   If either fails, or work came in meanwhile, it puts the file back and stops, with nothing on `<host>` changed.
+2. It stops the role's runner for good, and stops there if the account still runs anything.
+3. It removes the tools' sign-ins from the account's home, `~/.config/yard/harness.env` included, and asks each tool that can say whether it is still signed in.
+   This does not revoke a login or key at its provider; do that there if it must stop working everywhere.
+4. It removes the role's settings, policy, mapping and socket folder, and takes the worker out of the role's group.
+
+It keeps the account and every other file in its home, and says so.
+Add `--delete-files` to delete the account and its whole home too; this cannot be undone.
+You can also do that later, with the same command and `--delete-files`.
+While the kept account is there, `add` refuses the role on that machine: delete it first.
+
+After a failure, run the same command again: it goes on from what is left.
+
 ## A role's own runner
 
 **Before upgrading a host already using `enforce = "on"`:** every role with activations on must have its own distinct `account`, different from yardd's user and every other activated role's account. Set up each account and runner below and check its home is 0700 and its groups are its own and `yard-clients`, never `yard` or `yard-worker`. Run `sudo yard check-perms` with the new build before switching; if the accounts are not ready, turn enforcement down before upgrading (the new build cannot load the old config with enforcement on). To remove an account later, turn enforcement down first. The chief's own session is not counted.

@@ -30,6 +30,7 @@ No fallback host or additional account access is granted.
 Role list/detail and `yard role list/show` separate `default_host`, saved `placements` and queued/running `active` activations.
 `placements` includes only threads with queued/running work or a pending move, looked up from that current work through indexed reads, never by scanning historical placements.
 An idle thread's saved override remains available in its thread read.
+`yard role show <role> --host <host>` adds `on_host`, all that ties the role to that machine: `default`, `sessions`, `helpers`, `threads` (idle ones included), `moves` still pending and `lost` jobs not reconciled; `deploy/role-machine.py remove` refuses on any of them.
 Host members use the running and per-role queued indexes, and status reads members once per host.
 Human commands print placement, route and member words rather than JSON; session machine words are omitted entirely for job readers.
 Thread reads separately report the default, saved override, selected host/generation and active sessions.

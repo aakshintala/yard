@@ -1326,7 +1326,13 @@ pub enum RoleCommand {
     /// List roles with selected placements and actual session machines.
     List,
     /// Show one role's placements, actual routes and pending deliveries.
-    Show { role: String },
+    Show {
+        role: String,
+        /// Also everything that ties the role to this machine, idle threads
+        /// included: what `deploy/role-machine.py remove` refuses on.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Print a role's mark, or set it with `--glyph`, `--colour` or both:
     /// the part not given stays as the mark has it now, and the whole pair
     /// is stored as picked. A pair another role holds is refused with its
