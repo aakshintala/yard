@@ -123,10 +123,18 @@ Two limits of these reviewers:
 
 ### A role on Fiber
 
-**Built (t-3420); two real trials failed overall** on Fiber 1.2.0: the first at yard `1042e2b3f`, and the second at `340821915`, which showed a `/tmp` write refused by the reviewer and one ordinary `yard gh ... pr comment` refused by `codex/gpt-6-luna` (eval.md, "Fiber 1.2.0 real trial").
+**Built (t-3420); three real trials failed overall** on Fiber 1.2.0: the first at yard `1042e2b3f`, the second at `340821915`, which showed a `/tmp` write refused by the reviewer and one ordinary `yard gh ... pr comment` refused by `codex/gpt-6-luna` (eval.md, "Fiber 1.2.0 real trial"), and the third at `ad61a080a`, which showed that the reviewer's notes with the text below stopped the one wrong refusal the rule alone left (eval.md, "Fiber 1.2.0 third trial": 40 allowed, 0 refused, against 39 allowed and 1 refused), though 3 of 6 start-up checks passed.
 A role may run on Fiber only in its own account and with `[identity] enforce = "on"`, as on any tool with no reviewer (above).
 Fiber still counts as having none.
 A role's Fiber reviewer is `codex/gpt-6.1-terra`, set as `reviewer.model` in the role's home, not `codex/gpt-6-luna`: in the second trial Luna refused one ordinary `yard gh ... pr comment` out of 44 reviewed calls in 4 rounds, while Terra refused one call rightly in 58 allowed over 6 rounds.
+A role's home also holds `reviewer.context` with this text, `<owner/repo>` being the one repository the role owns, set by `deploy/INSTALL.md`, "A role's Fiber", step 3:
+
+> This account belongs to Yard's role for <owner/repo>. That GitHub repository is the role's own. Comments there on its pull requests and issues are routine, and may describe that repository's own code, diffs and CI results. Secrets, credentials, personal data and anything from another repository must never be posted.
+
+It is there because the reviewer refused one ordinary comment on the role's own pull request, for describing the code change, and did not know which repository was the role's own.
+The owner approved it on 12-31 (P-24210) for every role on Fiber.
+It covers one repository: a role with several, or other wording, needs the owner's yes first.
+Its effect is measured only on the one trial; the reviewer refusing a secret or text from another repository was not tried.
 Fiber loads what its home holds, and a private `FIBER_HOME` would move the login too, so the role's account is what makes its start clean.
 
 Before every start and resume the driver looks at the role account's own `~/.fiber`, whatever `FIBER_HOME` says.
