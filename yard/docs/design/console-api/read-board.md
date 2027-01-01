@@ -247,7 +247,7 @@ Beside the thread row's fields, `marked` says the thread holds the owner's unrea
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `replies`, `last`, `subscribers`, `last_id`, `last_from` | | As in the thread list | As there |
 | `ticket`, `ticket_title`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
 | `role_machines` | array | Each configured role's selection and active sessions on this root, not the whole Direct conversation or channel | role placement reads |
-| `role_machines[].role`, `role_machines[].default_host`, `role_machines[].selected_host` | string, the last one or null | Role, default and chosen machine (null while a role with a `hosts` list has placed nothing here), separately from any actual session host | role_defaults, role_placements |
+| `role_machines[].role`, `role_machines[].default_host`, `role_machines[].selected_host` | string, the last two or null | Role, default machine (null for a role with a `hosts` list, whose row also has that list as `hosts`, string[], first choice first) and chosen machine (null while such a role has placed nothing here), separately from any actual session host | role_defaults, role_placements |
 | `role_machines[].saved_override` | string or null | Saved thread override or none | role_placements |
 | `role_machines[].generation` | integer or null | Saved placement generation, unknown before one exists | role_placements |
 | `role_machines[].sessions` | array | Active `{activation, machines}` rows; machine object as specified above | activations |

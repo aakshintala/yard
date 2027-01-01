@@ -323,7 +323,7 @@ Human role, session and status commands print words, not machine JSON: sessions 
 
 | Surface | Required information/control |
 |---|---|
-| Role list/detail, role settings | Default machine, effective placements and active machines; owner/admin may change default |
+| Role list/detail, role settings | Default machine, or the list with no default named for a role that has one, effective placements and active machines; owner/admin may change default |
 | Topic, Direct thread, channel thread detail | This role's selected machine, actual session machine/status; choose override or move with the section 6 confirmation |
 | Activation list/detail, session list/detail and logs | Immutable machine/account label, generation and unreachable/stop-pending state; historical rows keep their original machine |
 | System machines and running members | Roles and helpers alongside lanes, last seen, readiness, build usage and per-host holds |

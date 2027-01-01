@@ -29,6 +29,7 @@ No additional account access is granted, and a role with no `hosts` list gets no
 
 `machines` is additive; existing JSON envelopes and fields remain.
 Role list/detail and `yard role list/show` separate `default_host`, saved `placements` and queued/running `active` activations.
+A role with a `hosts` list has no one default: these reads and the thread reads give it a null `default_host` and the list as `hosts`, and the commands and `yard doctor` name the list.
 `placements` includes only threads with queued/running work or a pending move, looked up from that current work through indexed reads, never by scanning historical placements.
 An idle thread's saved override remains available in its thread read.
 Host members use the running and per-role queued indexes, and status reads members once per host.

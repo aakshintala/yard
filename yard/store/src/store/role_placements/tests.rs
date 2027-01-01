@@ -532,9 +532,18 @@ fn a_list_role_is_placed_by_hand_only_for_a_thread_and_only_within_the_list() {
     let owner = Actor::Owner;
     let refused = |result: Result<(), StoreError>| result.unwrap_err().to_string();
 
+    // No read calls the first choice the default: work may go to any of them.
+    let subject = thread(&store);
+    let root = subject.id.unwrap();
+    let of_role = store.role_machines("flywheel").unwrap();
+    let in_thread = store.thread_machines(&["flywheel"], root).unwrap();
+    for read in [&of_role, &in_thread[0]] {
+        assert_eq!(read["default_host"], serde_json::Value::Null);
+        assert_eq!(read["hosts"], serde_json::json!(["mac", "lane-host"]));
+    }
+
     let why = refused(store.set_role_host(&owner, "flywheel", "mac"));
     assert!(why.contains("edit `hosts` in its config"), "{why}");
-    let subject = thread(&store);
     let outside = "other is not in the hosts list of role flywheel (mac, lane-host)";
     let why = refused(store.set_role_subject_host(&owner, "flywheel", subject, "other"));
     assert!(why.contains(outside), "{why}");

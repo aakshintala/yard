@@ -10,7 +10,8 @@ Host membership reads use running and per-role queued indexes, once per host in 
 Human command output uses words, not machine JSON; session machine words are absent for job readers.
 An active row is `{activation, subject, machines}`.
 Topic/thread detail has `role_machines[]`: `{role, default_host, saved_override, selected_host, generation, sessions}`, with sessions carrying `{activation, machines}`.
-`selected_host` is null when the role has a `hosts` list and the thread no placement yet; `default_host` is then the list's first host.
+For a role with a `hosts` list, `default_host` is null in both and `hosts`, left out for any other role, is the list, first choice first: its new work may go to any of them, so none is its default.
+`selected_host` is null while such a role has placed nothing on the thread.
 Direct and channel threads use their own root, not the whole conversation or channel.
 Thread-list activity, Needs you summaries, search's thread results and Activity post rows also carry `role_machines`; failed-twice alerts name the execution machine in their text, retained by these reads.
 

@@ -118,8 +118,12 @@ impl Machines {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct InThread {
     pub(crate) role: String,
+    /// Null for a role with a list.
     #[serde(default)]
     pub(crate) default_host: Option<String>,
+    /// The role's list of machines for new work, first choice first; empty for a role without one.
+    #[serde(default)]
+    pub(crate) hosts: Vec<String>,
     /// The machine saved for this thread; null while it follows the default.
     #[serde(default)]
     pub(crate) saved_override: Option<String>,
@@ -155,6 +159,10 @@ impl InThread {
     pub(crate) fn selected(&self) -> String {
         let selected = self.selected_host.as_deref().unwrap_or("unknown");
         match self.saved_override {
+            Some(_) if !self.hosts.is_empty() => {
+                let list = self.hosts.join(", ");
+                format!("{selected}, kept for this thread (new work: first free of {list})")
+            }
             Some(_) => {
                 let default = self.default_host.as_deref().unwrap_or("unknown");
                 format!("{selected}, set for this thread (default {default})")
@@ -164,12 +172,16 @@ impl InThread {
     }
 }
 
-/// A role's `machines`: its default, the threads with their own placement and work now, and its
+/// A role's `machines`: its default or list, the threads with their own placement and work now, and its
 /// queued and running activations.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct OfRole {
+    /// Null for a role with a list.
     #[serde(default)]
     pub(crate) default_host: Option<String>,
+    /// The role's list of machines for new work, first choice first; empty for a role without one.
+    #[serde(default)]
+    pub(crate) hosts: Vec<String>,
     #[serde(default)]
     pub(crate) placements: Vec<Placement>,
     #[serde(default)]

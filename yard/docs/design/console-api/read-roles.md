@@ -43,7 +43,7 @@ Fixture: `fixtures/roles.json`.
 | `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, and the roles `[repos.<name>] role` names (`Config::role_names`) |
 | `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
 | `roles[].machines` | object | Default, saved placements and active machine routes; never execution inferred from a default | role placement reads |
-| `roles[].machines.default_host` | string | Chosen default machine | role_defaults |
+| `roles[].machines.default_host` | string or null | Chosen default machine; null for a role with a `hosts` list, whose `machines` also has that list as `hosts`, string[], first choice first | role_defaults |
 | `roles[].machines.placements`, `roles[].machines.active` | array | Saved overrides and active activation machine objects, as specified above | role_placements, activations |
 | `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 
@@ -57,7 +57,7 @@ Unknown role: 404.
 |---|---|---|---|
 | `name`, `doing`, `since` | | As in the list | As in the list |
 | `machines` | object | As in the role list: default, saved placements and active routes | role placement reads |
-| `machines.default_host` | string | Chosen default, not an actual process | role_defaults |
+| `machines.default_host` | string or null | As in the role list, with `hosts` beside it for a role with a list; not an actual process | As there |
 | `machines.placements`, `machines.active` | array | Saved overrides and queued/running activation machine objects | role_placements, activations |
 | `waiting` | string[] | What it waits on, as the role wrote it; `[]` until it sets any | role_status.waiting |
 | `state` | `working`, `idle`, `stuck` or null | As `direct[].state` in `GET /api/nav` ("A role's state"); `null` for a role yard does not run as jobs | activations, config |

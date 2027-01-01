@@ -32,9 +32,10 @@ pub(crate) fn role_rest(
             let mut lines = Vec::new();
             for name in names {
                 let machines = store.role_machines(name)?;
+                let new_work = super::doctor::new_work(&machines);
                 lines.push(format!(
-                    "{name}: default {}",
-                    machines["default_host"].as_str().unwrap_or("unknown")
+                    "{name}: {}",
+                    new_work.as_deref().unwrap_or("default unknown")
                 ));
                 for active in machines["active"].as_array().into_iter().flatten() {
                     if let Some(id) = active["activation"].as_i64() {

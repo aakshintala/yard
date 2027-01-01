@@ -176,10 +176,22 @@ impl Store {
             let row = self.activation(id)?;
             Ok(json!({"activation": id, "subject": row.subject, "machines": self.activation_machines(&row)?}))
         }).collect::<Result<Vec<_>, StoreError>>()?;
-        Ok(
-            json!({"default_host": shown_host(&self.role_default_host(role)?),
-            "placements": placements, "active": active}),
-        )
+        let mut value = json!({"placements": placements, "active": active});
+        self.add_new_work_hosts(role, &mut value)?;
+        Ok(value)
+    }
+
+    /// Where `role`'s new work goes: `default_host`, or for a role with a list
+    /// a null one and the list as `hosts`, since no one machine is its default.
+    fn add_new_work_hosts(&self, role: &str, value: &mut Value) -> Result<(), StoreError> {
+        match self.routing.role_lists.get(role) {
+            Some(list) => {
+                value["default_host"] = Value::Null;
+                value["hosts"] = list.iter().map(|host| shown_host(host)).collect();
+            }
+            None => value["default_host"] = json!(shown_host(&self.role_default_host(role)?)),
+        }
+        Ok(())
     }
 
     /// Recent jobs, bounded in SQL; explicit helper placements win over the
@@ -422,12 +434,12 @@ impl Store {
                     Ok(json!({"activation": id, "machines": self.activation_machines(&row)?}))
                 })
                 .collect::<Result<Vec<_>, StoreError>>()?;
-            values.push(
-                json!({"role": role, "default_host": shown_host(&self.role_default_host(role)?),
+            let mut value = json!({"role": role,
                 "saved_override": placement.as_ref().map(|p| shown_host(&p.0)),
                 "selected_host": selected.as_deref().map(shown_host), "generation": placement.map(|p| p.1),
-                "sessions": sessions}),
-            );
+                "sessions": sessions});
+            self.add_new_work_hosts(role, &mut value)?;
+            values.push(value);
         }
         Ok(json!(values))
     }

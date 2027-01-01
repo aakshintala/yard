@@ -177,6 +177,7 @@ The selected machine and the actual one are always said apart, an unknown one as
   That route is the session's own and never changes.
   A selected-machine line appears only for roles with a saved thread machine different from the default: "Selected machine for Flywheel, Surveyor: mac, set for this thread (default box)".
   A saved machine equal to the default stays saved but draws no line.
+  A role with a list has no default, so its line names the list: "mac, kept for this thread (new work: first free of box, mac)".
   With no machine lines or working line, the foot and its rule are absent.
 - A role held up on its machine is never drawn as "is working" or "is waiting to start".
   Held up means blocked, waiting for a machine, stop pending, state unknown, running elsewhere than selected, or started with a message not known to be delivered.
@@ -184,6 +185,7 @@ The selected machine and the actual one are always said apart, an unknown one as
 - With two or more configured machines the app has the controls; with one, or from an older server, there are none.
   The choices are the machines in `/api/system` `hosts` that report role readiness.
   In the sheet's Machines, Change default sits under the default.
+  A role with a list shows "New work: first free of box, mac" instead and has no such button: only the config changes a list.
   A thread's ⋯ holds Machine, which lists each of its roles with that role's machine; picking one opens a dialog that lists the machines with the current one marked.
   The thread's foot names machines and is not a control.
   No screen is added.
