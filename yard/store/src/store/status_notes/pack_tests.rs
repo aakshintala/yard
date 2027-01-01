@@ -649,22 +649,24 @@ fn an_oversized_pack_cuts_in_order_and_each_only_as_far_as_needed() {
 #[test]
 fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
     let (store, _) = activating();
+    // With no workflow role, a workflow edit park is the owner's to take.
+    let mut routing = crate::store::testing::routing();
+    routing.activating = store.routing.activating.clone();
+    routing.workflows.clear();
+    let store = store.with_routing(routing);
     let long = "word ".repeat(60);
-    let owed = |count: usize| {
-        for n in 0..count {
-            let id = ticket(&store, &format!("Card {n}"), &[]).id;
-            let post = crate::store::NewPost {
-                sender: ROLE.to_string(),
-                addressee: Some(OWNER.to_string()),
-                kind: crate::store::PostKind::Alert,
-                ticket: Some(id),
-                reply_to: None,
-                body: format!("Owed {n}. {long}"),
-            };
-            store.new_post(&post).unwrap();
+    let owed = |range: std::ops::Range<usize>| {
+        for n in range {
+            let id = ticket(&store, &format!("Card {n} {long}"), &[]).id;
+            event(
+                &store,
+                id,
+                "parked",
+                json!({"step": "build", "reason": "workflow_edit", "seen": "x", "logs": []}),
+            );
         }
     };
-    owed(1);
+    owed(0..1);
     for n in 0..200 {
         let id = ticket(&store, &format!("Merged {n} {long}"), &[]).id;
         event(&store, id, "merge.done", json!({}));
@@ -676,15 +678,16 @@ fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
         "{}",
         text.len()
     );
-    assert!(text.contains("Owed 0."), "{text}");
+    assert!(text.contains("Card 0 "), "{text}");
     assert!(
         text.contains("merged tickets without `visible` left out."),
         "{text}"
     );
-    owed(120);
+    // What the owner is owed is never cut to fit: past the cap it all stays.
+    owed(1..121);
     let (text, _) = pack(&store);
     assert!(text.len() > crate::values::constants::PACK_MAX_BYTES);
-    for n in 0..120 {
-        assert!(text.contains(&format!("Owed {n}. ")), "{n}");
+    for n in 0..121 {
+        assert!(text.contains(&format!("Card {n} ")), "{n}");
     }
 }
