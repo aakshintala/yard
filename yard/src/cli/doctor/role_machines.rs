@@ -7,7 +7,7 @@ use serde_json::Value;
 
 /// The words for where a role's new work goes, from its `machines` read:
 /// its default machine or its list; `None` when the read has neither.
-pub(in crate::cli) fn new_work(machines: &Value) -> Option<String> {
+pub(crate) fn new_work(machines: &Value) -> Option<String> {
     if let Some(list) = machines["hosts"].as_array() {
         let hosts = list.iter().filter_map(Value::as_str).map(str::to_string);
         return Some(listed(hosts));

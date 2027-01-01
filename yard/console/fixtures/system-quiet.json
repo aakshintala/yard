@@ -308,5 +308,23 @@
   "draining": null,
   "db_bytes": 412000000,
   "silent": [],
+  "role_machines": [
+    {
+      "default_host": "box",
+      "role": "surveyor"
+    },
+    {
+      "default_host": null,
+      "hosts": [
+        "box",
+        "mac"
+      ],
+      "role": "flywheel"
+    },
+    {
+      "default_host": "box",
+      "role": "switchyard"
+    }
+  ],
   "start_command": "systemctl --user start yardd"
 }

@@ -203,6 +203,14 @@ impl Store {
         Ok(value)
     }
 
+    /// Where `role`'s new work goes, alone: `{role, default_host}`, with
+    /// `hosts` too for a role with a list.
+    pub fn role_new_work(&self, role: &str) -> Result<Value, StoreError> {
+        let mut value = json!({"role": role});
+        self.add_new_work_hosts(role, &mut value)?;
+        Ok(value)
+    }
+
     /// Where `role`'s new work goes: `default_host`, or for a role with a list
     /// a null one and the list as `hosts`, since no one machine is its default.
     fn add_new_work_hosts(&self, role: &str, value: &mut Value) -> Result<(), StoreError> {

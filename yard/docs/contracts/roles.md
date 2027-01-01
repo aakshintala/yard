@@ -53,6 +53,7 @@ A disconnected remote running session says `unknown`.
 Pending sends remain pending; an unresolved in-flight send says `uncertain`, not delivered.
 Host startup holds are independent, with the host-specific resume command as remedy.
 System and status expose `role_members`, `role_hold`, `role_readiness` and the runtime host `last_seen` acknowledgement.
+Both also have `role_machines`, one entry per role, with its default machine or, for a role with a list, a null default and the list; `yard status` prints a line for each role with a list and none for the others.
 Status also gives each host `claude_sign_in`: `{made, days}` of the sign-in its roles share, or null.
 Historical projection `last_seen` is null when no heartbeat is available; connectivity never proves harness readiness.
 `yard doctor --role <role> --host <host>` reports runtime connectivity/holds and configured account labels, explicitly marking unverified readiness unknown.
