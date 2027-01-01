@@ -160,6 +160,9 @@ The deploy-end restart cases retain their one-build, one-record assertions.
 35. **Retry when GitHub or a model fails, and stop at a spend limit.**
     Thorough.
     If it broke: work quietly stops, or money is wasted.
+36. **Put a role on a second machine, keep it going through a lost link, and move it back.**
+    Thorough.
+    If it broke: a role runs on the wrong machine or with another's account, or its messages or record are lost.
 
 ## Proving the tests before deleting others
 

@@ -151,8 +151,8 @@ impl Store {
     pub fn move_role(&self, actor: &Actor, ask: &MoveAsk<'_>) -> Result<MoveAnswer, StoreError> {
         authorized(actor)?;
         // The target first: nothing stops for a move that cannot happen.
-        self.local_placement_host(ask.host)?;
         self.known_role(ask.role)?;
+        self.placement_host_allowed(ask.role, ask.host)?;
         if self.activations_held_on(ask.host)? {
             return Err(StoreError::Activation(format!(
                 "activations on {0} are held after startup failures: repair its runner and run \
@@ -443,7 +443,7 @@ impl Store {
                 return Ok(false);
             }
             // The service's machine may have changed since the request.
-            self.local_placement_host(&asked.to_host)?;
+            self.placement_host_allowed(&asked.role, &asked.to_host)?;
             self.place_moved(&asked, MoveState::Done)?;
             self.note_move(
                 root,

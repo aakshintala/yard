@@ -56,6 +56,27 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 }
 
 #[test]
+fn a_role_asks_another_role_through_the_socket_on_a_new_post_and_on_a_reply() {
+    let world = World::new("board-role-ask");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let post = |more: &[&str]| {
+        let args = ["post", "--from", "surveyor", "--ask", "flywheel"];
+        let rest = ["--kind", "post", "--text", "hi"];
+        let args = [&args[..], &rest[..], more].concat();
+        run_cli(&cli(&world.config_path, &args)).unwrap().text
+    };
+    let root = post(&[]);
+    let reply = post(&["--reply-to", &root]);
+    for id in [root, reply] {
+        let stored = world.store.post(id.parse().unwrap()).unwrap();
+        assert_eq!(stored.tags, ["flywheel"], "post {id}");
+    }
+}
+
+#[test]
 fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
     let world = World::new("board-card");
     let socket = world.config().service.socket.clone();

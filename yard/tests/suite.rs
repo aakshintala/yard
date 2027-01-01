@@ -68,6 +68,7 @@ mod test_isolated_script;
 mod ticket_journeys;
 mod time_zone;
 mod tools_gone;
+mod two_machines;
 mod unit_file;
 mod wait_reconnect;
 mod yardd_check_path;

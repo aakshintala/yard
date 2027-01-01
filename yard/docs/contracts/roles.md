@@ -44,7 +44,7 @@ Thread activity and Needs you summaries carry per-role machine state; Activity p
 Failed-twice alerts name the execution machine, including work appended to an existing alert.
 Helpers use their own explicit host before an inherited parent route, and have no actual host until a handle is recorded.
 
-Queued remote work says `waiting for machine`, with no fallback, unless a recorded preflight/tool/login hold already supplies a more specific blocking reason: that row says `blocked` and retains the recorded reason.
+Queued remote work whose machine is not connected says `waiting for machine`, with no fallback, and with its machine connected says `queued`, unless a recorded preflight/tool/login hold already supplies a more specific blocking reason: that row says `blocked` and retains the recorded reason.
 A pending move blocks queued work; a requested stop remains `stop pending` until confirmed.
 A disconnected remote running session says `unknown`.
 Pending sends remain pending; an unresolved in-flight send says `uncertain`, not delivered.
@@ -56,7 +56,13 @@ Historical projection `last_seen` is null when no heartbeat is available; connec
 ### Placement commands and moves
 
 Each needs the owner or admin under every `enforce` value; the store checks the actor again.
-Any host but `[service] host` is refused: "remote role placement is not enabled; no fallback host is chosen".
+A host other than `[service] host` is accepted only when the role has an account mapping for it, `[identity] enforce = "on"`, and the role's model runs on a tool that passes its job's environment to its commands.
+Otherwise config load, placement and route binding refuse it with the first of these reasons, and no other host is chosen:
+
+- `role <name> has no account mapping for host <host>`
+- `role <name> cannot run on host <host> while identity enforcement is off`
+- `role <name> cannot run on host <host>: model "<model>" runs on <tool>, which does not pass its job's environment to its commands`
+
 
 - `yard role host <role> <host>` sets the default for threads with no saved placement.
   With `--subject topic:<root>` it places that one thread, and is refused once the thread has a placement.
@@ -81,7 +87,7 @@ Any host but `[service] host` is refused: "remote role placement is not enabled;
 ## Provisioned target role runners
 
 The `[role.target]` boundary is opt-in; when absent, the local runner and shared-account paths remain in use.
-Remote placement is still refused until the remaining role-machine tickets and chosen harness support land.
+"Placement commands and moves" below says when a remote placement is accepted.
 
 - `deploy/provision-role.py` runs only as machine administrator.
   It creates a fresh `yard-role-<name>` account and private 0700 home/job/temp/session/clone/ worktree directories, never adopts an existing account, copies a login or installs a tool.
@@ -122,7 +128,6 @@ Remote placement is still refused until the remaining role-machine tickets and c
 ## Route-bound role CLI relay
 
 The transport and grant follow `design/role-machines.md` section 3; relays open before a remote launch and again after a lost link.
-Remote placement stays refused.
 Legacy local and shared-account launches do not use them.
 
 - A relay token uses the existing token table with `scope.relay` containing the immutable role, activation, job key, host, placement generation, account uid, account, runner and mapping revision.
@@ -191,7 +196,6 @@ The relay and lifecycle transport join the ordinary start path (`design/role-mac
 ## Route-bound role lifecycle transport
 
 The lifecycle transport follows `design/role-machines.md` sections 2 and 5.
-Remote placement is still disabled.
 The role router accepts saved remote routes, which the service supplies as "Starting a placed role" above says.
 Local marks without a remote route retain their existing direct socket/shared-account behaviour.
 
@@ -235,7 +239,6 @@ Local marks without a remote route retain their existing direct socket/shared-ac
   yardd retains the existing `sending` marker across a lost reply only for remote role deliveries with a saved route and reconciles even after job completion; stale-send cleanup and activation end cannot turn that unknown outcome into `ended` and rearm it.
   Lane and local activation sends still clear `sending` on `HostDown`; completion answers them `ended`, leaving undelivered notes for the next author-side brief.
   Public delivery stays pending until a receipt is available; richer machine/uncertainty labels remain ticket 6 work.
-  Remote placement remains disabled.
 - Reconnect inventory is route-scoped.
   `role_inventory {id, key}` is nested in `role_call` and returns one `JobEntry` or null; it cannot enumerate another route or the lane runner.
   The service recovers each known job from its durable launch mark, including after a lost launch reply.
@@ -249,4 +252,3 @@ Local marks without a remote route retain their existing direct socket/shared-ac
   Queued work on another host is not held, and running work is still reconciled.
   Existing explicit resume, successful reload and service restart clear the holds; `yard activation resume --host` clears one.
 - CLI relay installation/reinstallation remains outstanding.
-  Remote scheduling and user-visible placement controls remain disabled until the remaining prerequisites land; these internal recovery paths do not enable remote starts.
