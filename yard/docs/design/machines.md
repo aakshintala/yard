@@ -283,14 +283,18 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 - Step 8 is the person's.
   Yard never copies a model login from another machine.
   It gives the command that opens a terminal on the machine through the service, and stops the machine if nobody has signed in after an hour.
+  The sign-in post names the machine's terminal command and each configured tool; when Fiber is configured it also says its provider extensions and running hub are needed.
   `yard host rent <name>` starts it again at that step, with a new hour.
   A model tool with no command that says whether it is signed in is named to the person and not checked.
   For those the person runs `touch ~/.yard-signed-in` as `yard-lane` once signed in, and the step waits for that file as it waits for a sign-in, within the same hour.
 - Steps 6 and 7 are the ones that run as a unit, so a restart of `yardd` finds the unit still there and reads its end.
   When their check passes, yard still waits for a running unit to end and clears its result before moving on, so a later attempt can start a fresh unit.
+  While waiting for sign-in, yard rechecks the toolchain script and reruns it if its text has changed.
+  A finished machine with a configured toolchain repeats the check at its next start, before accepting jobs; the host stays reserved until setup has passed again.
+  A script whose text has not changed is not run again.
 - Setup rereads the machine before each step and stops if deletion or leaving has begun; recording a passed step also preserves a concurrent deletion.
   The pass drives both, one step at a time for each machine, so they never run at once: a yes to delete that lands during a step takes effect when that step returns.
-- A step that fails three times stops the machine and tells the person which step and its last error line.
+- A step that fails three times stops the machine and tells the person which step and its last 20 error lines, with secrets redacted and each line limited in length.
   Clone and toolchain units have a one-hour runtime limit, so a hung command becomes a failed try.
   A half-made machine is never left running.
   Failures are counted from yard's own record, so a restart does not start the count again, but a stop does.
@@ -301,7 +305,7 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 
 A rented machine runs the same worker and runner as any lane host.
 The worker connects out to `[service] worker_listen`, `yardd`'s address on the private network, over the plain connection worker.md section 1 describes.
-Jobs reach `yardd`'s network API at `[client] url`.
+Jobs reach `yardd`'s network API at `[client] url`; a rented host requires this setting even when `[console] listen` is set, and `yard doctor` names it when missing.
 Nothing connects in to the machine, so neither it nor a laptop at home needs a public address.
 
 ### Secrets on their way in

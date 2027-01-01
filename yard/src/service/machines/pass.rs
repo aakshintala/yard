@@ -807,6 +807,23 @@ impl Look<'_> {
             )?;
             return Ok(Start::Later);
         }
+        // A configured toolchain may have changed while this machine slept.
+        // Reserve the host before starting it, so even a fast worker cannot
+        // take work while setup checks and, if necessary, reruns the script.
+        let has_toolchain = self
+            .pass
+            .config
+            .hosts
+            .get(&self.row.host)
+            .and_then(|host| host.rented.as_ref())
+            .is_some_and(|rented| rented.toolchain.is_some());
+        if self.row.setup_step.is_none() && self.pass.setup.is_some() && has_toolchain {
+            if !hosts::jobs_there(self.pass.store, &self.row.host)?.is_empty() {
+                return Ok(Start::Later);
+            }
+            self.put_row(|row| row.setup_step = Some("binary".into()))?;
+            self.pass.shared.rest(&self.row.host, true);
+        }
         // Saved before the call: if the answer is lost, this one may be in
         // force.
         let before = (self.watch.deadline, self.watch.deadline_moved_at);

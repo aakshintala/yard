@@ -174,6 +174,18 @@ fn open(dir: &std::path::Path, config: &Config) -> Store {
 #[test]
 fn a_machine_is_rented_set_up_used_slept_woken_limited_and_deleted() {
     let mut renting = Renting::new("life");
+    let script = renting.dir.join("toolchain.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    renting
+        .world
+        .config
+        .hosts
+        .get_mut(HOST)
+        .unwrap()
+        .rented
+        .as_mut()
+        .unwrap()
+        .toolchain = Some(script.clone());
 
     // Rent: nothing is made before the yes, and one machine after it.
     renting.rent();
@@ -223,18 +235,25 @@ fn a_machine_is_rented_set_up_used_slept_woken_limited_and_deleted() {
     world.store.end_deploy(deploy.id, "done").unwrap();
     assert_eq!((world.wants().0.as_str(), world.sent("start")), (ASLEEP, 0));
 
-    // A ticket on its disk wakes it, and what a sleep can undo is looked at
-    // again and, being whole, not done again.
+    assert_eq!(renting.acted("toolchain"), 1);
+    // A ticket on its disk wakes it; a changed toolchain is checked and run
+    // before a connecting worker can take work.
+    std::fs::write(&script, "#!/bin/sh\n# changed\nexit 0\n").unwrap();
     let looked = renting.looked_at("network");
     let ticket = world.asks();
     world.after(MINUTE);
     assert_eq!(world.wants(), (UP.into(), format!("{ticket} needs it")));
     assert_eq!(world.sent("start"), 1);
-    world.after(MINUTE);
-    assert!(renting.looked_at("network") > looked);
+    assert!(world.shared.rests(HOST));
     let worker = renting.world.connect();
     let world = &renting.world;
     world.after(MINUTE);
+    assert!(renting.looked_at("network") > looked);
+    assert_eq!(renting.acted("toolchain"), 2);
+    assert!(world.shared.rests(HOST));
+    world.after(MINUTE);
+    assert_eq!(renting.acted("toolchain"), 2);
+    assert!(!world.shared.rests(HOST));
     assert_eq!((renting.acted("network"), renting.acted("token")), (1, 1));
     assert!(world.alerts().is_empty(), "{}", renting.card());
 
@@ -316,6 +335,12 @@ fn a_setup_that_stopped_goes_on_with_the_same_machine_when_asked() {
     assert!(why.starts_with("setup stopped at step network"), "{why}");
     assert_eq!(renting.world.alerts(), ["machine rented-1 setup"]);
     assert!(renting.card().contains("yard host rent rented-1"));
+    let (body, detail): (String, String) = testing::connection(&renting.world.store).query_row(
+        "SELECT body, coalesce(detail, '') FROM posts WHERE body LIKE '%setup stopped%' ORDER BY id DESC LIMIT 1",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert!(body.contains("Show the detail"), "{body}");
+    assert!(detail.contains("setup stopped at step network"), "{detail}");
     let id = renting.id();
     renting.world.fake.set_state(&id, State::Stopped);
     renting.world.asks();
@@ -342,6 +367,14 @@ fn a_person_is_told_how_to_sign_in_and_setup_goes_on_by_itself() {
     assert_eq!(renting.world.alerts(), ["machine rented-1 signin"]);
     let terminal = format!("rental ssh {}", renting.id());
     assert!(renting.card().contains(&terminal), "{}", renting.card());
+    let post: String = testing::connection(&renting.world.store).query_row(
+        "SELECT body FROM posts WHERE body LIKE '%waits for you to sign in%' ORDER BY id DESC LIMIT 1",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert!(post.contains(&terminal), "{post}");
+    for name in renting.world.config.harness.keys() {
+        assert!(post.contains(name), "{post}");
+    }
     renting.on.lock().unwrap().signed_in = true;
     renting.set_up();
     assert!(renting.world.alerts().is_empty());

@@ -7,7 +7,7 @@
 #   sh unit.sh poll <step>
 #
 # `poll` exits 75 while the unit runs, 3 when there is none, 0 when it ended
-# well and 1, with its last line, when it failed. An ended unit is cleared, so
+# well and 1, with its last 20 lines, when it failed. An ended unit is cleared, so
 # the step can start again. It holds no secret.
 set -eu
 
@@ -30,7 +30,7 @@ case $mode in
     case $active/$sub in
       active/exited) systemctl stop "$unit" ;;
       failed/*)
-        journalctl --quiet --output=cat --lines=5 "_SYSTEMD_UNIT=$unit" >&2 || :
+        journalctl --quiet --output=cat --lines=20 "_SYSTEMD_UNIT=$unit" >&2 || :
         systemctl reset-failed "$unit"
         exit 1
         ;;

@@ -85,7 +85,11 @@ impl Pass<'_> {
             .filter(|email| !email.is_empty())
             .ok_or("git on yardd's machine has no user.email")?;
         let repo = config.own_repo().ok_or("the config names no own repo")?;
-        let url = config.job_api_url()?;
+        let url = config
+            .client
+            .url
+            .clone()
+            .ok_or("[client] url is not set; rented hosts need yardd's network API address")?;
         let parsed = url::Url::parse(&url).map_err(|error| format!("[client] url: {error}"))?;
         let api_port = parsed
             .port_or_known_default()
@@ -138,7 +142,17 @@ impl Pass<'_> {
             "Fix that, then run `yard host rent {0}` to go on, or `yard host delete {0}`.",
             shown_host(host)
         );
-        self.setup_told(host, &row.why, &act)
+        Ok(self.raise(
+            format!("machine {host} {SETUP}"),
+            Card {
+                first: format!("{}'s setup stopped", shown_host(host)),
+                means: "It takes no tickets. See Show the detail for the redacted error lines."
+                    .into(),
+                act: vec![act],
+                detail: Some(row.why.clone()),
+                ..Card::default()
+            },
+        )?)
     }
 
     /// Make the machine a yes was given for, once.
@@ -379,7 +393,7 @@ impl Look<'_> {
                 &host,
                 SIGN_IN,
                 format!("{shown} waits for you to sign in to the model tools"),
-                "Yard stops the machine if nobody has signed in within an hour.",
+                &format!("{words} Yard stops the machine if nobody signs in within an hour."),
                 &words,
             )?),
             Ok(Outcome::Failed { step, line }) => {
