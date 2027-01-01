@@ -14,7 +14,6 @@
 //! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
 //! sections 3, 5, 6, 7 and 8).
 
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,6 +32,7 @@ pub(crate) mod edit;
 mod helpers;
 mod hold_alert;
 pub(crate) mod host_fit;
+mod lost_host;
 mod moves;
 pub(crate) mod pick_host;
 mod remote;
@@ -132,7 +132,8 @@ pub(crate) fn tick_on(
     // Work no machine of its role's list can take leaves its capacity to
     // other work, so each pass that finds some looks again for what may
     // start without it.
-    let (mut waiting, mut tried) = (BTreeSet::new(), BTreeSet::new());
+    let mut waiting = lost_host::pass(store, config, jobs, facts, &mut picker, &mut versions)?;
+    let mut tried = waiting.clone();
     loop {
         let known = waiting.len();
         for row in store.startable_besides(&waiting)? {
@@ -210,6 +211,7 @@ pub(crate) fn tick(
         connected: true,
         unread: false,
         memory: None,
+        down_since: None,
     };
     tick_on(store, config, jobs, &|_| (free.clone(), None))
 }

@@ -43,13 +43,45 @@ impl<'a> Picker<'a> {
         model: &str,
         versions: &mut tool_check::Versions,
     ) -> Result<Option<String>, StoreError> {
+        match self.choose(store, config, jobs, row, model, versions, None)? {
+            Ok(host) => {
+                store.place_waiting(row, &host)?;
+                Ok(None)
+            }
+            Err(why) => Ok(Some(format!("waits for a machine: {why}"))),
+        }
+    }
+
+    /// The first machine of the list of `row`'s role that can start it as
+    /// `model` now. Otherwise why each cannot. `skip` is the machine a thread
+    /// would leave: it is left out, and a machine whose last free session
+    /// other placed work waits for is refused, as the move would lose the
+    /// conversation for a wait.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn choose(
+        &mut self,
+        store: &Store,
+        config: &Config,
+        jobs: &dyn JobRunner,
+        row: &Activation,
+        model: &str,
+        versions: &mut tool_check::Versions,
+        skip: Option<&str>,
+    ) -> Result<Result<String, String>, StoreError> {
         let role = config.role(&row.role);
         let mut waits = Vec::new();
         for host in role.hosts.iter().flatten() {
+            if skip == Some(host) {
+                continue;
+            }
             let (now, kind) = (self.facts)(host);
+            let due = match skip {
+                Some(_) => store.role_sessions_due_on(host)?,
+                None => 0,
+            };
             let why = match role.unmet_need(kind) {
                 Some(unmet) => vec![unmet],
-                None => host_fit::refusals(store, config, host, &now, || {
+                None => host_fit::refusals(store, config, host, &now, due, || {
                     let asked = (host.clone(), row.role.clone(), model.to_string());
                     if let Some(known) = self.tools.get(&asked) {
                         return Ok(known.clone());
@@ -63,12 +95,11 @@ impl<'a> Picker<'a> {
                 })?,
             };
             if why.is_empty() {
-                store.place_waiting(row, host)?;
-                return Ok(None);
+                return Ok(Ok(host.clone()));
             }
             let host = crate::config::shown_host(host);
             waits.push(format!("{host}: {}", why.join(", ")));
         }
-        Ok(Some(format!("waits for a machine: {}", waits.join("; "))))
+        Ok(Err(waits.join("; ")))
     }
 }

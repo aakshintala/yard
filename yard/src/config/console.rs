@@ -482,6 +482,14 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// How long a host's worker may be gone before yardd moves the waiting
+    /// threads of a role with a `hosts` list off it, in minutes
+    /// (role-machines.md section 5). At least 1.
+    #[serde(
+        default = "default_role_move_after_minutes",
+        deserialize_with = "at_least_one_minute"
+    )]
+    pub(crate) role_move_after_minutes: u64,
     /// How long a placed ticket waits for a lane on its host before `yardd`
     /// moves it to a host with a free one, in seconds (parks.md section 3,
     /// Moved after a lane wait). 0 turns the move off; otherwise 300 to
@@ -517,6 +525,21 @@ fn default_worker_lease_secs() -> u64 {
 
 fn default_host_alert_secs() -> u64 {
     3600
+}
+
+fn default_role_move_after_minutes() -> u64 {
+    15
+}
+
+/// 0 would move a thread, and lose its conversation, on any dropped link.
+fn at_least_one_minute<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom(
+            "role_move_after_minutes must be at least 1",
+        )),
+        minutes => Ok(minutes),
+    }
 }
 
 fn default_deploy_drain_minutes() -> u64 {

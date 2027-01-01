@@ -223,7 +223,7 @@ A note from a live session has no activation and is not in the count.
   `launch`, `find`, `result` and `cancel` are unchanged.
 - **Decided, not built (t-2809):** a role may run on any configured machine with a worker and an approved role-account runner.
   `[roles.<name>] host` defaults to `[service] host`; an owner/admin may choose a placement per role and thread, or give the role a list, `hosts`, from which yardd places new work.
-  Existing placements stay local until explicitly changed.
+  Existing placements stay local until explicitly changed; yardd itself moves only a waiting thread of a role with a list, off a machine that is down.
   [Role machines](../role-machines.md) owns the placement, remote lifecycle, relay identity, accounts, failure, move, preflight, capacity and display rules, and ends with the ordered build tickets.
   It supersedes the local-only rules below for newly enabled remote placements, not for today's local path.
   A worker routes role calls to the role's own runner, never to the confined lane account.
