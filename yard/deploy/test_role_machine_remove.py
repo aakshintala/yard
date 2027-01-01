@@ -118,6 +118,14 @@ class RemoveTests(unittest.TestCase):
                 self.assertEqual(self.both(), before)
                 self.assertFalse([line for line in self.far.ran[ran:] if "disable" in line])
 
+    def test_remove_accepts_work_answer_after_configuration_warning(self):
+        self.added()
+        self.home.work = ('role alpha has a configuration warning\n'
+                          '[{"name":"alpha","on_host":{"default":false,"listed":false,'
+                          '"sessions":[],"helpers":[],"threads":[],"moves":[],"lost":[]}}]')
+        code, said = self.remove()
+        self.assertEqual(code, 0, said)
+
     def test_an_account_this_command_did_not_make_is_refused(self):
         self.added()
         self.far.path(self.at.note).unlink()
