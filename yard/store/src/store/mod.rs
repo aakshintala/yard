@@ -35,7 +35,7 @@ pub use board_search::{
 pub use posts::{BetweenFilter, FILLED_PAGE_BYTES, FilledPage, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
-pub use role_placements::{RemoteMapping, RoleMapping, RoleRoute};
+pub use role_placements::{Placement, RemoteMapping, RoleMapping, RoleRoute};
 mod brief_facts;
 mod builds;
 pub mod cards;

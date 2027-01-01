@@ -59,6 +59,14 @@ impl Store {
                 Some("startup failure hold; use yard activation resume --host"),
             ),
             ActivationState::Queued if row.held.is_some() => ("blocked", row.held.as_deref()),
+            ActivationState::Queued
+                if host.is_none() && self.routing.role_lists.contains_key(&row.role) =>
+            {
+                (
+                    "queued",
+                    Some("no machine chosen yet: one of the role's hosts takes it when it starts"),
+                )
+            }
             ActivationState::Queued if remote && !connected => (
                 "waiting for machine",
                 Some("machine unreachable; no fallback host is chosen"),
@@ -395,10 +403,12 @@ impl Store {
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
                 )
                 .optional()?;
-            let selected = placement
-                .as_ref()
-                .map(|p| p.0.clone())
-                .unwrap_or(self.role_default_host(role)?);
+            // New work of a role with a list has no machine until it starts.
+            let selected = match &placement {
+                Some(placement) => Some(placement.0.clone()),
+                None if self.routing.role_lists.contains_key(*role) => None,
+                None => Some(self.role_default_host(role)?),
+            };
             let subject_ids = self.conn.prepare(
                 "SELECT id FROM activations WHERE role = ?1 AND state IN ('queued', 'running')
                  AND subject_kind IN ('topic', 'post')
@@ -415,7 +425,7 @@ impl Store {
             values.push(
                 json!({"role": role, "default_host": shown_host(&self.role_default_host(role)?),
                 "saved_override": placement.as_ref().map(|p| shown_host(&p.0)),
-                "selected_host": shown_host(&selected), "generation": placement.map(|p| p.1),
+                "selected_host": selected.as_deref().map(shown_host), "generation": placement.map(|p| p.1),
                 "sessions": sessions}),
             );
         }

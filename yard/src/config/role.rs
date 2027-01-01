@@ -170,6 +170,13 @@ pub(crate) struct Role {
     /// Default execution machine; absent means `[service] host`.
     #[serde(default)]
     pub(crate) host: Option<String>,
+    /// The machines new work may be placed on, first choice first, instead
+    /// of `host` (role-machines.md section 1).
+    #[serde(default)]
+    pub(crate) hosts: Option<Vec<String>>,
+    /// The system a machine of `hosts` must report.
+    #[serde(default, deserialize_with = "role_hosts::needs")]
+    pub(crate) needs: Vec<HostKind>,
     /// The account this role's sessions and plain helpers run in, through
     /// that account's own runner. Unset preserves the local shared account.
     #[serde(default)]
@@ -414,6 +421,8 @@ impl Default for Role {
             keep_cache_warm_minutes: None,
             wake_cache: WakeCache::default(),
             host: None,
+            hosts: None,
+            needs: Vec::new(),
             account: None,
             runner: None,
             machines: BTreeMap::new(),
@@ -640,6 +649,7 @@ impl Role {
                 "[roles.{name}] account is {account:?}: it is the name of a user of this host"
             ));
         }
+        self.check_hosts(name)?;
         for (host, machine) in &self.machines {
             machine
                 .check()

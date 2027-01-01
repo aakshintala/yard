@@ -515,3 +515,45 @@ fn a_broken_host_holds_only_its_queued_work_and_keeps_its_own_streak() {
     assert!(!store.activations_held_on("remote").unwrap());
     assert!(!store.activations_held_on("lane-host").unwrap());
 }
+
+/// A list is the administrator's: a hand may choose within it, for one
+/// thread, and never beside it.
+#[test]
+fn a_list_role_is_placed_by_hand_only_for_a_thread_and_only_within_the_list() {
+    let (mut store, _) = setup();
+    let mut routing = store.routing.clone();
+    for host in ["mac", "other"] {
+        let key = ("flywheel".to_string(), host.to_string());
+        routing.remote_hosts.insert(key, Ok(()));
+    }
+    let list = vec!["mac".to_string(), "lane-host".to_string()];
+    routing.role_lists = [("flywheel".to_string(), list)].into();
+    store.set_routing(routing).unwrap();
+    let owner = Actor::Owner;
+    let refused = |result: Result<(), StoreError>| result.unwrap_err().to_string();
+
+    let why = refused(store.set_role_host(&owner, "flywheel", "mac"));
+    assert!(why.contains("edit `hosts` in its config"), "{why}");
+    let subject = thread(&store);
+    let outside = "other is not in the hosts list of role flywheel (mac, lane-host)";
+    let why = refused(store.set_role_subject_host(&owner, "flywheel", subject, "other"));
+    assert!(why.contains(outside), "{why}");
+    let ask = crate::store::MoveAsk {
+        role: "flywheel",
+        subject,
+        host: "other",
+        abandon_lost: false,
+        confirm: true,
+    };
+    let why = store.move_role(&owner, &ask).unwrap_err().to_string();
+    assert!(why.contains(outside), "{why}");
+
+    store
+        .set_role_subject_host(&owner, "flywheel", subject, "lane-host")
+        .unwrap();
+    let id = store
+        .queue_activation("flywheel", subject, None, false, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.activation_placement(id).unwrap().host, "lane-host");
+}

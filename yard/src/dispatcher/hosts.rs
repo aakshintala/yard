@@ -165,10 +165,6 @@ pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
 /// What [`host_fit::refusals`](crate::activations::host_fit::refusals) asks
 /// of `host` as it is now. `yardd` runs its own host's roles itself, so they
 /// need no worker of that host connected.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "picking a machine from a role's list will ask it")
-)]
 pub(crate) fn role_host_now(
     config: &Config,
     shared: &Shared,

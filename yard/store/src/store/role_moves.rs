@@ -152,7 +152,7 @@ impl Store {
         authorized(actor)?;
         // The target first: nothing stops for a move that cannot happen.
         self.known_role(ask.role)?;
-        self.placement_host_allowed(ask.role, ask.host)?;
+        self.host_choosable(ask.role, ask.host)?;
         if self.activations_held_on(ask.host)? {
             return Err(StoreError::Activation(format!(
                 "activations on {0} are held after startup failures: repair its runner and run \
@@ -242,7 +242,11 @@ impl Store {
         })
     }
 
-    fn thread_placement(&self, role: &str, subject: &str) -> Result<Option<Placement>, StoreError> {
+    pub(super) fn thread_placement(
+        &self,
+        role: &str,
+        subject: &str,
+    ) -> Result<Option<Placement>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -443,7 +447,7 @@ impl Store {
                 return Ok(false);
             }
             // The service's machine may have changed since the request.
-            self.placement_host_allowed(&asked.role, &asked.to_host)?;
+            self.host_choosable(&asked.role, &asked.to_host)?;
             self.place_moved(&asked, MoveState::Done)?;
             self.note_move(
                 root,

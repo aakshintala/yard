@@ -10,6 +10,7 @@ Host membership reads use running and per-role queued indexes, once per host in 
 Human command output uses words, not machine JSON; session machine words are absent for job readers.
 An active row is `{activation, subject, machines}`.
 Topic/thread detail has `role_machines[]`: `{role, default_host, saved_override, selected_host, generation, sessions}`, with sessions carrying `{activation, machines}`.
+`selected_host` is null when the role has a `hosts` list and the thread no placement yet; `default_host` is then the list's first host.
 Direct and channel threads use their own root, not the whole conversation or channel.
 Thread-list activity, Needs you summaries, search's thread results and Activity post rows also carry `role_machines`; failed-twice alerts name the execution machine in their text, retained by these reads.
 
@@ -17,6 +18,7 @@ The app's placement controls (app.md, Role machines) add no field: their choices
 
 Activation history, running activity rows and session/log reads include `machines: {selected_host, generation, actual_host, actual_generation, account_label, state, blocking_reason, delivery_state, deliveries, last_seen}`.
 Null means unknown/not recorded, not local.
+A queued run with a null `selected_host` waits for a machine of its role's list: `blocking_reason` says why each refused it, once yardd has asked.
 A selected host or a pre-launch binding never supplies an actual host: the activation must have started.
 Historical actual routes do not change with the role's default.
 Account labels are generic, with no login, socket or uid.

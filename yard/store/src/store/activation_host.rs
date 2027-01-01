@@ -73,7 +73,8 @@ impl Store {
                 [host],
                 |row| row.get(0),
             )?;
-            if !known {
+            let listed = self.routing.role_lists.values().flatten();
+            if !known && !listed.into_iter().any(|listed| listed == host) {
                 return Err(StoreError::Activation(format!(
                     "no role is placed on {host}"
                 )));

@@ -3,13 +3,14 @@
 The storage foundation in `design/role-machines.md` section 1 does not itself enable remote execution.
 `[roles.<name>] host` defaults to `[service] host`.
 An explicit host must be configured; a different machine is refused until the remaining role-machine tickets and the selected tool's role support land.
-No fallback host or additional account access is granted.
+No additional account access is granted, and a role with no `hosts` list gets no fallback host.
 
 - `role_defaults` keeps the administrator-configured default per role.
   Config reload updates defaults only; `role_placements` keeps each role/thread root's selected host and positive generation, initially 1.
   Post/topic aliases and Direct replies use their root, never a whole Direct conversation.
 - Queueing snapshots the selected host/generation in `activation_placements` in the same transaction as the activation.
   Returning threads reuse their saved placement; non-thread work snapshots the current default.
+  New work of a role with a `hosts` list is queued with no such row and gets it at its start ("Placing the new work of a role with a list" below).
   Migration keeps existing subjects and activations on the recorded local activation host.
 - Store placement mutation gates require the resolved owner/admin actor, independently of identity-enforcement mode.
   A role cannot change its own default or override.
@@ -64,7 +65,24 @@ Historical projection `last_seen` is null when no heartbeat is available; connec
 - It runs as many role sessions as its `[hosts.<name>] role_sessions`, or more. `Store::role_sessions_on` counts running activations by their saved route, those on an unreachable machine or with an unconfirmed stop included; queued work and helpers are not counted.
 - The role's tool is held there, in the words of the start's own tool check. This is asked only when nothing above refuses the host, since asking may start a check on it. The caller passes the question, and it must be about that host.
 
-Nothing calls it yet: placements and starts are as they were.
+Only the placing of new work from a list calls it: a role without a list, and a thread that has its machine, start as they did.
+
+### Placing the new work of a role with a list
+
+`[roles.<name>] hosts` is the list and `needs` the system each machine must report (`design/role-machines.md`, section 1, "A list of machines").
+
+- A queued activation with no `activation_placements` row has no machine yet.
+  Reads give it a null `selected_host` and the state `queued`, or `blocked` with its reason.
+- At its start, `activations::pick_host` goes through the list in order and takes the first host that meets `needs` and has no refusal above.
+  The tool is asked about under a key made of the job's and the host's (`<job key>-on-<host in hex>`), so a question about a host binds no route for the job itself; the other machine is asked under a key no job has.
+- `Store::place_waiting` saves the choice, and for a thread its `role_placements` row, in one transaction before the launch.
+  Another run placed on the same thread first decides the machine.
+- With no host, `activations.held` says `waits for a machine: <host>: <reason>, <reason>; <host>: ...`, and each tick asks again.
+- Waiting work reserves none of `max_parallel`, its ticket's place or a session slot; the work of its own subject keeps its order.
+  `max_parallel` and `max_tokens_per_day` count the role on all machines together.
+- A retry that belongs to no thread is new work: on another machine than the run before it, it starts a fresh conversation.
+- The failed-starts alert of a role with a list speaks of the role as held only when every listed host is.
+- `Store::set_role_host` refuses a role with a list; the gates for a thread's placement and a move refuse a host outside it.
 
 ### Placement commands and moves
 

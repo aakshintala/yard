@@ -732,3 +732,90 @@ fn a_placed_thread_survives_a_disconnect_stops_and_moves_fresh_with_its_record()
         yardd.store.activation(next.id).unwrap().state == ActivationState::Ended
     });
 }
+
+/// role-machines.md section 1, over a real link: new work passes over a
+/// machine that is gone, is asked about on the next and launched there; its
+/// thread stays while that is full, and other new work waits.
+#[test]
+fn a_listed_role_starts_on_the_machine_that_answers_and_its_thread_stays() {
+    use crate::activations::host_fit::HostNow;
+    let mut placed = placed();
+    let here = placed.config.service.host.clone();
+    let machine = placed.config.hosts[REMOTE].clone();
+    placed.config.hosts.insert("gone".into(), machine);
+    let roles = placed.config.roles.as_mut().unwrap();
+    let role = roles.get_mut("flywheel").unwrap();
+    let mapping = role.machines[REMOTE].clone();
+    role.machines.insert("gone".into(), mapping);
+    role.hosts = Some(vec!["gone".into(), REMOTE.into(), here.clone()]);
+    let yardd = placed.yardd();
+    let full = std::cell::Cell::new(false);
+    let tick = || {
+        let facts = |host: &str| {
+            let now = HostNow {
+                connected: host != "gone",
+                unread: false,
+                memory: full.get().then(|| "low memory".to_string()),
+            };
+            (now, None)
+        };
+        crate::activations::tick_on(&yardd.store, &placed.config, &*yardd.jobs, &facts).unwrap();
+    };
+    let post = |reply_to: Option<i64>| {
+        let new = NewPost {
+            sender: "owner".into(),
+            addressee: reply_to.is_none().then(|| "flywheel".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to,
+            body: "hello".into(),
+        };
+        (yardd.store.new_post(&new).unwrap().id, yardd.row())
+    };
+    let host = |id| yardd.store.placed(id).unwrap().map(|placed| placed.host);
+
+    let (root, first) = post(None);
+    assert_eq!(host(first.id), None);
+    tick();
+    assert_eq!(
+        yardd.row().state,
+        ActivationState::Running,
+        "{:?}",
+        yardd.row().held
+    );
+    assert_eq!(host(first.id).as_deref(), Some(REMOTE));
+    assert_eq!(placed.launches()[0].0, first.job_key());
+    placed.reaches_yardd("session");
+    let answer = NewPost {
+        sender: "flywheel".into(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "done".into(),
+    };
+    yardd.store.new_post(&answer).unwrap();
+    let stop = placed.dir.join("stop-session");
+    std::fs::write(&stop, "").unwrap();
+    wait::wait_until("the end", || {
+        tick();
+        yardd.store.activation(first.id).unwrap().state == ActivationState::Ended
+    });
+    std::fs::remove_file(&stop).unwrap();
+
+    full.set(true);
+    let (_, back) = post(Some(root));
+    assert_ne!(back.id, first.id);
+    let (_, new) = post(None);
+    tick();
+    let back = yardd.store.activation(back.id).unwrap();
+    assert_eq!(back.state, ActivationState::Running, "{:?}", back.held);
+    assert_eq!(host(back.id).as_deref(), Some(REMOTE));
+    assert_eq!(host(new.id), None);
+    let why = format!(
+        "waits for a machine: gone: it is not connected; {REMOTE}: low memory; {here}: low memory"
+    );
+    assert_eq!(yardd.row().held, Some(why));
+    assert_eq!(placed.launches().len(), 2);
+    placed.nothing_ran_here(&new.job_key());
+}
