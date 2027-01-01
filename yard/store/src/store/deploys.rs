@@ -252,6 +252,14 @@ impl Store {
         Ok(last.map(|(deploy, _)| deploy))
     }
 
+    /// When the last deploy to end ended; `None` before one has.
+    pub fn last_deploy_end(&self) -> Result<Option<Timestamp>, StoreError> {
+        let at: Option<i64> =
+            self.conn
+                .query_row("SELECT max(ended_at) FROM deploys", [], |row| row.get(0))?;
+        Ok(at.map(Timestamp))
+    }
+
     /// The newest deploy, when it ended with `outcome`; `None` while one
     /// runs.
     #[cfg(any(test, feature = "test-support"))]

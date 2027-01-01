@@ -99,7 +99,7 @@ impl RoleMove {
     }
 }
 
-fn root_of(subject: &str) -> Result<i64, StoreError> {
+pub(super) fn root_of(subject: &str) -> Result<i64, StoreError> {
     subject
         .strip_prefix("topic:")
         .and_then(|root| root.parse().ok())
@@ -270,7 +270,11 @@ impl Store {
         )?)
     }
 
-    fn pending_role_move(&self, role: &str, subject: &str) -> Result<Option<RoleMove>, StoreError> {
+    pub(super) fn pending_role_move(
+        &self,
+        role: &str,
+        subject: &str,
+    ) -> Result<Option<RoleMove>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -309,7 +313,7 @@ impl Store {
         }
     }
 
-    fn thread_rows(
+    pub(super) fn thread_rows(
         &self,
         role: &str,
         root: i64,
@@ -326,7 +330,7 @@ impl Store {
     /// The running helpers of the thread's activations: the plain ones a move
     /// stops, or the slot and edit ones, which keep their own lifecycle on
     /// the machine they run on.
-    fn thread_helpers(
+    pub(super) fn thread_helpers(
         &self,
         role: &str,
         root: i64,
@@ -465,9 +469,12 @@ impl Store {
 
     /// Write the thread's new placement, start its conversation afresh and
     /// place what has not started. The new generation fences the old one.
-    fn place_moved(&self, asked: &RoleMove, state: MoveState) -> Result<(), StoreError> {
+    pub(super) fn place_moved(&self, asked: &RoleMove, state: MoveState) -> Result<(), StoreError> {
         let root = asked.root()?;
         let now = self.now().0;
+        if asked.requested_by != YARDD {
+            self.placed_by_hand(&asked.role, &asked.subject)?;
+        }
         self.conn.execute(
             "UPDATE role_placements SET host = ?3, generation = generation + 1
              WHERE role = ?1 AND subject = ?2",
@@ -506,7 +513,7 @@ impl Store {
         Ok(())
     }
 
-    fn note_move(&self, root: i64, body: String) -> Result<(), StoreError> {
+    pub(super) fn note_move(&self, root: i64, body: String) -> Result<(), StoreError> {
         self.topic_event(&self.post(root)?, Some(root), body)?;
         Ok(())
     }

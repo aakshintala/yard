@@ -171,6 +171,7 @@ pub(super) fn reconcile(store: &Store, config: &Config, started: &[i64]) -> Resu
         };
         if check_alert
             || open.contains(&format!("host {host}"))
+            || (cause != "machine" && open.contains(&super::lost_host::key(&host)))
             || store
                 .open_card_for(&format!("host {host}"), true)?
                 .is_some()

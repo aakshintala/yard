@@ -11,6 +11,7 @@ fn up() -> HostNow {
         connected: true,
         unread: false,
         memory: None,
+        down_since: None,
     }
 }
 

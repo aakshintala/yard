@@ -166,6 +166,7 @@ pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
 /// of `host` as it is now. `yardd` runs its own host's roles itself, so they
 /// need no worker of that host connected.
 pub(crate) fn role_host_now(
+    store: &Store,
     config: &Config,
     shared: &Shared,
     host: &str,
@@ -175,7 +176,58 @@ pub(crate) fn role_host_now(
         connected: host == config.service.host || connected(config, shared, host),
         unread: slots.unread(),
         memory: slots.passed(Limit::Memory),
+        // Unread, the host is down from now: nothing moves off it.
+        down_since: role_down_since(store, config, shared, host).unwrap_or_else(|error| {
+            eprintln!("yardd: since when {host} is down: {error}");
+            Some(store.now().0)
+        }),
     }
+}
+
+/// How long a worker that was asked to restart has to come back before its
+/// host counts as down.
+const PLANNED_RESTART_MS: i64 = 10 * 60_000;
+
+/// From when `host` counts as down for moving threads off it, in ms since the
+/// epoch (role-machines.md section 5); `None` while it is not down, and for a
+/// rented machine that sleeps. Later than its worker's drop by what does not
+/// count: the time before this run of `yardd`, a deploy, and a restart asked
+/// of its worker.
+fn role_down_since(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Option<i64>, StoreError> {
+    if host == config.service.host || connected(config, shared, host) {
+        return Ok(None);
+    }
+    let workers = &shared.workers;
+    let dropped = match config.hosts.get(host) {
+        None => return Ok(None),
+        // Only the pass over rented machines can tell one that sleeps from
+        // one that is down (machines.md section 3).
+        Some(h) if h.rented.is_some() => match store.live_rented_machine(host)? {
+            Some(machine) => store.machine_watch(machine.id)?.down_since,
+            None => None,
+        },
+        Some(_) => workers.down_since(host).or(Some(workers.started())),
+    };
+    let Some(dropped) = dropped else {
+        return Ok(None);
+    };
+    if store.deploy()?.is_some() {
+        return Ok(Some(store.now().0));
+    }
+    let planned = workers
+        .restarting_since(host)
+        .map(|at| at + PLANNED_RESTART_MS);
+    let deployed = store.last_deploy_end()?.map(|at| at.0);
+    Ok([Some(workers.started()), planned, deployed]
+        .into_iter()
+        .flatten()
+        .fold(dropped, i64::max)
+        .into())
 }
 
 /// The tickets with a model job holding a job slot on any host, the review

@@ -195,6 +195,8 @@ The store does not call a service or calculate costs.
   A new thing to publish needs a new migration for the triggers.
 - Shared Claude sign-ins (t-3458; design/role-machines.md, section 4).
   `machine_sign_ins` holds, for each machine, the newest day its role accounts reported for the sign-in they share, never the sign-in itself.
+- Threads placed by hand (t-3460; design/role-machines.md, section 5).
+  `role_hand_placements` holds the role and thread of each placement a person chose, and its migration fills it from the finished and abandoned `role_moves`.
 - Check worktrees left (t-3478; design/repos.md, section 2).
   `check_worktrees_left` holds one row for each ticket and host where a host check may have left a worktree, until `after_merge.check_worktree_removed` names both.
   It is kept by triggers on `events`, `check_receipts` and `jobs`, and derived from them.

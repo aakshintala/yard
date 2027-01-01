@@ -18,6 +18,11 @@ pub(crate) struct HostNow {
     pub(crate) unread: bool,
     /// Why it is past its memory limit, if it is.
     pub(crate) memory: Option<String>,
+    /// From when it counts as down for moving threads off it, in ms since
+    /// the epoch; `None` while it is not down. Time yardd did not run, a
+    /// deploy and a planned worker restart are left out (role-machines.md
+    /// section 5).
+    pub(crate) down_since: Option<i64>,
 }
 
 /// Every reason `host` cannot take a new role session now; empty when it can.

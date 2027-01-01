@@ -553,6 +553,10 @@ worker_lease_secs = 7200
 # Optional: how long a host's worker may be gone before yard status shows
 # it down and yardd logs an alert, in seconds. Default 3600.
 host_alert_secs = 3600
+# Optional: how long a host's worker may be gone before yardd moves the waiting
+# threads of a role with a hosts list to another machine of it, in minutes.
+# At least 1. Default 15.
+role_move_after_minutes = 15
 # Optional: the longest `yard deploy start` waits for running jobs to end, in
 # minutes. Jobs still running then are stopped and picked up again after the
 # deploy. Default 45.

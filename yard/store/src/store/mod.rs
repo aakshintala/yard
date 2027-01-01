@@ -26,6 +26,7 @@ mod baseline;
 mod blocks;
 mod board_search;
 pub mod event_read;
+mod role_lost_hosts;
 mod role_moves;
 mod role_placements;
 mod role_reads;
@@ -34,6 +35,7 @@ pub use board_search::{
 };
 pub use posts::{BetweenFilter, FILLED_PAGE_BYTES, FilledPage, TopicNav, TopicPage};
 pub use pr_written::PrWritten;
+pub use role_lost_hosts::{HostThread, Leave};
 pub use role_moves::{MoveAnswer, MoveAsk, RoleMove};
 pub use role_placements::{Placement, RemoteMapping, RoleMapping, RoleRoute};
 mod brief_facts;

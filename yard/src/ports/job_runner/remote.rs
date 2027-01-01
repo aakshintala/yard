@@ -555,6 +555,9 @@ pub struct Workers {
     /// When each host's last connection dropped, in ms since the epoch;
     /// cleared when one connects.
     down: Mutex<HashMap<String, i64>>,
+    /// When yardd last asked each host's worker to restart, in ms since the
+    /// epoch; cleared when one connects.
+    restarting: Mutex<HashMap<String, i64>>,
     /// Signalled when a connection is inserted.
     connected: Condvar,
     /// When yardd last answered each host's `register` or heartbeat, in ms
@@ -611,6 +614,7 @@ impl Default for Workers {
         Workers {
             by_host: Mutex::default(),
             down: Mutex::default(),
+            restarting: Mutex::default(),
             connected: Condvar::new(),
             acked: Mutex::default(),
             started: now_ms(),
@@ -688,6 +692,33 @@ impl Workers {
             Some(_) => None,
             None => self.lock_down().get(host).copied(),
         }
+    }
+
+    fn lock_restarting(&self) -> MutexGuard<'_, HashMap<String, i64>> {
+        self.restarting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ask `host`'s worker to restart: whether the message went. Noted before
+    /// it goes, so the drop it causes is already known as planned.
+    pub(crate) fn restart(&self, host: &str) -> bool {
+        let Some(connection) = self.get(host) else {
+            return false;
+        };
+        self.lock_restarting()
+            .insert(host.to_owned(), self.stamp_now());
+        let sent = connection.send(&Message::Restart).is_ok();
+        if !sent {
+            self.lock_restarting().remove(host);
+        }
+        sent
+    }
+
+    /// When `host`'s worker was asked to restart, in ms since the epoch;
+    /// `None` once it connected again.
+    pub(crate) fn restarting_since(&self, host: &str) -> Option<i64> {
+        self.lock_restarting().get(host).copied()
     }
 
     /// When `host`'s live connection was inserted, in ms since the epoch;
@@ -923,6 +954,7 @@ impl Workers {
             return false;
         }
         self.lock_down().remove(&connection.host);
+        self.lock_restarting().remove(&connection.host);
         self.up
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
