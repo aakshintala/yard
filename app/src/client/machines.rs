@@ -54,6 +54,7 @@ impl Machines {
     /// The state, why it waits, and any message not known to be delivered.
     fn waits(&self) -> Vec<String> {
         let state = match (self.state_word(), &self.blocking_reason) {
+            (Some("blocked"), Some(why)) if why.contains(" can't start on ") => Some(why.clone()),
             (Some(state), Some(why)) => Some(format!("{state}: {why}")),
             (None, Some(why)) => Some(why.clone()),
             (state, None) => state.map(str::to_owned),
@@ -246,4 +247,20 @@ pub(crate) struct Hold {
     pub(crate) held: bool,
     /// The command that clears it.
     pub(crate) remedy: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Machines;
+
+    #[test]
+    fn remote_hold_first_line_replaces_bare_blocked_state() {
+        let line = "Brok can't start on second: Claude isn't signed in there";
+        let machine = Machines {
+            state: Some("blocked".into()),
+            blocking_reason: Some(line.into()),
+            ..Machines::default()
+        };
+        assert_eq!(machine.waits(), vec![line]);
+    }
 }

@@ -30,6 +30,7 @@ use crate::types::TicketId;
 mod brief;
 pub(crate) mod edit;
 mod helpers;
+mod hold_alert;
 mod moves;
 mod remote;
 mod start;
@@ -124,7 +125,13 @@ pub(crate) fn tick(
             continue;
         }
         match start(store, config, jobs, &row, &mut versions) {
-            Ok(true) => started.push(row.id),
+            Ok(true) => {
+                let host = store.activation_placement(row.id)?.host;
+                if host != config.service.host {
+                    store.clear_remote_activation_holds(&row.role, &host)?;
+                }
+                started.push(row.id);
+            }
             Ok(false) => {}
             // A move asked for during this start holds it, unlaunched.
             Err(_)
@@ -146,6 +153,8 @@ pub(crate) fn tick(
             }
         }
     }
+    // Reconcile held remote starts after observing all of this pass's attempts.
+    hold_alert::reconcile(store, config, &started)?;
     // After the starts, so a session started now counts as the cache's use.
     warm::pass(store, config, jobs);
     Ok(started)

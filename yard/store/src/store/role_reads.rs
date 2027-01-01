@@ -42,6 +42,25 @@ impl Store {
         // Persisted disconnect time is not a heartbeat. Runtime host reads
         // supply their live last acknowledgement; historical reads stay unknown.
         let last_seen: Option<String> = None;
+        let remote_reason = if row.state == ActivationState::Queued && remote {
+            let cause = if held {
+                Some("startup".to_string())
+            } else {
+                match self.activation_hold(row.id)? {
+                    Some((cause, _)) => Some(cause),
+                    None if row.held.is_some() => Some("route".to_string()),
+                    None => {
+                        self.shared_remote_activation_hold(&row.role, host.unwrap_or_default())?
+                    }
+                }
+            };
+            let labels = self.labels()?;
+            cause.map(|cause| {
+                Self::remote_hold_words(&row.role, host.unwrap_or_default(), &cause, &labels).0
+            })
+        } else {
+            None
+        };
         let (state, reason) = match row.state {
             ActivationState::Ended => ("ended", None),
             ActivationState::Running if row.stop_requested_at.is_some() || moving => {
@@ -54,6 +73,9 @@ impl Store {
             ),
             ActivationState::Running => ("running", None),
             ActivationState::Queued if moving => ("blocked", Some("thread move is stop pending")),
+            ActivationState::Queued if remote_reason.is_some() => {
+                ("blocked", remote_reason.as_deref())
+            }
             ActivationState::Queued if held => (
                 "blocked",
                 Some("startup failure hold; use yard activation resume --host"),

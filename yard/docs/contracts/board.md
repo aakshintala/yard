@@ -293,6 +293,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   `owes` and its reads are gone: a role's open work is its unread subscribed topics and its unanswered questions (`yard read --open-questions`).
 - Role alerts (console-api.md (Alerts a role acts on), migration `202612071600_role_alerts`).
   Six alerts go to a role, not to `owner` (the sixth, a stale park, goes to its taker's backup; parks.md section 4): a host down past `host_alert_secs` (`[alerts] host`), `github:<repo>` (`[alerts] github_repo`), `ci-queued:<repo>` (`[alerts] ci_queued`), a role at its day's token cap (`[alerts] token_cap`) and an activation ended badly twice (`[alerts] activation_failed`).
+  A remote role start held over five minutes also uses `[alerts] host`, keyed by role, machine and cause; its alert names the waiting count and a remedy, is not duplicated by an activation-check or host-down alert, and ends when the role starts there or none waits.
   Each key unset names the chief of staff, or with no chief the `[tickets] unknown_filer` role.
   Each role key must name a configured role (or a list of them, the first taking the alert) and `[alerts] owner_after_minutes` (default 60) and `[alerts] present_minutes` (default 20) are at least 1, or config load fails.
   `role_alerts` holds one row per alert raised: its kind, its cause's key, its role, the role's post, the owner's card and who handed it on, the owner's card as JSON, and when its cause ended and which role resolved it; a second alert for a cause with an open row is not written.

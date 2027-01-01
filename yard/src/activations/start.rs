@@ -428,7 +428,7 @@ fn held(
     row: &Activation,
     name: &str,
     versions: &mut tool_check::Versions,
-) -> Result<Option<String>, String> {
+) -> Result<Option<super::hold_alert::Hold>, String> {
     let key = row.job_key();
     let refused = remote::refused(store, config, row).map_err(|error| error.to_string())?;
     if refused.is_some() {
@@ -439,10 +439,12 @@ fn held(
     if unchecked.is_some() {
         return Ok(unchecked);
     }
-    Ok(jobs
-        .open_relay(&key)
-        .err()
-        .map(|error| format!("its relay cannot be opened: {error}")))
+    Ok(jobs.open_relay(&key).err().map(|error| {
+        super::hold_alert::Hold::new(
+            super::hold_alert::Hold::port_error(&error, "relay"),
+            format!("its relay cannot be opened: {error}"),
+        )
+    }))
 }
 
 /// Pin the full pack for command reads and the selected skills for the brief.
@@ -548,7 +550,16 @@ pub(super) fn start(
     let name = model.recorded();
     let held = held(store, config, jobs, row, &name, versions)?;
     store
-        .hold_activation(row.id, held.as_deref())
+        .hold_activation_diagnostic(
+            row.id,
+            held.as_ref().map(|hold| {
+                (
+                    hold.cause.as_str(),
+                    hold.detail.as_str(),
+                    hold.check_version.as_deref(),
+                )
+            }),
+        )
         .map_err(|error| error.to_string())?;
     if held.is_some() {
         return Ok(false);
