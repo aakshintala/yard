@@ -596,11 +596,25 @@ impl Conductor<'_> {
             ),
             None => format!("the {kind} job failed"),
         };
+        let seen = with_helper_error(context.unwrap_or(seen), &result);
         Ok(Halt::Park(ParkReport {
             step,
             reason: ParkReason::JobFailed,
-            seen: context.unwrap_or(seen),
+            seen,
             logs,
         }))
     }
+}
+
+/// Keep a redacted helper connection failure alongside the park's context.
+pub(super) fn with_helper_error(mut seen: String, result: &JobResult) -> String {
+    if let Some(error) = result
+        .usage
+        .failure
+        .as_deref()
+        .and_then(|failure| failure.strip_prefix("helper connection: "))
+    {
+        seen.push_str(&format!(": {error}"));
+    }
+    seen
 }

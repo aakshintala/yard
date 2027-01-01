@@ -575,7 +575,11 @@ impl Conductor<'_> {
                 Some(result) => self.context_seen(ticket.id, JobKind::Fix, job, result)?,
                 None => None,
             };
-            Some(context.unwrap_or_else(|| "the repair job failed".to_string()))
+            let seen = context.unwrap_or_else(|| "the repair job failed".to_string());
+            Some(match &result {
+                Some(result) => close::with_helper_error(seen, result),
+                None => seen,
+            })
         } else {
             // Read dirtiness now, but judge it only after validating the merge.
             // Cleanup may remove unchanged yard-owned copies, never job edits.

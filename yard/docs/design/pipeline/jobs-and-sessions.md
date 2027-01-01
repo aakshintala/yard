@@ -74,6 +74,8 @@ A ticket job that ends `failed` records a short reason in `jobs.reason`; one tha
 - The job ended by form: the outcome it named (`question`, `findings`, ...), or `blocked: <kind>` for a `blocked` form (`blocked: environment`, `blocked: denied`, `blocked: flake`, `blocked: main_red`, `blocked: other`).
   A `STATUS: BLOCKED` line from a job that has no form gives `blocked: environment` or `blocked: denied`.
 - How the harness or command ended, as the job runner reports it in `Usage.failure`: `timeout` (past the job's limit), `exit <n>` (the harness or check command exited with code n), `signal` (it died with no exit code), `cut` (the harness died with no result line: a kill, an out-of-memory stop), `idle` or `tool_idle` (the supervisor stopped a silent session), `limit` (the harness hit a usage limit), `harness error` (it exited clean but reported an error), `lost` (the job dir or `exit` file was gone) or `stopped`.
+- A Fiber hub connection failure records `helper connection: <error>` instead of `signal`; the error is redacted before it is recorded.
+  A failed-job park also shows that error, including when a retry or context note is present.
 - What `yardd` wrote when it ended the job itself, by the log's first word: `lost` (a worker or job lost), `stopped` (`yard stop`, a cancel), `discarded`, `not started` (a dispatch that never started).
 - Otherwise `no_result`: the job ended with no form and nothing above.
 

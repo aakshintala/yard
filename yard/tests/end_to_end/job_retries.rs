@@ -1,5 +1,30 @@
 use super::*;
 
+#[test]
+fn a_failed_build_shows_its_hub_connection_error_in_the_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let failure = "helper connection: cannot connect to hub socket: connection refused";
+    world.jobs.use_usage(yard::ports::job_runner::Usage {
+        failure: Some(failure.to_string()),
+        ..Default::default()
+    });
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(
+        report
+            .seen
+            .contains("cannot connect to hub socket: connection refused"),
+        "{}",
+        report.seen
+    );
+}
+
 pub(super) fn unpark(world: &World, ticket: TicketId) {
     let by = "lane".to_string();
     append(

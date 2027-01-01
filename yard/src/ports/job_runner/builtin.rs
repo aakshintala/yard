@@ -1053,8 +1053,8 @@ fn ended_name(ended: Ended) -> &'static str {
     }
 }
 
-/// The result as `record.json` keeps it. Its text is the final text
-/// alone: the harness's error message is never in it.
+/// The result as `record.json` keeps it. Its text is the final text alone;
+/// a Fiber hub connection error is kept separately for the job failure.
 fn record(
     finished: &Finished,
     harness: &str,
@@ -1064,6 +1064,13 @@ fn record(
     repeated_error_at: Option<i64>,
 ) -> Value {
     let usage = &finished.usage;
+    let helper_error = (harness == "fiber" && finished.last.ended == Ended::Exited)
+        .then_some(finished.last.error.as_deref())
+        .flatten()
+        .filter(|error| {
+            error.starts_with("cannot connect to hub socket")
+                || error.contains("; last reconnect error: cannot connect to hub socket")
+        });
     json!({
         "status": finished.status,
         "result": {
@@ -1098,6 +1105,7 @@ fn record(
             "exitCode": finished.last.exit_code,
             "limit": finished.last.limit,
             "error": finished.last.error.is_some(),
+            "helperConnectionError": helper_error,
         },
     })
 }
@@ -1118,6 +1126,9 @@ pub(crate) fn failure_in(record: &Value) -> Option<String> {
     }
     if flag("limit") == Some(true) {
         return Some("limit".to_string());
+    }
+    if let Some(error) = yard.get("helperConnectionError").and_then(Value::as_str) {
+        return Some(format!("helper connection: {error}"));
     }
     if flag("cleanExit") == Some(false) {
         return Some(match yard.get("exitCode").and_then(Value::as_i64) {
@@ -1688,6 +1699,42 @@ fn harness_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fiber_hub_connection_error_is_the_job_failure() {
+        let message = "cannot connect to hub socket: connection refused";
+        let finished = Finished {
+            last: harness::Outcome {
+                error: Some(message.to_string()),
+                is_error: Some(true),
+                clean_exit: false,
+                exit_code: None,
+                ..Default::default()
+            },
+            status: "ERROR",
+            usage: Default::default(),
+            cost_usd: None,
+            cost_estimated: false,
+            retries: 0,
+        };
+        let saved = record(&finished, "fiber", 0, 0, None, None);
+        let reason = failure_in(&saved).unwrap();
+        assert!(reason.contains(message), "failure reason: {reason}");
+
+        let secret = "sensitive-hub-socket-name";
+        let mut with_secret = finished.clone();
+        with_secret.last.error = Some(format!("cannot connect to hub socket {secret}"));
+        let mut saved = record(&with_secret, "fiber", 0, 0, None, None);
+        super::super::output::Redactor::new([secret.to_string()])
+            .unwrap()
+            .value(&mut saved);
+        let reason = failure_in(&saved).unwrap();
+        assert!(!reason.contains(secret));
+        assert!(reason.contains("cannot connect to hub socket"));
+
+        let other = record(&finished, "claude", 0, 0, None, None);
+        assert_eq!(failure_in(&other).as_deref(), Some("signal"));
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
