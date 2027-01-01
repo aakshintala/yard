@@ -321,6 +321,15 @@ class RentedSetupTests(unittest.TestCase):
         files[0][1] = "host = 'other'\n"
         self.assertIn("other text", run("check", 1))
 
+    def test_services_check_rejects_a_lingering_user_service_that_is_not_running(self):
+        self.shell("users.sh", "act", EMAIL)
+        told = json.dumps({"files": [], "profile": "export PATH\n"})
+        self.run_it(["/usr/bin/python3", "-I", "-c"], "services.py", "act", stdin=told)
+        systemctl = self.temp / "bin/systemctl"
+        systemctl.write_text("#!/bin/sh\ncase \"$*\" in *user@*.service*) exit 1;; esac\nexit 0\n")
+        self.assertTrue((self.root / "var/lib/systemd/linger/yard-lane").exists())
+        self.run_it(["/usr/bin/python3", "-I", "-c"], "services.py", "check", code=1, stdin=told)
+
     def test_a_unit_is_started_waited_for_and_cleared(self):
         unit = self.fake / "unit"
         self.shell("unit.sh", "poll", "clones", code=3)
