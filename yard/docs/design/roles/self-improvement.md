@@ -83,6 +83,7 @@ Most items are never discussed.
 The root also lists sessions that added nothing in the last 24 hours, their count and recorded cost per role, and the five most costly starters (thread, commitment or posting role).
 A session added nothing when its last declaration is a pass or it wrote no post, decision, ticket change, journal line or commitment.
 Costs not recorded are named as missing, not counted as zero.
+The figures are read before the stand-up takes its write transaction, so they describe that read rather than blocking other writes while they are computed.
 A reminder batch's cost is shared equally among its commitments.
 An open or fired commitment whose last three recorded runs after fires added nothing is named by id and role for the role to drop or change its trigger.
 

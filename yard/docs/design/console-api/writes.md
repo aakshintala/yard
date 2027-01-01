@@ -28,6 +28,7 @@ A success returns `ok`, `text` and the settings `event`; it affects the next job
 Every write is `POST` with `Content-Type: application/json`.
 `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants.
 The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status.
+When a write cannot acquire the store lock, the reply is 503 `busy` with "Yard is busy. Please try again."; the write was not accepted and its draft stays.
 The app shows `text` or `error` in a toast and refetches.
 In fixtures mode the app sends nothing and shows "fixtures: nothing was sent".
 

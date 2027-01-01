@@ -955,8 +955,41 @@ impl Store {
         if !self.standups_on() {
             return Ok(Vec::new());
         }
-        let tx = self.transaction()?;
         let now = self.now().0;
+        // Figure reads can be expensive on a large store. Take them before
+        // the write lock, and only for stand-ups already due at this tick.
+        let mut statement = self.conn.prepare(
+            "SELECT s.id FROM standups s
+             WHERE s.opened_at IS NULL
+               AND (s.started_at + ?1 <= ?2
+                    OR NOT EXISTS (SELECT 1 FROM activations a WHERE a.standup = s.id
+                                   AND a.subject_kind = 'improve' AND a.state != 'ended'))
+             ORDER BY s.id",
+        )?;
+        let candidates: Vec<i64> = statement
+            .query_map(params![OPEN_AFTER_MINUTES * MINUTE_MS, now], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        let figures = if candidates.is_empty() {
+            None
+        } else {
+            let due = self.ledger(true, None)?;
+            let mut lines = String::new();
+            if due.is_empty() {
+                lines.push_str("None.\n");
+            }
+            for entry in &due {
+                lines += &format!("- {}\n", self.due_line(entry)?);
+            }
+            Some((
+                lines,
+                self.day_figures(Timestamp(now))?,
+                self.standup_empty_figures(Timestamp(now))?,
+            ))
+        };
+        let tx = self.transaction()?;
         let mut statement = self.conn.prepare(
             "SELECT s.id FROM standups s
              WHERE s.opened_at IS NULL
@@ -969,10 +1002,15 @@ impl Store {
             .query_map(params![OPEN_AFTER_MINUTES * MINUTE_MS, now], |row| {
                 row.get(0)
             })?
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<i64>, _>>()?
+            .into_iter()
+            .filter(|id| candidates.contains(id))
+            .collect();
         drop(statement);
-        for standup in &due {
-            self.open_standup(*standup)?;
+        if let Some(figures) = &figures {
+            for standup in &due {
+                self.open_standup(*standup, figures)?;
+            }
         }
         let chair = self.standup_chair().to_string();
         let wait = self.routing.standup.wait_minutes as i64 * MINUTE_MS;
@@ -1109,7 +1147,11 @@ impl Store {
     /// Open stand-up `standup`, in the caller's transaction: take each
     /// proposed change of an ended run that waits for one, add the ledger's
     /// rows, write the root and start each role but the chair.
-    fn open_standup(&self, standup: i64) -> Result<(), StoreError> {
+    fn open_standup(
+        &self,
+        standup: i64,
+        figures: &(String, String, String),
+    ) -> Result<(), StoreError> {
         let now = self.now();
         let started_at: i64 = self.conn.query_row(
             "SELECT started_at FROM standups WHERE id = ?1",
@@ -1198,7 +1240,14 @@ impl Store {
                 "applied",
             )?);
         }
-        let body = self.standup_root(standup, now, &reports, &missing, &changes, &opened)?;
+        let body = self.standup_root(
+            standup,
+            &reports,
+            &missing,
+            &changes,
+            &opened,
+            (now, figures),
+        )?;
         let root = self.insert_post(Post {
             id: 0,
             at: now,
@@ -1251,12 +1300,13 @@ impl Store {
     fn standup_root(
         &self,
         standup: i64,
-        now: Timestamp,
         reports: &[(String, Option<Post>)],
         missing: &[String],
         changes: &[LessonChange],
         opened: &[i64],
+        figures: (Timestamp, &(String, String, String)),
     ) -> Result<String, StoreError> {
+        let (now, figures) = figures;
         let mut body = format!(
             "Stand-up {} of {}. Read the reports. Reply only when you have something: \
              `OBJECTION LC-<n>` to a change, a pattern you also saw, or a proposal for another \
@@ -1300,18 +1350,9 @@ impl Store {
             body += &format!("- {} {} by {}\n", entry.name(), entry.change, entry.by);
         }
         body += "\n## Ledger: entries due, with the figure then and now\n";
-        let due = self.ledger(true, None)?;
-        if due.is_empty() {
-            body += "None.\n";
-        }
-        for entry in &due {
-            body += &format!("- {}\n", self.due_line(entry)?);
-        }
-        body += &format!(
-            "\n## Figures, the last 24 hours\n{}",
-            self.day_figures(now)?
-        );
-        body += &format!("\n{}", self.standup_empty_figures(now)?);
+        body += &figures.0;
+        body += &format!("\n## Figures, the last 24 hours\n{}", figures.1);
+        body += &format!("\n{}", figures.2);
         body += &format!(
             "\n## Figures a measure may use\nPer role (`--role`, default the entry's): {}.\n\
              Per repo (`--repo`): {} (`--reason <park reason>`, default every reason).\n",
@@ -1345,6 +1386,11 @@ impl Store {
             then.words(),
             current.words()
         ))
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn test_standup_day_figures(&self) -> Result<String, StoreError> {
+        self.day_figures(self.now())
     }
 
     /// Each moved role's cost figures over the last 24 hours, one line

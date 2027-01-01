@@ -103,17 +103,32 @@ fn unfinished_reply_name_is_tagged_after_leaving_and_returning() {
 
 #[test]
 fn a_refused_reply_says_why_and_keeps_the_draft() {
-    let fake = Arc::new(Fake::console());
-    fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
-    let mut rt = opened(&fake, PHONE, 10);
-    type_reply(&mut rt, "Yes");
-    crate::ui_tests::tap(&mut rt, "send");
-    until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending));
-    assert!(has(&rt, "send-error"));
-    assert_eq!(
-        read(&mut rt, |st| shown(st).unwrap().draft.text.clone()),
-        "Yes"
-    );
+    for (status, body) in [
+        (409, r#"{"ok":false,"error":"closed"}"#),
+        (
+            503,
+            r#"{"ok":false,"error":"busy","detail":"Yard is busy. Please try again."}"#,
+        ),
+    ] {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(status, body);
+        let mut rt = opened(&fake, PHONE, 10);
+        type_reply(&mut rt, "Yes");
+        crate::ui_tests::tap(&mut rt, "send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending));
+        assert!(has(&rt, "send-error"));
+        if status == 503 {
+            assert!(
+                texts(&rt)
+                    .iter()
+                    .any(|text| text.contains("Yard is busy. Please try again."))
+            );
+        }
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().draft.text.clone()),
+            "Yes"
+        );
+    }
 }
 
 #[test]
