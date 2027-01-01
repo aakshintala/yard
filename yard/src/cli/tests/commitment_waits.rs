@@ -215,6 +215,18 @@ fn a_timed_reminder_says_what_it_waits_for() {
     assert!(stored.contains("the vendor's reply"), "{stored}");
     assert!(stored.contains("the release day"), "{stored}");
 
+    // An at: with seconds is accepted wherever one without is, with or without Z.
+    for when in ["at:2030-01-02T00:00:30Z", "at:2030-01-02T00:00:30"] {
+        add(&world, when, &["--no-event", "seconds"]).unwrap();
+    }
+    assert_eq!(open(&world), 4);
+
+    // An ambiguous clock time stays refused, and the error shows one valid example.
+    let ambiguous = add(&world, "at:1:00 pm PST", &["--no-event", "x"])
+        .unwrap_err()
+        .to_string();
+    assert!(ambiguous.contains("at:2027-01-07T09:00"), "{ambiguous}");
+
     // Nothing but a one-time at: or in: takes it.
     for (when, more) in [
         ("post:post", &["--no-event", "x"][..]),

@@ -10,6 +10,7 @@ use super::commitments::{format_at, parse_at};
 use crate::values::ids::Timestamp;
 
 const DAY_MS: i64 = 86_400_000;
+const MINUTE_MS: i64 = 60_000;
 
 use crate::values::text::local;
 
@@ -86,6 +87,32 @@ fn wall_of(time: &str) -> Option<(Timestamp, Option<&str>)> {
         };
     let wall = parse_at(&format!("{date}T{hour:02}:{minute}Z"))?;
     Some((wall, Some(zone)))
+}
+
+/// An `at:` time written with seconds, `YYYY-MM-DDTHH:MM:SS` with or without
+/// a `Z`, as the same time at whole minutes. Any seconds round up to the next
+/// minute, as `in:` does, so a reminder never fires before the time it names.
+/// None for any other writing.
+pub(super) fn whole_minute(time: &str) -> Option<String> {
+    let (body, utc) = match time.strip_suffix('Z') {
+        Some(body) => (body, true),
+        None => (time, false),
+    };
+    if body.len() != 19 || body.as_bytes()[16] != b':' {
+        return None;
+    }
+    let seconds = &body[17..];
+    if !seconds.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds: i64 = seconds.parse().ok().filter(|seconds| *seconds < 60)?;
+    let minute = parse_at(&format!("{}Z", &body[..16]))?;
+    let rounded = minute.0 + if seconds > 0 { MINUTE_MS } else { 0 };
+    let text = format_at(Timestamp(rounded));
+    Some(match utc {
+        true => text,
+        false => text.trim_end_matches('Z').to_string(),
+    })
 }
 
 /// `at:YYYY-MM-DDTHH:MM`, with no `Z`, or `at:YYYY-MM-DD H:MM am|pm ZONE` as

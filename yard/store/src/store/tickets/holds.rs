@@ -1,8 +1,8 @@
 //! Holding a ticket: a date, a sighting or an issue keeps it from starting.
 //!
-//! Holds: `hold`, `clear_hold`, `holds`, `is_held`, the writes they share
-//! with a caller's transaction, and the record of a merge or start that
-//! passed a red main's or release run's hold.
+//! Holds: `hold`, `clear_hold`, `note_hold_cleared`, `holds`, `is_held`, the
+//! writes they share with a caller's transaction, and the record of a merge
+//! or start that passed a red main's or release run's hold.
 //!
 //! Edit it for: putting, ending or reading a ticket's holds, and recording
 //! a hold passed.
@@ -14,6 +14,10 @@ use super::super::{EventRow, Store, StoreError};
 use super::HOLD_MAIN;
 use super::{HELD, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER, bad_why};
 use crate::values::ids::{IssueNumber, TicketId, Timestamp};
+
+/// The event a hold cleared with a `--why` is recorded as: its holds and the
+/// reason.
+pub const HOLD_CLEARED: &str = "ticket.hold_cleared";
 
 /// A hold as its row's key and date: kind, issue (0 unless an issue hold)
 /// and `until`.
@@ -180,6 +184,32 @@ impl Store {
                 )?
             }
         };
+        Ok(())
+    }
+
+    /// Record the `--why` a hold was cleared with: the event `ticket.hold_cleared`,
+    /// with the holds it removed (`holds`) and the reason. A cleared hold keeps
+    /// no row, so the event is the only record. Nothing is written for a blank
+    /// reason. The reason is checked before any write, as [`Store::hold_why`] does.
+    pub fn note_hold_cleared(
+        &self,
+        id: TicketId,
+        holds: &[String],
+        why: Option<&str>,
+    ) -> Result<(), StoreError> {
+        Self::check_why(id, why)?;
+        let Some(why) = why.map(str::trim).filter(|why| !why.is_empty()) else {
+            return Ok(());
+        };
+        let tx = self.join()?;
+        self.append_event(
+            id,
+            HOLD_CLEARED,
+            &serde_json::json!({"holds": holds, "why": why}),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(())
     }
 

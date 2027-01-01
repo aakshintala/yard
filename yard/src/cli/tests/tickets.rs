@@ -1155,17 +1155,26 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
             "--sighting",
         ])
         .unwrap();
-    // A reason goes with a hold being set, so --clear with --why is refused.
+    // A reason may go with a clear; it is recorded as a ticket.hold_cleared event.
     let clear = [
         "ticket",
         "hold",
         "t-1",
         "--clear",
         "--why",
-        "x",
+        "the sighting came in",
         "--sighting",
     ];
-    assert!(matches!(world.yard(&clear), Err(CliError::Usage(_))));
+    world.yard(&clear).unwrap();
+    let cleared = world
+        .yard(&[
+            "query",
+            "SELECT payload FROM events WHERE name = 'ticket.hold_cleared'",
+        ])
+        .unwrap()
+        .text;
+    assert!(cleared.contains("the sighting came in"), "{cleared}");
+    assert!(cleared.contains("--sighting"), "{cleared}");
 }
 
 #[test]
@@ -3919,4 +3928,22 @@ fn ticket_show_says_which_machine_ran_a_check_and_its_cost() {
         ),
         "{shown}"
     );
+}
+
+#[test]
+fn a_bare_date_hold_replies_with_the_full_time_it_starts() {
+    let world = World::new("bare-date-reply");
+    world.new_ticket("Held", &[]);
+    let set = world
+        .yard(&["ticket", "hold", "t-1", "--until", "2027-01-07"])
+        .unwrap()
+        .text;
+    assert!(set.contains("held until 2027-01-07 12:00 am"), "{set}");
+
+    // An ambiguous clock time is refused with one valid example.
+    let bad = world
+        .yard(&["ticket", "hold", "t-1", "--until", "1:00 pm PST"])
+        .unwrap_err()
+        .to_string();
+    assert!(bad.contains("2027-01-07"), "{bad}");
 }
