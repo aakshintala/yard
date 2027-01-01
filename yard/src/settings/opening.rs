@@ -113,7 +113,8 @@ impl StoreConfig for Store {
                 .collect(),
         );
         migrated(&store)?;
-        store.kept_by_opener(|kept: &mut Kept| kept.file = Some(Arc::new(config.clone())));
+        store
+            .kept_by_opener(|kept: &mut Kept| kept.file = Some(crate::config::shared_copy(config)));
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
         let routing = match store.settings()?.iter().any(|row| row.ignored.is_none()) {

@@ -845,11 +845,7 @@ pub(crate) fn workers_up(config: &Config, shared: &Shared) -> (Vec<String>, Vec<
 pub(crate) fn restart_workers(shared: &Shared, hosts: &[String]) -> Vec<String> {
     let mut missed = Vec::new();
     for name in hosts {
-        let sent = shared
-            .workers
-            .get(name)
-            .map(|c| c.send(&crate::worker::protocol::Message::Restart));
-        if !matches!(sent, Some(Ok(()))) {
+        if !shared.workers.restart(name) {
             eprintln!("yardd: restart workers: the worker on {name} was not reached");
             missed.push(name.clone());
         }

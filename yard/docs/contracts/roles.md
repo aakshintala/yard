@@ -88,6 +88,22 @@ Only the placing of new work from a list calls it: a role without a list, and a 
 - The failed-starts alert of a role with a list speaks of the role as held only when every listed host is.
 - `Store::set_role_host` refuses a role with a list; the gates for a thread's placement and a move refuse a host outside it.
 
+### Moving a waiting thread off a machine that is down
+
+`design/role-machines.md`, section 5, "A machine that stays down", has the rules; only a role with a `hosts` list is concerned.
+
+- `dispatcher::hosts::role_host_now` gives `down_since`, from when a host counts as down: the latest of its worker's drop, the start of `yardd`, the end of the last deploy, and ten minutes after a restart asked of the worker.
+  During a deploy it is now.
+- Before it starts anything, each tick of the engine runs `activations::lost_host` over the hosts down for `[service] role_move_after_minutes`.
+- `Store::host_threads` says of each thread whether it is free to leave, may still run there, or was placed by hand.
+  `Store::move_off_down_host` reads that again in the transaction that moves it, and changes nothing when it differs.
+- The move is a `role_moves` row of `yardd`, written as `done`, with the same new generation, fresh conversation and re-placed queued rows as a person's move.
+- `role_hand_placements` holds the threads whose machine a person chose: by `yard role host --subject`, or by a move that finished or was abandoned.
+  Its migration adds every thread placed before it, since nothing tells an older `yard role host --subject` from a machine `yardd` chose.
+- The other host is picked by the rules for new work, except that `Store::role_sessions_due_on`, the subjects placed there that wait to start, counts against its `role_sessions` too.
+- With no other host that fits, `activations.held` says `waits for a machine: <host> is down; no other can take it: <host>: <reason>; ...`.
+- The alert `role-lost:<host>` is described in [board.md](board.md), Role alerts.
+
 ### Placement commands and moves
 
 Each needs the owner or admin under every `enforce` value; the store checks the actor again.
@@ -105,6 +121,7 @@ Otherwise config load, placement and route binding refuse it with the first of t
   Before that it refuses a remote target, a target held after startup failures, a thread with no placement and one already there.
   `--abandon-lost` writes the old machine off; it is refused for the service's own machine.
 - `role_moves` keeps each request: `pending`, `done` or `abandoned`, at most one pending per role and thread.
+  `requested_by` is `yardd` for the moves it makes itself (above).
   Asking again answers where it is, and may name another target.
   A pending move holds the thread's queued rows.
   The tick stops the running activation with its helpers, then the thread's kept plain helpers, and changes the placement only when every stop is confirmed (an accepted stop of a job that still runs is not); an unconfirmed stop is tried again each tick.

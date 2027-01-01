@@ -7,14 +7,34 @@
 //!
 //! Holds: The config in force (`Live`), which every component of `yardd` reads
 //! at each use; `yard config reload` and its `config.reloaded` record
-//! (`docs/design/settings.md`).
+//! (`docs/design/settings.md`); the one copy of a config its holders keep
+//! (`shared_copy`).
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use super::Config;
+
+/// A copy of `config` to keep, shared with every holder of an equal one. A
+/// pass and each store it opens keep the config to their end, so a copy
+/// each is most of what 22 passes under way add to `yardd`'s memory.
+pub(crate) fn shared_copy(config: &Config) -> Arc<Config> {
+    static COPIES: Mutex<Vec<Weak<Config>>> = Mutex::new(Vec::new());
+    let mut copies = COPIES.lock().unwrap_or_else(PoisonError::into_inner);
+    copies.retain(|copy| copy.strong_count() > 0);
+    if let Some(same) = copies
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|copy| **copy == *config)
+    {
+        return same;
+    }
+    let copy = Arc::new(config.clone());
+    copies.push(Arc::downgrade(&copy));
+    copy
+}
 
 /// A handle on the config in force. Clones share it: a reload through one
 /// is seen through all.

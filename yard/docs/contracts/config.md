@@ -132,6 +132,8 @@
   Optional; unset, the one repo served, and with several `deploy start` refuses.
   A name with no `[repos]` table fails config load.
   `yard config reload` takes it with no restart.
+- `[service] role_move_after_minutes` (default 15, at least 1): how long a host's worker may be gone before `yardd` moves the waiting threads of a role with a `hosts` list off it (`docs/design/role-machines.md`, section 5).
+  0 fails the load.
 - `[service] tick_secs` (default 30): the most the dispatcher pauses between ticks, the backstop for what nothing signals.
   The least it pauses after a tick when a wake signal ends the pause early is fixed at 2 seconds, capped at `tick_secs`.
   What raises the signal, and how wakes coalesce: `docs/design/pipeline.md` section 7.

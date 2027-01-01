@@ -118,6 +118,10 @@ fn migration_preserves_reply_threads_without_inventing_non_thread_placements() {
             }
         );
     }
+    // Who chose these machines is not known, so yardd moves none by itself.
+    let leave: Vec<_> = store.host_threads().unwrap();
+    let leave: Vec<_> = leave.iter().map(|thread| thread.leave).collect();
+    assert_eq!(leave, [crate::store::Leave::ByHand; 3]);
     let non_thread = store
         .start_activation("flywheel", Subject::parse("post:12").unwrap(), "owner")
         .unwrap();
