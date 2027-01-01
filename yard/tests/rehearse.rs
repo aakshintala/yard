@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use yard::ports::clock::SystemClock;
 use yard::service::rehearse::{Reason, Rehearsal, Report, Step};
-use yard::store::{NewTicket, Store, TicketKind};
+use yard::store::{NewTicket, Store, StoreError, TicketKind};
 use yard::types::Tier;
 
 use crate::{hermetic, restarts::harness::Yard};
@@ -134,7 +134,7 @@ fn a_good_build_passes_and_reaches_nothing_of_the_install() {
     let console = std::net::TcpListener::bind(yard.listen()).unwrap();
     let socket = std::os::unix::net::UnixListener::bind(&yard.config.service.socket).unwrap();
 
-    back_up(
+    let backup = back_up(
         &yard,
         "yard-1766000000000.db.zst",
         &format!(
@@ -148,6 +148,18 @@ fn a_good_build_passes_and_reaches_nothing_of_the_install() {
                 VALUES ('https://127.0.0.1:1/push', 'key', 'auth', 'phone', 'here', 1);"
         ),
     );
+    // Store::open refuses both pending SQL migrations and pending folds.
+    let check = yard.root.join("tmp/pending-check.db");
+    let compressed = std::fs::read(&backup).unwrap();
+    std::fs::write(&check, zstd::stream::decode_all(&compressed[..]).unwrap()).unwrap();
+    assert!(
+        matches!(
+            Store::open(&check, Arc::new(SystemClock)),
+            Err(StoreError::MigrationPending(_))
+        ),
+        "the rehearsal backup must have a pending SQL migration or fold"
+    );
+    std::fs::remove_file(check).unwrap();
     // Newer, and none of them a whole hourly copy.
     let backups = &yard.config.service.backup_dir;
     for name in [
