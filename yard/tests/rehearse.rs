@@ -431,7 +431,10 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     let failure = report.failure.unwrap();
     assert_eq!(failure.reason, Reason::Setup);
     assert!(
-        failure.detail.contains("limit of 2 s") && failure.detail.contains("was not removed"),
+        failure
+            .detail
+            .contains("no progress for 2 s during the clean-up")
+            && failure.detail.contains("was not removed"),
         "{}",
         failure.detail
     );

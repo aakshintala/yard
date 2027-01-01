@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::config_check::reading;
 use crate::config::Live;
 use crate::ports::job_runner::live::kill_tree;
-use crate::service::rehearse::progress::{CEILING_FACTOR, Over, Patience};
+use crate::service::rehearse::progress::{CEILING_FACTOR, Over, Patience, tree};
 use crate::service::rehearse::{self, Backup};
 
 /// Runs the rehearsal of the `yardd` at the path until it ends or the flag
@@ -296,7 +296,7 @@ fn once(yardd: &Path, config: &Path, limits: &Limits, cancelled: &AtomicBool) ->
                 return State::no_answer(format!("it could not be waited for: {error}"));
             }
         }
-        let over = patience.over(child.id() as i32, Instant::now());
+        let over = patience.over(Instant::now(), || tree(child.id() as i32, true));
         if over.is_some() || told.is_some_and(|at| at.elapsed() >= limits.ending) {
             kill(&mut child);
             if cancelled.load(Ordering::Acquire) {

@@ -4,12 +4,14 @@
 //! failed while it still moves. A longer ceiling on the clock still ends one
 //! that moves for ever.
 //!
-//! Holds: the reading of a process tree, the fingerprint that says whether it
-//! moved, and the two limits checked against it. Off Linux there is no `/proc`,
-//! so a tree never moves and the stall limit applies from the start.
+//! Holds: the reading of a process tree or of one thread, the fingerprint that
+//! says whether it moved, and the two limits checked against it. Off Linux
+//! there is no `/proc`, so nothing moves and the stall limit applies from the
+//! start.
 //!
-//! Edit it for: what counts as moving, or how the ceiling is set. Both the
-//! rehearsal's own start and the deploy that runs it check their tree with it.
+//! Edit it for: what counts as moving, or how the ceiling is set. The deploy
+//! that runs a rehearsal watches its tree, the rehearsal watches its start's
+//! tree, and the rehearsal watches its own preparing and clean-up threads.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -53,14 +55,18 @@ impl Patience {
         }
     }
 
-    /// Read the tree under `root` if it is due, and say what it is over, if
-    /// anything.
-    pub(crate) fn over(&mut self, root: i32, now: Instant) -> Option<Over> {
+    /// Read what is watched, with `read`, if it is due, and say what it is over,
+    /// if anything.
+    pub(crate) fn over(
+        &mut self,
+        now: Instant,
+        read: impl FnOnce() -> Vec<(i32, u64)>,
+    ) -> Option<Over> {
         if self.looked.is_none_or(|at| now.duration_since(at) >= SCAN) {
             self.looked = Some(now);
-            let tree = tree(root);
-            if tree != self.seen {
-                self.seen = tree;
+            let seen = read();
+            if seen != self.seen {
+                self.seen = seen;
                 self.moved = now;
             }
         }
@@ -75,8 +81,10 @@ impl Patience {
 }
 
 /// The processes under `root`, root included, each with the processor ticks it
-/// has used, in pid order. Empty where `/proc` cannot be read.
-fn tree(root: i32) -> Vec<(i32, u64)> {
+/// has used, in pid order. When `own_main`, `root` is the watcher itself: its
+/// main thread is the one doing the watching, so only its other threads count
+/// as its progress. Empty where `/proc` cannot be read.
+pub(crate) fn tree(root: i32, own_main: bool) -> Vec<(i32, u64)> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -87,7 +95,10 @@ fn tree(root: i32) -> Vec<(i32, u64)> {
         parse(&text)
     }) {
         if pid == root {
-            found.push((pid, ticks));
+            match own_main {
+                true => found.extend(other_threads(root)),
+                false => found.push((pid, ticks)),
+            }
         }
         children.entry(parent).or_default().push((pid, ticks));
     }
@@ -100,6 +111,52 @@ fn tree(root: i32) -> Vec<(i32, u64)> {
     }
     found.sort_unstable();
     found
+}
+
+/// The threads of `pid` but its main one, with the ticks each has used.
+fn other_threads(pid: i32) -> Vec<(i32, u64)> {
+    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let tid: i32 = entry.file_name().to_str()?.parse().ok()?;
+            if tid == pid {
+                return None;
+            }
+            let text = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let (_, _, ticks) = parse(&text)?;
+            Some((tid, ticks))
+        })
+        .collect()
+}
+
+/// The processor ticks of thread `tid` of `pid`, as a tree of one. Empty while
+/// `tid` is not yet known (0), and once the thread has ended.
+pub(crate) fn thread(pid: i32, tid: i32) -> Vec<(i32, u64)> {
+    if tid == 0 {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/stat")).ok();
+    text.and_then(|text| parse(&text))
+        .map(|(tid, _, ticks)| vec![(tid, ticks)])
+        .unwrap_or_default()
+}
+
+/// The kernel's id of the calling thread, for [`thread`]. 0 where there is no
+/// such id to read.
+#[cfg(target_os = "linux")]
+pub(crate) fn this_thread() -> i32 {
+    // SAFETY: gettid takes no arguments and has no memory effects.
+    unsafe { libc::syscall(libc::SYS_gettid) as i32 }
+}
+
+/// The kernel's id of the calling thread, for [`thread`]. 0 where there is no
+/// such id to read.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn this_thread() -> i32 {
+    0
 }
 
 /// The pid, the parent and the processor ticks (user plus system) of a `stat`
