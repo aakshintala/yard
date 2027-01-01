@@ -167,6 +167,11 @@ The app draws and attaches files as follows.
   - Markdown is drawn as a post is, with its links, so raw HTML in it shows as text.
     JSON is drawn as a code block, as written.
     CSV and plain text are drawn in the fixed-width font, not wrapped, and scroll sideways and down.
+  - Markdown and JSON are drawn in a column at most 960 points wide, centred in the window, with 24 points above the text and at least 16 at each side.
+    In a window narrower than the column's width plus 32 points, the column takes the full width less 16 points at each side, as before.
+    Tables and code blocks take the column's width.
+    The scroll area is the window's width, so a scroll over the margins works and the scroll bar stays at the window's edge.
+    This holds on every platform the screen is drawn on; CSV and plain text keep the full-width layout, and the loading, error, bar and Pages layouts do not change.
   - The text can be selected and copied.
   - While the read is out the screen shows "Loading"; a read that fails shows "Could not read it" and Retry.
   - Back returns to where the press was, at its scroll position.

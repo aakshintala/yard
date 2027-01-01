@@ -12,8 +12,8 @@ use super::{Device, Screen, State, links};
 use crate::client::files::{self, File};
 use crate::ui::Fit as _;
 
-/// Markdown and JSON are at most this wide, as a report is.
-const MOST: f32 = 760.0;
+/// Markdown and JSON are at most this wide, centred in the window (Files on a post in the app).
+const MOST: f32 = 960.0;
 
 pub(crate) struct TextFile {
     origin: String,
@@ -180,14 +180,19 @@ pub(crate) fn view(f: &TextFile, k: &Kit, back: bool, device: &Device) -> El {
                 ),
                 k,
             );
+            // The scroll area keeps the window's width; the column is centred in it.
             page.scroll(ScrollSpec::default()).child(
-                col()
-                    .key("file-text")
-                    .w_full()
-                    .max_w(MOST)
-                    .px(16.0)
-                    .py(8.0)
-                    .child(drawn),
+                row().w_full().justify_center().child(
+                    col()
+                        .key("file-text")
+                        .w_full()
+                        .max_w(MOST)
+                        .min_w(0.0)
+                        .px(16.0)
+                        .pt(24.0)
+                        .pb(8.0)
+                        .child(drawn),
+                ),
             )
         }
         Read::Ready { original: said, .. } => page.scroll_xy().child(
