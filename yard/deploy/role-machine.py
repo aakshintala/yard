@@ -98,6 +98,18 @@ class Remote:
             return {"error": "no answer (exit %s)" % done.returncode}
 
 
+def answer_json(said):
+    """The JSON a command printed, after any warning lines it printed first.
+    Raises ValueError when no line onward is JSON."""
+    lines = said.strip().split("\n")
+    for start in range(len(lines)):
+        try:
+            return json.loads("\n".join(lines[start:]))
+        except ValueError:
+            continue
+    raise ValueError("no JSON in the answer")
+
+
 def key(name):
     """A TOML key, quoted when it must be."""
     return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)
@@ -775,7 +787,7 @@ class Remove(Command):
         try:
             if code != 0:
                 raise ValueError
-            on = json.loads(said)[0]["on_host"]
+            on = answer_json(said)[0]["on_host"]
             default, listed = on["default"], on["listed"]
             work = [("running or queued", "wait for it or stop it", ["A-%s (%s, %s)" % (
                         s["activation"], s["subject"], s["state"]) for s in on["sessions"]]),
