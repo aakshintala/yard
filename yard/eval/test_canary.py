@@ -368,7 +368,7 @@ class Role(unittest.TestCase):
             stopped_at = None
 
             def __init__(self, root, yard, yardd, *_):
-                self.paths, self.rows = (yard, yardd), []
+                self.paths, self.rows, self.posts = (yard, yardd), [], []
                 db = sqlite3.connect(os.path.join(root, "yard.db"))
                 db.execute("CREATE TABLE compactions (activation)")
                 db.close()
@@ -381,6 +381,7 @@ class Role(unittest.TestCase):
                 pass
 
             def post(self, *args):
+                self.posts.append(args)
                 return 1
 
             def cli(self, *args):
@@ -405,11 +406,15 @@ class Role(unittest.TestCase):
                        "program_dir": "/candidate", **limits}
             with self.subTest(limits=limits), \
                  mock.patch.object(checks, "Factory", Factory), \
+                 mock.patch.object(checks, "step_result", return_value=("passed", "")), \
                  mock.patch.object(checks, "build_bins", side_effect=AssertionError("built the checkout")), \
                  mock.patch.object(checks, "forget_sessions"):
                 report = checks.judge("claude", "m", checks.observe(request))
                 self.assertEqual(made[-1].paths, ("/candidate/yard", "/candidate/yardd"))
                 self.assertEqual(len(made[-1].rows), activations)
+                if activations == 3:
+                    self.assertEqual(len(made[-1].posts[-1]), 1)
+                    self.assertIn("This is a test of a long session", made[-1].posts[-1][0])
                 self.assertEqual(report.get("stopped_at"), stopped)
                 self.assertEqual(report["tokens"]["input"], 60 * activations)
 
@@ -472,6 +477,18 @@ class Role(unittest.TestCase):
         self.assert_step(6, lambda f: f["turns"]["first"].update(tools=[]), "not_run", "not_run")
         self.assert_step(7, lambda f: f["turns"]["compaction"].update(compacted=False),
                          "not_run", "not_run")
+
+    def test_retry_changes_only_a_skipped_result(self):
+        facts = seen_everything()
+        facts["turns"]["compaction"].update(compacted=False)
+        facts["retries"] = {"compaction": ("passed", "")}
+        self.assertEqual(self.check(facts)[1]["result"], "passed")
+        facts["retries"]["compaction"] = ("not_run", "still skipped")
+        self.assertEqual(self.check(facts)[1]["result"], "not_run")
+        facts["turns"]["compaction"].update(compacted=True)
+        facts["compaction_rows"] = 0
+        facts["retries"]["compaction"] = ("passed", "")
+        self.assertEqual(self.check(facts)[1]["steps"][6]["result"], "failed")
 
     def test_incomplete_steps_keep_the_sessions_evidence(self):
         facts = seen_everything()
