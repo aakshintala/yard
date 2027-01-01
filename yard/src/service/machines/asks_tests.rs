@@ -97,6 +97,38 @@ impl World {
 }
 
 #[test]
+fn filing_refuses_a_question_for_a_different_host() {
+    let world = World::new();
+    let ask = RentAsk {
+        host: "another-host".into(),
+        service: "boat".into(),
+        size: "default".into(),
+        hourly_price: 0.036,
+        storage_price: 0.0,
+        plan: "$20 a month".into(),
+        monthly_limit: 40.0,
+    };
+    let asks = Asks {
+        store: &world.store,
+        config: &world.config,
+        rental: &|_| Some(world.fake.clone()),
+        worktree: &|_| Ok(None),
+        now: world.now,
+    };
+    assert!(
+        asks.file(KeepItem::Spend, "rented-1", ask.question())
+            .is_err()
+    );
+    assert_eq!(
+        world
+            .store
+            .open_machine_ask(KeepItem::Spend, "another-host")
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn rent_asks_once_with_the_price_it_read() {
     let world = World::new();
     let said = world.run(&["rent", "rented-1"]).unwrap();
