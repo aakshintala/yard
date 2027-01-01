@@ -8,8 +8,9 @@ use std::rc::Rc;
 use rune::{El, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::{Draw, PageView, walk, weak};
+use super::{Draw, PageView, walk, weak, wrapped};
 use crate::client::page::{Hold, Part, filters, narrows};
+use crate::ui::theme::page_heading;
 use crate::ui::{icons, post_actions};
 
 /// The least height of a pressed row, legend entry or chip on the Mac; elsewhere it is
@@ -133,19 +134,19 @@ where
         Some(Marks { held, press })
     }
 
-    /// The held values that leave rows out of `part`, to stand beside its title.
-    pub(super) fn held_names(&self, part: &Part) -> Option<String> {
+    /// The held values that leave rows out of any of `parts`, to stand beside their title.
+    fn held_names(&self, parts: &[&Part]) -> Option<String> {
         let holds = (self.get)(self.s).holds.iter();
         let names: Vec<&str> = holds
-            .filter(|hold| narrows(part, hold))
+            .filter(|hold| parts.iter().any(|part| narrows(part, hold)))
             .map(|hold| hold.value.as_str())
             .collect();
         (!names.is_empty()).then(|| names.join(", "))
     }
 
-    /// `title` with what `part` is held to beside it, or under it when it leaves no room.
-    pub(super) fn held_title(&self, part: &Part, title: El, width: f32) -> El {
-        let Some(names) = self.held_names(part) else {
+    /// `title` with what `parts` are held to beside it, or under it when it leaves no room.
+    pub(super) fn held_title(&self, parts: &[&Part], title: El, width: f32) -> El {
+        let Some(names) = self.held_names(parts) else {
             return title;
         };
         let k = self.k;
@@ -166,6 +167,28 @@ where
                 .child(title)
                 .child(names.max_w(self.width))
         }
+    }
+
+    /// The heading `title`, which names the holds of the charts and tables under it that have no
+    /// title of their own.
+    pub(super) fn held_heading(&self, title: &str) -> El {
+        let font = page_heading(self.k);
+        let words = wrapped(title.to_owned()).font(font);
+        let words = words.color(self.k.c.text_base).role("heading");
+        let untitled = |part: &&Part| {
+            matches!(
+                part,
+                Part::Table { .. }
+                    | Part::BarChart { label: None, .. }
+                    | Part::LineChart { label: None, .. }
+                    | Part::DonutChart { label: None, .. }
+            )
+        };
+        let under = self.after.iter();
+        let under = under.take_while(|part| !matches!(part, Part::Heading { .. }));
+        let under: Vec<&Part> = under.filter(untitled).collect();
+        let width = rune::text::measure(title, &[], font, None).0;
+        self.held_title(&under, words, width)
     }
 
     /// Where among the page's own `parts` the line of held values stands, when it has one.

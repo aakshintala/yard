@@ -134,6 +134,7 @@ where
             let draw = Draw {
                 width,
                 table_extra: extra,
+                after: &parts[index + 1..],
                 ..*self
             };
             let section = col()

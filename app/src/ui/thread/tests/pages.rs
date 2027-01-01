@@ -153,6 +153,41 @@ fn a_page_opens_full_screen_and_asking_about_a_part_only_drafts() {
     );
 }
 
+/// A post's page is drawn in the thread and full screen from one state, apart from other posts'.
+#[test]
+fn a_bar_pressed_on_a_post_filters_it_there_and_full_screen() {
+    let fake = posted(true);
+    let page = json!({"v": 1, "title": "Weekly spend", "filled_at": 1_796_294_400_000_i64,
+    "data": {"runs": {"columns": ["day", "usd"], "rows": [["Wed", 100], ["Thu", 23]]}},
+    "parts": [
+        {"type": "bar_chart", "id": "days", "label": "By day", "of": "runs", "by": "day",
+            "sum": "usd"},
+        {"type": "stats", "items": [
+            {"label": "Spent", "value": {"of": "runs", "sum": "usd"}}]},
+    ]});
+    for post in [16, 18] {
+        fake.serve(&format!("/api/posts/{post}/page"), page.to_string());
+    }
+    let mut rt = drawn(&fake, TALL);
+    assert_eq!(count(&rt, "123"), 2, "{:?}", texts(&rt));
+    click(&mut rt, "page-16.0.mark.1");
+    frames(&mut rt);
+    assert_eq!((count(&rt, "Thu ×"), count(&rt, "123")), (1, 1));
+
+    click(&mut rt, "page-full-16");
+    frames(&mut rt);
+    assert!(has(&rt, "page-whole") && has(&rt, "page-16.hold.0"));
+    click(&mut rt, "page-16.0.mark.0");
+    frames(&mut rt);
+    assert_eq!((count(&rt, "Wed ×"), count(&rt, "Thu ×")), (1, 0));
+    click(&mut rt, "page-close");
+    frames(&mut rt);
+    assert_eq!((count(&rt, "Wed ×"), count(&rt, "123")), (1, 1));
+    click(&mut rt, "page-16.show-all");
+    frames(&mut rt);
+    assert_eq!((count(&rt, "Wed ×"), count(&rt, "123")), (0, 2));
+}
+
 #[test]
 fn a_pages_link_shows_its_whole_address_and_opens_only_when_told() {
     let fake = posted(true);

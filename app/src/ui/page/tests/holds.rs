@@ -35,6 +35,10 @@ fn spent(of: &str) -> Value {
     json!({"label": of, "value": {"of": of, "sum": "usd"}, "format": "money"})
 }
 
+fn spent_on_other() -> Value {
+    json!({"type": "bar_chart", "id": "other", "of": "other", "by": "day", "sum": "usd"})
+}
+
 fn models(id: &str) -> Value {
     json!({"type": "table", "id": id, "of": "runs", "by": "model", "search": true, "columns": [
         {"id": "model", "title": "Model"},
@@ -330,6 +334,64 @@ fn a_held_day_and_model_are_named_over_the_page_and_beside_each_panels_title() {
         assert!(named(&rt, "Thu 24") < marks);
         assert_eq!(overflowing(&rt), Vec::<String>::new(), "{name}");
         shot(&mut rt, &format!("holds-both-{name}"));
+    }
+}
+
+/// A post draws its headings apart from what they head, which may have no title of its own.
+#[test]
+fn a_posts_heading_names_the_holds_of_the_untitled_parts_under_it() {
+    let heading = |text: &str| json!({"type": "heading", "text": text});
+    let share = json!({"type": "bar_chart", "id": "share", "of": "runs", "by": "model",
+        "sum": "usd"});
+    let parts = json!([
+        days(json!({})),
+        heading("Share"),
+        share,
+        heading("Untouched"),
+        spent_on_other(),
+        heading("Models"),
+        models("a"),
+        heading("Again"),
+        models("b")
+    ]);
+    // Wide enough for the two tables to stand side by side, and too narrow.
+    for size in [(1018.0, 1600.0), (600.0, 2400.0)] {
+        let mut rt = drawn_with_panels(&page(&ROWS, parts.clone()), size, false, false);
+        let side_by_side = top(&rt, "Models")[1] == top(&rt, "Again")[1];
+        assert_eq!(side_by_side, size.0 > 1000.0);
+        tap(&mut rt, "page.0.mark.1");
+        let beside = |title: &str| {
+            let [x, y, w, h] = top(&rt, title);
+            let named = |e: &ElementInfo| {
+                let middle = e.rect[1] + e.rect[3] / 2.0;
+                let near = e.rect[0] >= x + w && e.rect[0] < x + w + 20.0;
+                e.text.as_deref() == Some("Thu") && near && middle > y && middle < y + h
+            };
+            rt.elements().iter().any(named)
+        };
+        let titles = ["Share", "Untouched", "Models", "Again"];
+        assert_eq!(titles.map(beside), [true, false, true, true], "{size:?}");
+    }
+}
+
+/// A figure too small to see beside the largest is right; one drawn as long as it is wrong.
+#[test]
+fn bars_keep_their_lengths_at_the_largest_and_smallest_figures() {
+    for (rows, size, side) in [
+        ([1e301, 1e302], PHONE, 2),
+        ([1e301, 1e302], MAC, 3),
+        ([1e-302, 1e-301], PHONE, 2),
+    ] {
+        let rows = [("a", "opus", rows[0]), ("b", "opus", rows[1])];
+        let rt = drawn(&page(&rows, json!([days(json!({}))])), size, false);
+        let bar = |i| keyed(&rt, &format!("page.0.bar.{i}")).unwrap().rect[side];
+        let (short, long) = (bar(0), bar(1));
+        assert!(long > 40.0, "{rows:?} at {size:?}: {long}");
+        assert!(
+            (long / short - 10.0).abs() < 0.5,
+            "{rows:?}: {short} {long}"
+        );
+        assert_eq!(overflowing(&rt), Vec::<String>::new());
     }
 }
 

@@ -334,6 +334,7 @@ Donut slices, a donut's legend and the rows of a table with `by` are not pressab
   With nothing held it reads "Press a bar to filter", at the same height.
   A page with no bar to press has no such line.
 - A panel that leaves rows out names the holds beside its title, or under it when there is no room.
+  A heading names those of the charts and tables under it that have no title of their own, on a post as well.
 - Bars stay in place at 0 when no row matches, and the scale follows the filtered figures.
   A table with `by` drops values with no matching row, and says "No rows" when none is left; stats show 0.
 - Line charts are filtered but cannot be pressed.

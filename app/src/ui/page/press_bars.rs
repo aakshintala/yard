@@ -25,8 +25,12 @@ pub(super) struct Chart<'a, S> {
     pub on_hover: Hover<S>,
 }
 
-/// A value axis from zero, its ends on whole steps.
+/// The most of a chart's width that its names, and its figures, may each take.
+const COLUMN: f32 = 0.4;
+
+/// A value axis from zero, its ends on whole steps. All but `unit` are in units.
 struct Scale {
+    unit: f64,
     low: f64,
     high: f64,
     step: f64,
@@ -34,16 +38,23 @@ struct Scale {
 
 impl Scale {
     fn new(bars: &[Bar]) -> Scale {
-        // Far enough from the ends of `f64` that a span cannot overflow.
-        let values = || bars.iter().map(|b| b.value.clamp(-1e300, 1e300));
+        // Divide the largest and the smallest figures, so that no span overflows or is lost.
+        let largest = bars.iter().map(|b| b.value.abs()).fold(0.0, f64::max);
+        let unit = match largest {
+            l if l > 1e200 => 1e200,
+            l if l > 0.0 && l < 1e-200 => 1e-200,
+            _ => 1.0,
+        };
+        let values = || bars.iter().map(|b| b.value / unit);
         let low = values().fold(0.0, f64::min);
         let high = values().fold(0.0, f64::max);
-        let high = if high - low < 1e-290 { low + 1.0 } else { high };
+        let high = if high == low { low + 1.0 } else { high };
         let raw = (high - low) / 4.0;
         let power = 10_f64.powi(raw.log10().floor() as i32);
         let steps = [1.0, 2.0, 5.0].into_iter().find(|s| raw / power <= *s);
         let step = power * steps.unwrap_or(10.0);
         Scale {
+            unit,
             low: (low / step).floor() * step,
             high: (high / step).ceil() * step,
             step,
@@ -52,14 +63,16 @@ impl Scale {
 
     /// Where `value` falls, 0 at the low end and 1 at the high one.
     fn part(&self, value: f64) -> f32 {
-        let part = (value - self.low) / (self.high - self.low);
+        let part = (value / self.unit - self.low) / (self.high - self.low);
         part.clamp(0.0, 1.0) as f32
     }
 
     fn ticks(&self) -> impl Iterator<Item = f64> {
         let first = (self.low / self.step).round() as i32;
         let last = (self.high / self.step).round() as i32;
-        (first..=last).map(|n| f64::from(n) * self.step)
+        let ticks = (first..=last).map(|n| f64::from(n) * self.step * self.unit);
+        // The step past the largest figure can be more than `f64` holds.
+        ticks.filter(|t| t.is_finite())
     }
 }
 
@@ -87,6 +100,14 @@ impl<S: 'static> Chart<'_, S> {
     fn words(&self, words: impl Into<String>) -> El {
         let words = text(words.into()).font(self.font());
         words.color(self.k.c.text_weak).single_line()
+    }
+
+    /// `words` on one line, cut short when wider than `room`.
+    fn cut(&self, words: &str, room: f32) -> El {
+        match self.width_of(words) > room {
+            true => self.words(words).w(room).truncate(),
+            false => self.words(words),
+        }
     }
 
     fn width_of(&self, words: &str) -> f32 {
@@ -139,7 +160,8 @@ impl<S: 'static> Chart<'_, S> {
             .map(|t| self.figure(t))
             .chain(ticks.iter().map(|t| t.1.clone()))
             .map(|t| self.width_of(&t))
-            .fold(0.0, f32::max);
+            .fold(0.0, f32::max)
+            .min(self.width * COLUMN);
         let plot = (self.width - axis - 6.0).max(1.0);
         let n = self.bars.len();
         let band = plot / n as f32;
@@ -165,7 +187,7 @@ impl<S: 'static> Chart<'_, S> {
                     .absolute(0.0, top(tick) - line / 2.0)
                     .w(axis)
                     .items_end()
-                    .child(self.words(figure).a11y_hidden()),
+                    .child(self.cut(&figure, axis).a11y_hidden()),
             );
         }
         for (i, bar) in self.bars.iter().enumerate() {
@@ -188,11 +210,7 @@ impl<S: 'static> Chart<'_, S> {
             let room = band * every as f32;
             let centre = axis + 6.0 + (i as f32 + 0.5) * band;
             let left = (centre - room / 2.0).clamp(0.0, (self.width - room).max(0.0));
-            let name = self.words(&bar.name);
-            let name = match self.width_of(&bar.name) > room {
-                true => name.w(room).truncate(),
-                false => name,
-            };
+            let name = self.cut(&bar.name, room);
             chart = chart.child(
                 col()
                     .absolute(left, height + 4.0)
@@ -212,7 +230,7 @@ impl<S: 'static> Chart<'_, S> {
         let widest = |words: &mut dyn Iterator<Item = String>| {
             words.map(|w| self.width_of(&w)).fold(0.0, f32::max)
         };
-        let names = widest(&mut self.bars.iter().map(|b| b.name.clone())).min(self.width * 0.4);
+        let names = widest(&mut self.bars.iter().map(|b| b.name.clone())).min(self.width * COLUMN);
         // A press changes the values, not where the bars start.
         let values = widest(
             &mut self
@@ -220,7 +238,8 @@ impl<S: 'static> Chart<'_, S> {
                 .iter()
                 .chain(self.all)
                 .map(|b| self.figure(b.value)),
-        );
+        )
+        .min(self.width * COLUMN);
         let track = (self.width - names - values - 14.0).max(1.0);
         let mut root = self.root().gap(0.0);
         for (i, bar) in self.bars.iter().enumerate() {
@@ -238,7 +257,8 @@ impl<S: 'static> Chart<'_, S> {
                     .h(line * 0.7)
                     .fill(fill),
             );
-            let value = self.words(self.figure(bar.value)).color(k.c.text_base);
+            let value = self.cut(&self.figure(bar.value), values);
+            let value = value.color(k.c.text_base);
             root = root.child(
                 slot.child(name.w(names).a11y_hidden()).child(
                     row()

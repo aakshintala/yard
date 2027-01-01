@@ -16,7 +16,7 @@ use rune_kit::{
 
 use crate::client::page::{Format, Hold, Page, Part};
 use crate::profile::Zone;
-use crate::ui::theme::{page_heading, page_title, select_tree};
+use crate::ui::theme::{page_title, select_tree};
 use present::{failed, fenced, figure_with_money, plain, unfilled, weak, wrapped};
 
 mod ask;
@@ -84,6 +84,8 @@ struct Draw<'a, S, F, G> {
     panels: bool,
     in_panel: bool,
     table_extra: f32,
+    /// The parts after the one being drawn, set for a heading, which names what they are held to.
+    after: &'a [Part],
 }
 
 impl PageView {
@@ -217,6 +219,7 @@ impl PageView {
             panels,
             in_panel: false,
             table_extra: 0.0,
+            after: &[],
         };
         let page = &get(s).page;
         let mut root = col().w_full().max_w(1200.0).min_w(0.0);
@@ -370,7 +373,8 @@ where
                 pair
             } else {
                 i += 1;
-                self.part(part, format!("{at}.{}", i - 1))
+                let after = &parts[i..];
+                Draw { after, ..*self }.part(part, format!("{at}.{}", i - 1))
             };
             result.push(col().w_full().min_w(0.0).pt(before).child(content));
         }
@@ -415,7 +419,7 @@ where
             .key(format!("{at}.panel"));
         if let Some(title) = heading {
             let (words, width) = panel_title(title, self.k);
-            box_ = box_.child(inner.held_title(part, words.role("heading"), width));
+            box_ = box_.child(inner.held_title(&[part], words.role("heading"), width));
         }
         box_.child(inner.part_inner(part, at))
     }
@@ -433,7 +437,7 @@ where
                     let width = rune::text::measure(label, &[], k.ty.small, None).0;
                     (weak(label, k), width)
                 };
-                self.held_title(full, title, width)
+                self.held_title(&[full], title, width)
             });
             col().w_full().gap(12.0).children(title).child(body)
         };
@@ -459,10 +463,7 @@ where
                 }
                 body
             }
-            Part::Heading { text: t } => wrapped(t.clone())
-                .font(page_heading(k))
-                .color(k.c.text_base)
-                .role("heading"),
+            Part::Heading { text } => self.held_heading(text),
             Part::Text { text: t } => col()
                 .max_w(720.0)
                 .child(wrapped(t.clone()).font(k.ty.body).color(k.c.text_base)),

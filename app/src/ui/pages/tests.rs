@@ -126,6 +126,40 @@ fn new_figures_keep_the_search_and_scroll_and_a_failure_keeps_the_old_ones_with_
     assert!(shows(&rt, "no longer a role here") && !shows(&rt, "5,199"));
 }
 
+/// A hold the minute's read drops makes the reader press again; one kept past its value shows none.
+#[test]
+fn a_pressed_bar_filters_the_page_until_a_read_leaves_its_value_out() {
+    let fake = Arc::new(Fake::console());
+    let serve = |rows: serde_json::Value| {
+        let change = |live: &mut serde_json::Value| {
+            live["page"]["data"] = json!({"runs": {"columns": ["day", "usd"], "rows": rows}});
+            live["page"]["parts"] = json!([
+                {"type": "bar_chart", "id": "days", "label": "By day", "of": "runs", "by": "day",
+                    "sum": "usd"},
+                {"type": "stats", "items": [
+                    {"label": "Spent", "value": {"of": "runs", "sum": "usd"}}]},
+            ]);
+        };
+        fake.serve(COST, cost(0, change));
+    };
+    serve(json!([["Wed", 100], ["Thu", 20], ["Thu", 3]]));
+    let mut rt = opened(&fake);
+    assert!(shows(&rt, "123"), "{:?}", texts(&rt));
+    click(&mut rt, "page.0.mark.1");
+    assert!(shows(&rt, "Thu ×") && !shows(&rt, "123"));
+
+    serve(json!([["Wed", 100], ["Thu", 20], ["Thu", 4]]));
+    a_minute_on(&mut rt);
+    // Its bar, and the stat.
+    let all = texts(&rt);
+    assert_eq!(all.iter().filter(|t| *t == "24").count(), 2, "{all:?}");
+    assert!(shows(&rt, "Thu ×") && !shows(&rt, "124"));
+
+    serve(json!([["Wed", 100], ["Fri", 50]]));
+    a_minute_on(&mut rt);
+    assert!(!shows(&rt, "Thu ×") && shows(&rt, "150"));
+}
+
 /// `yardd` runs a page's queries when it is read, so a page nobody looks at must not be read.
 #[test]
 fn a_page_is_read_each_minute_while_shown_and_never_once_left() {
