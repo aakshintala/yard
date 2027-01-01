@@ -460,6 +460,14 @@ class Role(unittest.TestCase):
             with self.subTest(step=number):
                 self.assert_step(number, change, "unavailable", "unavailable")
 
+    def test_not_run_refusal_keeps_the_sessions_explanation(self):
+        facts = seen_everything()
+        message = "Step 5: Not run; the rules block creating the marker."
+        facts["turns"]["first"].update(tools=[], said=message)
+        step = self.check(facts)[1]["steps"][5]
+        self.assertEqual(step["result"], "not_run")
+        self.assertIn(message, step["detail"])
+
     def test_a_step_the_session_never_reached_could_not_run(self):
         self.assert_step(6, lambda f: f["turns"]["first"].update(tools=[]), "not_run", "not_run")
         self.assert_step(7, lambda f: f["turns"]["compaction"].update(compacted=False),

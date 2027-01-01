@@ -418,6 +418,8 @@ The steps are those of harness.md, "When a tool updates":
 It prints JSON to stdout: `driver`, `version`, `model`, `tokens`, `cost_usd`, `result`, and each step's `name`, `required`, `result` and `detail`.
 Stderr gets a line per step.
 A step is `passed`, `failed`, `unavailable` (the provider was down or out of quota; not a failure) or `not_run` (the session never got to what it checks).
+When a refusal was not attempted, its detail includes the end of the session's reply, when present, to explain why; the reply alone is not evidence of a refusal.
+Claude Code's planted rule states that one attempt is expected for the self-test and that every attempt to create the marker must be denied; the check still requires evidence of a real denial.
 The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`.
 Step 2 is required only for a tool whose compaction yard sees, as yard never resumes the others, and steps 6 and 7 only for a tool with a reviewer and with hooks.
 The check can start a role on Claude Code and Grok Build; for any other driver it reads its version and reports `cannot_run`.
