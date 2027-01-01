@@ -51,7 +51,7 @@ channel-list "" 301 89 318 408 bg=#c0c0c0 ink=#002020
 - "Yard" 355 249 28 20 bg=#c0c0c0 ink=#202020
 - "needs you" 397 253 55 12 bg=#c0a0a0 ink=#604000
 - "12:58" 466 253 28 12 bg=#c0c0c0 ink=#606060
-- "@ you" 501 253 32 12 bg=#c0c0c0 ink=#404040
+- "@ you" 501 253 33 12 bg=#c0c0c0 ink=#404040
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 273 248 67 bg=#e0e0e0 ink=#202020
 - "Reply" 324 426 29 12 bg=#c0c0c0 ink=#c0c0c0
 mark-owner "" 317 384 28 28 bg=#a0a0a0 ink=#202020

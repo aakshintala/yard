@@ -11,7 +11,7 @@ mark-owner "" 16 -1190 28 28 empty
 - "Y" 19 -1194 23 36 empty
 - "You" 54 -1190 71 60 empty
 - "11:10" 131 -1178 71 36 empty
-- "to unknown-role, you, everyone · fyi Nyx" 54 -1124 320 108 empty
+- "@ unknown-role, you, everyone · fyi Nyx" 54 -1124 320 108 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1014 320 470 empty
 tick-10 "" 337 -586 23 23 empty label="Picked up by Surveyor, 11:10"
 - "Reply" 10 -264 88 36 empty
@@ -19,7 +19,7 @@ mark-owner "" 16 -526 28 28 empty
 - "Y" 19 -530 23 36 empty
 - "You" 54 -526 71 60 empty
 - "11:10" 131 -514 71 36 empty
-- "to unknown-role" 54 -460 256 36 empty
+- "@ unknown-role" 54 -460 258 36 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -422 320 470 cut by the top
 - "Reply" 10 307 88 36 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 67 28 28 bg=#e0e0e0 ink=#202020
