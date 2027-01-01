@@ -103,6 +103,18 @@ fn a_deploy_leaves_out_hosts_asleep_or_falling_asleep_and_waits_for_one_waking()
     }
 }
 
+#[test]
+fn status_identifies_a_left_out_sleeping_host() {
+    let world = renting("sleeping-status", &[("sleeper", ASLEEP)]);
+    world.deploy(&["start"]).unwrap();
+    let status = world.deploy(&["status"]).unwrap();
+    assert!(
+        status.text.contains("sleeper: asleep, updated when it wakes"),
+        "{}",
+        status.text
+    );
+}
+
 /// A machine that is down with nobody having asked is a fault, as any host
 /// that is not connected is.
 #[test]
