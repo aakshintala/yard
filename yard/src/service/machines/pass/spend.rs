@@ -81,15 +81,23 @@ impl Look<'_> {
         store.put_machine_cost(
             self.row.id,
             &MachineCost {
-                month: month.name,
+                month: month.name.clone(),
                 service_cost: Some(figure),
                 told: told.is_some_and(|cost| cost.told),
             },
         )?;
         self.watch.cost_read_at = Some(now);
         let own = cost::own_count(store, self.row.id, &self.watch, month.start, now)?;
-        if !self.watch.differs_told && self.money()?.differs(own, figure) {
-            self.watch.differs_told = true;
+        if self.watch.differs_told_in.as_ref() == Some(&month.name) {
+            return Ok(());
+        }
+        if self.watch.differs_told_in.take().is_some() {
+            // Still open, last month's alert would keep this month's away.
+            let text = "A new month's count has begun.";
+            self.pass.end_told(&self.row.host, &["cost"], text)?;
+        }
+        if self.money()?.differs(own, figure) {
+            self.watch.differs_told_in = Some(month.name);
             let host = shown_host(&self.row.host);
             self.tell(
                 "cost",

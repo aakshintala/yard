@@ -182,6 +182,9 @@ pub struct Shared {
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
+    /// Whether a deploy treats rented hosts apart: `machines::asks::READY`,
+    /// which a test turns off to see what an installed yard does.
+    renting: std::sync::atomic::AtomicBool,
     /// What the console tells the notification sender: which device's
     /// console is in view, and the tests asked for.
     pub(crate) push: Arc<crate::push::Hub>,
@@ -651,6 +654,7 @@ impl Shared {
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
+            renting: std::sync::atomic::AtomicBool::new(machines::asks::READY),
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
@@ -722,6 +726,16 @@ impl Shared {
     pub(crate) fn read_local_gauges(&self) {
         self.read_local_gauges
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn renting(&self) -> bool {
+        self.renting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_renting(&self) {
+        self.renting
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn reads_local_gauges(&self) -> bool {

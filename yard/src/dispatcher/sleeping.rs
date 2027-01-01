@@ -86,16 +86,22 @@ pub(super) fn held(
 ) -> Result<Option<&'static str>, StoreError> {
     let watch = store.machine_watch(machine.id)?;
     let money = Money::of(store, config, machine, &watch, store.now().0)?;
+    let runs = store.open_machine_run(machine.id)?.is_some();
+    // The count holds the charge of a start once it is sent, not before.
+    let for_new = match runs && machine.wanted == UP {
+        true => money.clone(),
+        false => money.clone().after_start(),
+    };
     let enough = money.wakes()
         && match new {
-            Some(repo) => money.takes_new(shared.host_hours(store, repo)?),
+            Some(repo) => for_new.takes_new(shared.host_hours(store, repo)?),
             None => true,
         };
     if !enough {
         return Ok(Some(waits::LIMIT));
     }
-    let runs = new.is_none() && store.open_machine_run(machine.id)?.is_some();
-    Ok((watch.no_price && !runs).then_some(waits::PRICE))
+    let goes_on = new.is_none() && runs;
+    Ok((watch.no_price && !goes_on).then_some(waits::PRICE))
 }
 
 /// [`held`] for a new ticket of `repo` on a connected `host`; never one that

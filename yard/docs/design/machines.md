@@ -522,7 +522,7 @@ Yard never buys or changes a plan, tops up a balance or gives the service a card
 - At each start, each stop and every hour between, yard reads `cost`.
   The higher of the two figures counts, each with its storage in it once.
   The service's holds only the storage charged so far, so what the rest of the month adds is set aside beside it.
-  When they differ by more than a tenth and more than $1, the person is told once.
+  When they differ by more than a tenth and more than $1, the person is told once a month per machine.
   What ran since the service was last asked is added to its figure, so an old answer never hides it.
 - Where the config now names a lower limit than the yes, the lower one holds.
 - The limit is on use at the listed price.
@@ -531,7 +531,7 @@ Yard never buys or changes a plan, tops up a balance or gives the service a card
 
 ### At the limit
 
-1. **No new ticket** is placed when the hours left, the rest of the limit divided by the price, are fewer than a ticket needs: the 90th percentile of host hours over the repo's last 50 closed tickets, or 4 hours with fewer than 10.
+1. **No new ticket** is placed when the hours left, the rest of the limit divided by the price, are fewer than a ticket needs, with the charge for a start still to be sent taken off first: the 90th percentile of host hours over the repo's last 50 closed tickets, or 4 hours with fewer than 10.
    A ticket's host hours are the time from its first placement to its close, less its waits for CI, its parks (a question is one) and its jobs on other hosts, such as a review.
 2. **The machine is stopped before the limit**, also in the middle of a job.
    Yard moves the deadline only as far as the money left allows, so the service holds the limit even if `yardd` is gone.

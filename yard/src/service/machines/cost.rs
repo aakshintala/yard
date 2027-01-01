@@ -146,7 +146,7 @@ impl Money {
     }
 
     /// The same money once a machine at rest has been started.
-    pub(super) fn after_start(mut self) -> Money {
+    pub(crate) fn after_start(mut self) -> Money {
         self.spent += self.start_charge;
         self
     }

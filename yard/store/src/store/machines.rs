@@ -119,8 +119,9 @@ pub struct MachineWatch {
     /// and when it last had one. A start and a stop clear the first.
     pub cost_asked_at: Option<i64>,
     pub cost_read_at: Option<i64>,
-    /// The person was told that the service's figure and yard's count differ.
-    pub differs_told: bool,
+    /// The month, `YYYY-MM`, the person was last told in that the service's
+    /// figure and yard's count differ.
+    pub differs_told_in: Option<String>,
     /// The price last read does not let the machine run: none was stated, or
     /// one above the yes.
     pub no_price: bool,

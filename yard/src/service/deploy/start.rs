@@ -89,7 +89,7 @@ pub(crate) fn start(
     {
         return Err(refused(format!("yardd already runs {sha}")));
     }
-    let asleep = super::checks::asleep(config, store)?;
+    let asleep = super::checks::asleep(config, store, shared)?;
     let macs: Vec<&str> = config
         .hosts
         .keys()

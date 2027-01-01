@@ -292,6 +292,43 @@ fn too_few_hours_hold_only_a_new_ticket() {
     assert_eq!(open(&rig, new), no_money("limit"));
 }
 
+/// A start still to be sent takes its charge from the hours a new ticket has;
+/// once sent it is in the count, and is not taken twice.
+#[test]
+fn a_start_still_to_come_is_charged_before_a_new_ticket_is_placed() {
+    for sent in [false, true] {
+        let mut rig = rig(
+            &format!("start-charge-{sent}"),
+            if sent { UP } else { ASLEEP },
+        );
+        reported(&rig, 2, "linux");
+        for title in ["one", "two"] {
+            rig.filler(title);
+        }
+        // Four hours at a dollar are left, as a ticket needs, and a start
+        // costs one more.
+        let mut row = rig.store.live_rented_machine(RENTED).unwrap().unwrap();
+        (row.hourly_price, row.monthly_limit) = (1.0, if sent { 5.5 } else { 4.5 });
+        rig.store.update_machine_yes(&row).unwrap();
+        let mut watch = rig.store.machine_watch(1).unwrap();
+        watch.start_charge = 1.0;
+        rig.store.put_machine_watch(1, &watch).unwrap();
+        if sent {
+            let now = rig.store.now().0;
+            rig.store.begin_machine_op(1, "start", "key", now).unwrap();
+            rig.store.begin_machine_run(1, now, 1.0).unwrap();
+            rig.advance(60);
+        }
+        let new = ticket(&rig.store, "new", &[]).id;
+        rig.tick();
+        let wait = open(&rig, new);
+        match sent {
+            true => assert_eq!(wait.0, "host_waking"),
+            false => assert_eq!(wait, no_money("limit")),
+        }
+    }
+}
+
 /// The close that shows new tickets to need more hours than there is money
 /// for counts from the next tick.
 #[test]

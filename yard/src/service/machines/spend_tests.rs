@@ -204,6 +204,23 @@ fn the_services_higher_figure_ends_the_money_sooner() {
     assert_eq!(world.told("yard counts").len(), 1);
 }
 
+/// Counts that go on differing are told of once in each month, though nobody
+/// closed the alert of the month before.
+#[test]
+fn counts_that_differ_are_told_once_in_each_month() {
+    let (mut world, _worker) = World::held_to(1000.0);
+    // Money for the machine to be up past the month's end.
+    let host = world.config.hosts.get_mut(HOST).unwrap();
+    host.rented.as_mut().unwrap().monthly_limit_usd.0 = 1000.0;
+    world.job();
+    world.fake.set_cost(Ok(Some(500.0)));
+    world.run(3 * HOUR);
+    assert_eq!(world.told("yard counts").len(), 1);
+    world.run(NEXT_MONTH - world.now() + 3 * HOUR);
+    assert_eq!(world.told("yard counts").len(), 2);
+    assert_eq!(world.alerts().len(), 1, "{:?}", world.alerts());
+}
+
 /// A rise is counted from the last time the price was read, not from when it
 /// was noticed, and stops the machine in the middle of a job.
 #[test]
