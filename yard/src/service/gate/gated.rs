@@ -343,6 +343,16 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        self.jobs.scrub_handoff(key, form)
+    }
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        self.jobs.ended_session_events(key, from)
+    }
     fn await_stop(&self, ticket: TicketId) {
         drop(self.starts.start(ticket));
         self.jobs.await_stop(ticket);

@@ -377,6 +377,46 @@ impl Runner {
             return;
         }
         let (id, answer) = match message {
+            Message::ScrubHandoff { id, key, form } => {
+                let result = check_key(&key).and_then(|()| {
+                    crate::ports::job_runner::builtin::scrub_handoff(
+                        &self.config.state.join(&key),
+                        &form.0,
+                    )
+                    .map(|clean| Answer::Value(serde_json::Value::String(clean)))
+                    .map_err(|_| failed("the job's supervisor cannot scrub its handoff".into()))
+                });
+                (id, result)
+            }
+            Message::RecoverDenial {
+                id,
+                session,
+                stored,
+                rules,
+            } => {
+                let recovered = (|| {
+                    let stored = serde_json::from_value(stored)
+                        .map_err(|_| failed("invalid stored call evidence".into()))?;
+                    let rules = serde_json::from_value(rules)
+                        .map_err(|_| failed("invalid session log rules".into()))?;
+                    let home = std::env::var_os("HOME")
+                        .ok_or_else(|| failed("the lane home is unavailable".into()))?;
+                    let projects = PathBuf::from(home).join(".claude/projects");
+                    let secrets = LiveJobRunner::new(self.config.live())
+                        .output_secrets_checked()
+                        .map_err(|_| {
+                            failed("the current secret inventory is unavailable".into())
+                        })?;
+                    let call = crate::session_log::recover::transcript(
+                        &projects, &session, &stored, &rules, secrets,
+                    )
+                    .map_err(|why| failed(why.into()))?;
+                    serde_json::to_value(call)
+                        .map(Answer::Value)
+                        .map_err(|_| failed("cannot encode recovery".into()))
+                })();
+                (id, recovered)
+            }
             Message::OpenRoleRelay { id, route } => (id, self.open_role_relay(peer, *route)),
             Message::RoleLaunch {
                 id,

@@ -51,6 +51,16 @@ impl PlacedRouter {
 }
 
 impl JobRunner for PlacedRouter {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        self.by_key(key)?.scrub_handoff(key, form)
+    }
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        self.by_key(key)?.ended_session_events(key, from)
+    }
     fn await_stop(&self, ticket: crate::types::TicketId) {
         self.home.await_stop(ticket);
     }

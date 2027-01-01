@@ -684,6 +684,7 @@ impl Conductor<'_> {
             && state == JobState::Succeeded
             && handoff_park.is_none()
             && self.store.handoff(job)?.is_none();
+        let mut denied_ending = false;
         if self.ends_through_tool(spec)
             && handoff_park.is_none()
             && self.store.handoff(job)?.is_none()
@@ -691,6 +692,7 @@ impl Conductor<'_> {
                 command, reason, ..
             } = &result.output
         {
+            denied_ending = true;
             result.output = JobOutput::Blocked(Blocked {
                 kind: BlockedKind::Denied,
                 text: "the harness reviewer refused the job's ending command".into(),
@@ -765,7 +767,7 @@ impl Conductor<'_> {
         // A job that says the host, a tool or a guard stopped it parks for
         // switchyard: no retry, no fix round and no check.
         if matches!(result.output, JobOutput::Blocked(_)) {
-            return Err(self.park_blocked(step, spec, job, state, result)?);
+            return Err(self.park_blocked(step, spec, job, state, result, denied_ending)?);
         }
         // A job that failed before any model turn counts toward a dispatch
         // stop of its step where it ran; one cut before a turn leaves the count,
@@ -864,6 +866,7 @@ impl Conductor<'_> {
         job: JobId,
         state: JobState,
         result: JobResult,
+        denied_ending: bool,
     ) -> Result<Halt, Halt> {
         let kind = spec.kind;
         let JobOutput::Blocked(blocked) = &result.output else {
@@ -906,7 +909,69 @@ impl Conductor<'_> {
             model,
             head,
         };
-        let seen = blocked_seen(&about, kind, spec, blocked, &result.log);
+        let mut seen = blocked_seen(&about, kind, spec, blocked, &result.log);
+        if blocked.kind == BlockedKind::Denied && denied_ending {
+            // The ending's body is deliberately omitted from the park; its
+            // first line alone cannot authorize a retry of the full call.
+            let command = blocked.command.as_deref().unwrap_or("not given");
+            seen = crate::store::denied_seen(
+                command,
+                Some("the ending command was abbreviated"),
+                false,
+                &seen,
+            );
+        } else if blocked.kind == BlockedKind::Denied {
+            let found = match row.as_ref() {
+                Some(row) => {
+                    // The worker's regular log upload can lag behind the job's
+                    // result. Read the ended log before relying on its evidence.
+                    if !self.store.session_log_whole(&row.key)? {
+                        loop {
+                            let next = self.store.log_next(&row.key)?;
+                            let Ok(Some((events, whole))) =
+                                self.jobs.ended_session_events(&row.key, next)
+                            else {
+                                break;
+                            };
+                            let expected = next + events.len() as u64;
+                            let stored = self.store.log_append(&row.key, next, &events)?;
+                            if stored != expected {
+                                break; // Another uploader moved the cursor; fail closed.
+                            }
+                            if whole {
+                                self.store.complete_session_log(&row.key)?;
+                                break;
+                            }
+                            if events.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    self.store
+                        .refused_call(&row.key, blocked.command.as_deref())?
+                }
+                None => Err("the job was not recorded".to_string()),
+            };
+            let (command, unverified, home) = match found {
+                Ok(call) => {
+                    // Do not show a second, potentially abridged command as
+                    // though it were another authoritative park field.
+                    let mut reported = blocked.clone();
+                    reported.command = None;
+                    seen = blocked_seen(&about, kind, spec, &reported, &result.log);
+                    (call.command, call.unverified, call.home)
+                }
+                Err(why) => (
+                    blocked
+                        .command
+                        .clone()
+                        .unwrap_or_else(|| "not given".into()),
+                    Some(why),
+                    false,
+                ),
+            };
+            seen = crate::store::denied_seen(&command, unverified.as_deref(), home, &seen);
+        }
         Ok(Halt::Park(ParkReport {
             step,
             reason,

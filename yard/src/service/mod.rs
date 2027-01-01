@@ -884,6 +884,19 @@ impl crate::conductor::Releases for LaneReleases<'_> {
 pub(crate) type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
 
 pub trait Lanes: Send + Sync {
+    /// Scrub a job's form on its host, using its supervisor's inventory.
+    fn scrub_handoff(
+        &self,
+        _store: &Store,
+        _ticket: TicketId,
+        _key: &str,
+        _form: &str,
+    ) -> Result<String, PortError> {
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "the job's supervisor cannot scrub its handoff".into(),
+        })
+    }
     /// Run one conductor pass over the ticket on this host, through
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
@@ -1320,6 +1333,21 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: format!("this yardd has no git, so cannot clear {ticket}'s build"),
+        }))
+    }
+
+    /// Check a stored call against the job host's Claude transcript, returning
+    /// only a verified, redacted command. The service selects all arguments.
+    fn recover_denial(
+        &self,
+        _host: &str,
+        _session: &str,
+        _stored: serde_json::Value,
+        _rules: serde_json::Value,
+    ) -> Result<serde_json::Value, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd cannot read the job's transcript".into(),
         }))
     }
 

@@ -22,6 +22,11 @@ pub(super) fn receive_inventory() -> io::Result<()> {
     Ok(())
 }
 
+/// The launcher's inventory stays in memory for the session and handoff scrubbers.
+pub(super) fn inventory() -> impl Iterator<Item = String> {
+    INVENTORY.get().into_iter().flatten().cloned()
+}
+
 pub(super) struct Redactor(session_log::Redactor);
 
 impl Redactor {

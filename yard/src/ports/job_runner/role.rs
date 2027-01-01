@@ -486,6 +486,18 @@ fn read_mark(path: &Path) -> Result<Option<Mark>, PortError> {
 }
 
 impl JobRunner for RoleJobRunner<'_> {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        match self.value(Message::ScrubHandoff {
+            id: 0,
+            key: key.into(),
+            form: crate::worker::protocol::HandoffForm(form.into()),
+        })? {
+            Value::String(clean) => Ok(clean),
+            _ => Err(failed(
+                "the job's supervisor cannot scrub its handoff".into(),
+            )),
+        }
+    }
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.policy.pick(spec)
     }
@@ -867,6 +879,9 @@ impl RoleRouter {
 }
 
 impl JobRunner for RoleRouter {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        self.at(key)?.runner().scrub_handoff(key, form)
+    }
     fn await_stop(&self, ticket: crate::types::TicketId) {
         self.home.await_stop(ticket);
     }

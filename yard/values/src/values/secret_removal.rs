@@ -146,6 +146,15 @@ impl Redactor {
         })
     }
 
+    /// Whether replacing each logged tilde with the job user's home reconstructs
+    /// the original command, without retaining that home in the record.
+    pub fn home_round_trips(&self, original: &str, logged: &str) -> bool {
+        match &self.home {
+            Some(home) => logged.replace('~', home) == original,
+            None => !logged.contains('~') && logged == original,
+        }
+    }
+
     /// `text` with every secret replaced by `[removed:<kind>]`, and how
     /// many were. The home directory becomes `~` and is not counted.
     ///

@@ -317,6 +317,9 @@ impl Runner {
     pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
+        // Check before reading: an exit observed afterwards could race a
+        // final append after the reader reached EOF.
+        let ended = dir.join("exit").is_file();
         let (lines, eof, partial) =
             crate::ports::job_runner::builtin::read_events_with_partial(&dir, from, max)
                 .map_err(|error| failed(format!("events {key}: {error}")))?;
@@ -324,6 +327,7 @@ impl Runner {
             lines,
             eof,
             partial,
+            ended,
         })
         .map(Answer::Value)
         .map_err(|e| failed(e.to_string()))

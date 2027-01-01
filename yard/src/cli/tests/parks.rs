@@ -2564,11 +2564,151 @@ fn denied_override_requires_a_verified_refused_call() {
     );
     let park = drive(&world);
     assert_eq!(park.value["report"]["reason"], "denied");
-    let decision = world.store.record_decision(
-        TicketId(1), DecisionKind::Team, summary, None, Some("surveyor"), Some("flywheel"),
-    ).unwrap().name();
-    let result = world.yard(&["unpark", "t-1", "--by", "flywheel", "--override", "--decision", &decision]);
-    assert!(result.is_err(), "unverified summary was accepted as a command");
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            DecisionKind::Team,
+            summary,
+            None,
+            Some("surveyor"),
+            Some("flywheel"),
+        )
+        .unwrap()
+        .name();
+    let result = world.yard(&[
+        "unpark",
+        "t-1",
+        "--by",
+        "flywheel",
+        "--override",
+        "--decision",
+        &decision,
+    ]);
+    assert!(
+        result.is_err(),
+        "unverified summary was accepted as a command"
+    );
+}
+
+#[test]
+fn denied_park_uses_complete_record_not_the_jobs_summary() {
+    use crate::ports::job_runner::{Blocked, BlockedKind};
+    use crate::store::DecisionKind;
+    let world = World::new("full-denial");
+    world.new_ticket("Work", &[]);
+    let command = "printf 'first\\n'\ncat ~/file";
+    world.jobs.script_session_events(
+        JobKind::Build,
+        vec![json!({
+            "kind": "tool", "at": 1, "name": "shell", "text": "{}", "result": "refused",
+            "failed": true, "left_out": 0, "denied_command": command, "denied_home": true
+        })],
+    );
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Denied,
+            text: "guard refused".into(),
+            command: Some("[edit script]".into()),
+            cwd: Some(".".into()),
+            refused: Some("refused".into()),
+            reading: None,
+        }),
+    );
+    let park = drive(&world);
+    let seen = park.value["report"]["seen"].as_str().unwrap();
+    assert_eq!(crate::store::denied_command(seen), Some(command));
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            DecisionKind::Team,
+            command,
+            None,
+            Some("surveyor"),
+            Some("flywheel"),
+        )
+        .unwrap()
+        .name();
+    world
+        .yard(&[
+            "unpark",
+            "t-1",
+            "--by",
+            "flywheel",
+            "--override",
+            "--decision",
+            &decision,
+        ])
+        .unwrap();
+    drive(&world);
+    let builds: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Build)
+        .collect();
+    let brief = &builds[1].brief;
+    assert!(brief.contains("cat ~/file"), "{brief}");
+    assert!(brief.contains("home directory"), "{brief}");
+}
+
+#[test]
+fn a_secret_removed_from_a_refused_call_prevents_override() {
+    use crate::ports::job_runner::{Blocked, BlockedKind};
+    use crate::store::DecisionKind;
+    let world = World::new("secret-denial");
+    world.new_ticket("Work", &[]);
+    let redacted = "echo [removed:secret]";
+    world.jobs.script_session_events(JobKind::Build, vec![json!({
+        "kind": "tool", "at": 1, "name": "shell", "text": "[removed:secret]", "result": "refused",
+        "failed": true, "left_out": 0, "denied_command": redacted, "denied_home": false,
+        "denied_unverified": "a secret was removed"
+    })]);
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Denied,
+            text: "guard refused".into(),
+            command: Some("[edit script]".into()),
+            cwd: Some(".".into()),
+            refused: Some("refused".into()),
+            reading: None,
+        }),
+    );
+    let park = drive(&world);
+    assert_eq!(
+        crate::store::denied_command(park.value["report"]["seen"].as_str().unwrap()),
+        Some(redacted)
+    );
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            DecisionKind::Team,
+            redacted,
+            None,
+            Some("surveyor"),
+            Some("flywheel"),
+        )
+        .unwrap()
+        .name();
+    let why = world
+        .yard(&[
+            "unpark",
+            "t-1",
+            "--by",
+            "flywheel",
+            "--override",
+            "--decision",
+            &decision,
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("a secret was removed"), "{why}");
 }
 
 /// Identities 18 end to end: a build refused a push parks `denied`; an
@@ -2594,6 +2734,15 @@ fn an_override_reaches_the_next_brief_and_a_second_refusal_takes_only_ran() {
             reading: None,
         })
     };
+    for _ in 0..2 {
+        world.jobs.script_session_events(
+            JobKind::Build,
+            vec![json!({
+                "kind": "tool", "at": 1, "name": "shell", "text": "{}", "result": "refused",
+                "failed": true, "left_out": 0, "denied_command": PUSH, "denied_home": false
+            })],
+        );
+    }
     world
         .jobs
         .script(JobKind::Build, JobState::Failed, denied());

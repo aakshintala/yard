@@ -51,6 +51,31 @@ pub(crate) struct LiveLanes {
 }
 
 impl Lanes for LiveLanes {
+    fn scrub_handoff(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+        key: &str,
+        form: &str,
+    ) -> Result<String, PortError> {
+        let store_error = |_: StoreError| PortError::Failed {
+            port: "job_runner",
+            message: "cannot route the job's handoff".into(),
+        };
+        let repo = store.ticket(ticket).map_err(store_error)?.repo;
+        let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)
+            .map_err(store_error)?;
+        let host = ticket_host(store, &self.config.get(), ticket).map_err(store_error)?;
+        let lanes = self.jobs(&host, live.jobs)?;
+        let routed = ReviewRouter {
+            lanes: &*lanes,
+            review: self
+                .review_jobs(&self.config.get(), &repo)
+                .map_err(store_error)?,
+            store,
+        };
+        routed.scrub_handoff(key, form)
+    }
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         // The conductor's claims are held to the host marks as the workers
         // say now which hosts take only marked tickets.
@@ -737,6 +762,75 @@ impl Lanes for LiveLanes {
         Ok(self
             .git(&host, live.git)?
             .clear_build(&repo, ticket, paths)?)
+    }
+
+    fn recover_denial(
+        &self,
+        host: &str,
+        session: &str,
+        stored: serde_json::Value,
+        rules: serde_json::Value,
+    ) -> Result<serde_json::Value, ConductorError> {
+        use crate::worker::protocol::Message;
+        known(&self.config.get(), host)?;
+        if self.config.get().remote(host) {
+            let connection = self
+                .workers
+                .get(host)
+                .ok_or_else(|| PortError::HostDown { host: host.into() })?;
+            let reply = connection.call(|id| Message::RecoverDenial {
+                id,
+                session: session.into(),
+                stored,
+                rules,
+            })?;
+            match reply {
+                Message::Reply { ok, .. } => Ok(ok),
+                _ => Err(PortError::Failed {
+                    port: "job_runner",
+                    message: "the host gave an unexpected recovery reply".into(),
+                }
+                .into()),
+            }
+        } else {
+            let stored = serde_json::from_value(stored).map_err(|_| PortError::Failed {
+                port: "job_runner",
+                message: "invalid stored call evidence".into(),
+            })?;
+            let rules = serde_json::from_value(rules).map_err(|_| PortError::Failed {
+                port: "job_runner",
+                message: "invalid session log rules".into(),
+            })?;
+            let home = std::env::var_os("HOME").ok_or_else(|| PortError::Failed {
+                port: "job_runner",
+                message: "the lane home is unavailable".into(),
+            })?;
+            let secrets = live_ports(&self.config.get(), &self.yard, None, &self.tokens)?
+                .jobs
+                .output_secrets_checked()
+                .map_err(|_| PortError::Failed {
+                    port: "job_runner",
+                    message: "the current secret inventory is unavailable".into(),
+                })?;
+            let call = crate::session_log::recover::transcript(
+                &PathBuf::from(home).join(".claude/projects"),
+                session,
+                &stored,
+                &rules,
+                secrets,
+            )
+            .map_err(|why| PortError::Failed {
+                port: "job_runner",
+                message: why.into(),
+            })?;
+            serde_json::to_value(call).map_err(|_| {
+                PortError::Failed {
+                    port: "job_runner",
+                    message: "cannot encode recovery".into(),
+                }
+                .into()
+            })
+        }
     }
 
     fn park_bundle(
