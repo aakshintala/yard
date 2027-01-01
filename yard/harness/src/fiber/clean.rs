@@ -352,6 +352,22 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_checks_and_rule_installs_do_not_refuse_each_other() {
+        let home = Home::new("concurrent-rules");
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                let path = &home.0;
+                scope.spawn(move || {
+                    for _ in 0..100 {
+                        check(path, MODEL).unwrap();
+                        super::super::rules::install(path).unwrap();
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
     fn only_yards_exact_global_rules_are_accepted() {
         let home = Home::new("yard-rules");
         super::super::rules::install(&home.0).unwrap();
