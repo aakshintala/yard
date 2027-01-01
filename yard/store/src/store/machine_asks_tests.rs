@@ -44,6 +44,114 @@ fn answer(store: &Store, sender: &str, question: i64, body: &str) -> Result<i64,
 }
 
 #[test]
+fn rent_yes_with_host_redaction_records_the_asked_host() {
+    let store = store().with_redactor(crate::values::redact::Known::new(
+        vec![],
+        None,
+        vec!["rented-1".into()],
+    ));
+    let question = ask(&store, rent().question()).unwrap();
+    assert_eq!(
+        store.open_machine_ask(KeepItem::Spend, "rented-1").unwrap(),
+        Some(question)
+    );
+    answer(&store, OWNER, question, "A. Yes, rent it").unwrap();
+    assert!(
+        store.live_rented_machine("rented-1").unwrap().is_some(),
+        "asked host missing; masked row: {:?}",
+        store.live_rented_machine("[host]").unwrap()
+    );
+    let machine = store.live_rented_machine("rented-1").unwrap().unwrap();
+    let delete = DeleteAsk {
+        host: "rented-1".into(),
+        machine: machine.id,
+        service: "boat".into(),
+        size: "default".into(),
+        lost: vec![],
+    };
+    let wrong = DeleteAsk {
+        host: "other-host".into(),
+        ..delete.clone()
+    };
+    assert!(ask(&store, wrong.question()).is_err());
+    let question = ask(&store, delete.question()).unwrap();
+    assert_eq!(
+        store
+            .open_machine_ask(KeepItem::Deletion, "rented-1")
+            .unwrap(),
+        Some(question)
+    );
+    answer(&store, OWNER, question, "A. Yes, delete it").unwrap();
+    assert_eq!(
+        store
+            .live_rented_machine("rented-1")
+            .unwrap()
+            .unwrap()
+            .wanted,
+        "deleted"
+    );
+    let post = store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "rented-1".into(),
+        })
+        .unwrap();
+    assert_eq!(post.body, "[host]");
+}
+
+#[test]
+fn masked_phantom_migration_keeps_possible_real_machines() {
+    let store = store();
+    let q = ask(
+        &store,
+        RentAsk {
+            host: "[host]".into(),
+            ..rent()
+        }
+        .question(),
+    )
+    .unwrap();
+    assert!(answer(&store, OWNER, q, "A. Yes, rent it").is_err());
+    let q = ask(&store, rent().question()).unwrap();
+    answer(&store, OWNER, q, "A. Yes, rent it").unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE rented_machines SET host = '[host]' WHERE host = 'rented-1'",
+            [],
+        )
+        .unwrap();
+    let phantom = store.live_rented_machine("[host]").unwrap().unwrap();
+    store
+        .conn
+        .execute_batch(include_str!("migrations/202701010600_masked_machine.sql"))
+        .unwrap();
+    assert!(store.live_rented_machine("[host]").unwrap().is_none());
+    assert!(store.rented_machine(phantom.id).unwrap().unwrap().gone);
+
+    let q = ask(&store, rent().question()).unwrap();
+    answer(&store, OWNER, q, "A. Yes, rent it").unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE rented_machines SET host = '[host]' WHERE host = 'rented-1'",
+            [],
+        )
+        .unwrap();
+    let live = store.live_rented_machine("[host]").unwrap().unwrap();
+    store.begin_machine_op(live.id, "make", "key", 1).unwrap();
+    store
+        .conn
+        .execute_batch(include_str!("migrations/202701010600_masked_machine.sql"))
+        .unwrap();
+    assert!(store.live_rented_machine("[host]").unwrap().is_some());
+}
+
+#[test]
 fn the_rent_question_says_what_the_yes_covers() {
     let q = QuestionBody::parse(&rent().question()).unwrap();
     assert_eq!(q.title, "Rent a machine for yard?");

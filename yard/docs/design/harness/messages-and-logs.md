@@ -114,11 +114,11 @@ One row per run of a session, and its events in order.
 |---|---|---|
 | `told` | What the session was given, whole: the brief or prompt, each message delivered mid-run | |
 | `said` | The model's text, whole | The model's private reasoning |
-| `tool` | The tool's name; its input, cut at `tool_input_max_bytes` (default 2,000); the first `tool_result_max_lines` lines of its result (default 20, cut at 2,000 bytes); whether it failed; how many bytes were left out; on Fiber, `action`, Fiber's id of the call | The rest of the result. A file read is its path and first lines, never the file |
+| `tool` | The tool's name; its input, cut at `tool_input_max_bytes` (default 2,000), except that a guard-refused call is kept whole; the first `tool_result_max_lines` lines of its result (default 20, cut at 2,000 bytes); whether it failed; how many bytes were left out; on Fiber, `action`, Fiber's id of the call | The rest of the result. A file read is its path and first lines, never the file |
 | `compacted` | Context size before and after, when the harness gives them | The summary's text |
 | `usage` | Token counts of a turn: input, output, cache read, cache write | |
 | `call1_usage` | First response's input, cache read and cache write when reported, each nullable | Later responses |
-| `permission` | Fiber only. How a call was allowed or denied, one per call, from its first decision: `action`, `decision`, `decided_by`, the reason as its text (empty when none), and `reviewer_model` and `stage` when the reviewer decided | Later decisions on the same call |
+| `permission` | Fiber only. How a call was allowed or denied from its first decision: `action`, `decision`, `decided_by`, the reason as its text (empty when none), and `reviewer_model` and `stage` when the reviewer decided. A denied completion with no recorded guard denial adds a `completion` denial before the tool event | Later decisions on the same call |
 | `reviewer_usage` | Fiber only. One model call of the reviewer: `generation`, `purpose` (`stage_1`, `stage_2` or `compaction`), `action` (none on `compaction`), `model`, the four token counts, `cost` (null when unknown) and `subscription`. A cost settled late is a second event with the same `generation`: a reader counts the last. `usage` already holds these tokens, so the two are never added | An identical repeat |
 | `end` | The outcome and the harness's own error or limit message | |
 
@@ -139,6 +139,12 @@ So the log is held as sensitive: it lives in the store's directory (0700, identi
 
 The harness's own log files stay where the harness writes them.
 Yard does not copy them.
+The one exception is a read on the job's host to verify a refused call when correcting an open denied park; the transcript remains in memory there and is not copied, sent or logged.
+The host rebuilds the call with the harness adapter, removes current known secrets and configured patterns, and compares both retained prefixes and the combined omitted length against the stored event before accepting a command.
+A mismatch, missing event, secret marker, or removal from the input refuses correction without exposing transcript text.
+This cannot detect a formerly known secret of exactly its removal marker's length (16 bytes for `[removed:secret]`) that has since changed and matches no known shape; yard's own tokens are longer.
+For a refused command the supervisor verifies that replacing each `~` with the job user's home reconstructs the original before marking it verified.
+A retry brief tells the job to write that home directory in full in place of each `~`; an ambiguous original tilde makes the command unverified.
 
 ### Saved job output and repair briefs
 

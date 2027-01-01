@@ -209,11 +209,11 @@ impl Store {
                  WHERE m.commitment = c.id AND b.ended_at IS NULL)
              UNION ALL
              SELECT p.addressee, 'fire', w.post, w.waiting_since
-             FROM fire_waits w JOIN posts p ON p.id = w.post
+             FROM fire_waits w CROSS JOIN posts p ON p.id = w.post
              WHERE w.waiting_since <= ?1
              UNION ALL
              SELECT d.role, 'alert', d.post, p.at
-             FROM alert_delivery d JOIN posts p ON p.id = d.post
+             FROM alert_delivery d CROSS JOIN posts p ON p.id = d.post
              WHERE d.batched = 1 AND d.answered_by IS NULL AND p.at <= ?1
                AND NOT EXISTS (SELECT 1 FROM role_batch_members m
                  JOIN role_batches b ON b.id = m.batch
@@ -273,7 +273,7 @@ impl Store {
     /// as one does with it off.
     fn start_waiting_fires(&self) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT w.post, p.addressee FROM fire_waits w JOIN posts p ON p.id = w.post
+            "SELECT w.post, p.addressee FROM fire_waits w CROSS JOIN posts p ON p.id = w.post
              ORDER BY w.post",
         )?;
         let waiting = statement

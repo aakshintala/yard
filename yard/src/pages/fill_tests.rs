@@ -98,7 +98,7 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
     };
     assert_eq!(
         serde_json::json!(values(&fill(&page, &store))),
-        serde_json::json!([0.0, 0.0, "No merges", 0, 0.0])
+        serde_json::json!([0.0, 0.0, "No merges", 0])
     );
 
     let conn = rusqlite::Connection::open(dir.join("yard.db")).unwrap();
@@ -120,7 +120,7 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
     let filled = fill(&page, &store);
     assert_eq!(
         serde_json::json!(values(&filled)),
-        serde_json::json!([2.5, 1.25 / 7.0, 1.25, 1, 1.0])
+        serde_json::json!([2.5, 1.25 / 7.0, 1.25, 1])
     );
     let bars = filled["parts"][1]["bars"].as_array().unwrap();
     assert_eq!(bars.len(), 8);
@@ -137,7 +137,7 @@ fn the_spend_dashboard_fills_from_an_empty_store_and_from_a_week_of_runs() {
     assert_eq!(
         filled["parts"][7]["rows"],
         serde_json::json!([
-            {"service": "Claude", "quota": "Weekly", "percent_left": 40, "resets_at": 5678, "read_at": 1234}
+            {"name": "Claude, weekly (old reading)", "percent_left": 40, "resets_at": 5678}
         ])
     );
 }

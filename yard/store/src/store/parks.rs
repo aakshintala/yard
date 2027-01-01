@@ -186,6 +186,7 @@ pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
         PARK_BUNDLED,
+        super::DENIAL_CORRECTED,
         super::DECISION_RETRACTED,
         super::DECISION_USED,
         super::DECISION_ENDED,
@@ -572,7 +573,7 @@ impl Store {
         let Some(row) = rows.next()? else {
             return Ok(None);
         };
-        Ok(Some(KeptStop {
+        let mut stop = KeptStop {
             row: EventRow {
                 seq: row.get(0)?,
                 ticket,
@@ -585,7 +586,21 @@ impl Store {
             reason: row.get(4)?,
             since_seq: row.get(5)?,
             since: Timestamp(row.get(6)?),
-        }))
+        };
+        if stop.reason == "denied"
+            && let Some(correction) = self
+                .events_named_between(ticket, &[super::DENIAL_CORRECTED], stop.row.seq, i64::MAX)?
+                .into_iter()
+                .rev()
+                .find(|event| event.payload["park"].as_i64() == Some(stop.row.seq))
+            && let Some(seen) = correction.payload["seen"].as_str()
+        {
+            stop.row.payload["seen"] = Value::String(seen.to_string());
+            if let Some(twice) = correction.payload["refused_twice"].as_bool() {
+                stop.row.payload["refused_twice"] = Value::Bool(twice);
+            }
+        }
+        Ok(Some(stop))
     }
 
     /// [`Store::kept_stop`] of a store without `ticket_stops`: a copy made
@@ -599,8 +614,22 @@ impl Store {
         let reason = stop_reason(&stop.name, &stop.payload).unwrap_or_default();
         let start = run_start(&events, stop, &reason);
         let (since_seq, since) = (start.seq, start.at);
+        let mut row = events.swap_remove(at);
+        if reason == "denied"
+            && let Some(correction) = self
+                .events_named_between(ticket, &[super::DENIAL_CORRECTED], row.seq, i64::MAX)?
+                .into_iter()
+                .rev()
+                .find(|event| event.payload["park"].as_i64() == Some(row.seq))
+            && let Some(seen) = correction.payload["seen"].as_str()
+        {
+            row.payload["seen"] = Value::String(seen.to_string());
+            if let Some(twice) = correction.payload["refused_twice"].as_bool() {
+                row.payload["refused_twice"] = Value::Bool(twice);
+            }
+        }
         Ok(Some(KeptStop {
-            row: events.swap_remove(at),
+            row,
             reason,
             since_seq,
             since,

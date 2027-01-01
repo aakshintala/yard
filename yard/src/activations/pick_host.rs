@@ -56,7 +56,8 @@ impl<'a> Picker<'a> {
                     }
                     let key = remote::candidate_key(&row.job_key(), host);
                     let of = (row.role.as_str(), key.as_str());
-                    let holds = tool_check::holds(store, config, jobs, of, model, versions)?;
+                    let holds = tool_check::holds(store, config, jobs, of, model, versions)?
+                        .map(|hold| hold.detail);
                     self.tools.insert(asked, holds.clone());
                     Ok(holds)
                 })?,

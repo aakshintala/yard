@@ -184,6 +184,9 @@ pub(crate) struct EventLines {
     /// being written, which `lines` leaves out.
     #[serde(default)]
     pub(crate) partial: bool,
+    /// The supervisor has recorded that the job ended.
+    #[serde(default)]
+    pub(crate) ended: bool,
 }
 
 /// A job file and its size when the job ended.
@@ -253,12 +256,36 @@ pub struct Scope {
     pub(crate) review: bool,
 }
 
+/// A form in transit to the job's supervisor. Debug output must not reveal it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HandoffForm(pub(crate) String);
+
+impl std::fmt::Debug for HandoffForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[handoff withheld]")
+    }
+}
+
 /// One lives per line read or written, briefly, so the size of `Launch`
 /// costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
+    /// Memory-only form scrub using the named job supervisor's secret inventory.
+    ScrubHandoff {
+        id: u64,
+        key: String,
+        form: HandoffForm,
+    },
+    /// Check stored redacted evidence against a Claude transcript on the lane host.
+    RecoverDenial {
+        id: u64,
+        session: String,
+        stored: serde_json::Value,
+        rules: serde_json::Value,
+    },
     /// Trusted service installs a job-specific CLI relay on a configured role runner.
     OpenRoleRelay { id: u64, route: Box<RelayRoute> },
     /// Runner/worker: an existing CLI frame, attested by the account runner.
@@ -717,7 +744,9 @@ impl Message {
     /// The id of a call or of the reply to one; `None` for any other line.
     pub fn id(&self) -> Option<u64> {
         match self {
-            Message::RoleInventory { id, .. }
+            Message::ScrubHandoff { id, .. }
+            | Message::RecoverDenial { id, .. }
+            | Message::RoleInventory { id, .. }
             | Message::RoleCall { id, .. }
             | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }
@@ -763,7 +792,9 @@ impl Message {
     /// The same call or reply under the id `to`; any other line unchanged.
     pub(crate) fn with_id(mut self, to: u64) -> Message {
         match &mut self {
-            Message::RoleInventory { id, .. }
+            Message::ScrubHandoff { id, .. }
+            | Message::RecoverDenial { id, .. }
+            | Message::RoleInventory { id, .. }
             | Message::RoleCall { id, .. }
             | Message::OpenRoleRelay { id, .. }
             | Message::RoleCommand { id, .. }

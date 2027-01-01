@@ -278,15 +278,24 @@ impl Store {
     /// [`Store::insert_post`]; a post of a kind that opens a thread opens
     /// one only when `roots`.
     fn insert_row(&self, post: Post, roots: bool) -> Result<Post, StoreError> {
+        let machine_question = post.kind == PostKind::Question
+            && super::super::machine_asks::machine_question(&post.body);
         let (body, detail) = self.keeping_hosts_of(&post.sender, || {
+            let was = self.keep_hosts.get();
+            self.keep_hosts.set(was || machine_question);
+            let body = self.redacted_body(post.kind, &post.body);
+            self.keep_hosts.set(was);
             Ok::<_, StoreError>((
-                self.redacted_body(post.kind, &post.body)?,
+                body?,
                 post.detail
                     .as_deref()
                     .map(|detail| self.redacted(detail))
                     .transpose()?,
             ))
         })?;
+        if machine_question {
+            super::super::machine_asks::check_redacted_machine_question(&post.body, &body)?;
+        }
         self.insert_clean(
             Post {
                 body,

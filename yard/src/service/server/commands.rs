@@ -183,7 +183,7 @@ impl Server {
                 // are none to read.
                 let events = store.newest_named(
                     *ticket,
-                    &["parked", "unparked", "close.requested"],
+                    &["parked", "unparked", "close.requested", "denial.corrected"],
                     i64::MAX,
                 )?;
                 let read_for = crate::store::open_denied_park(&events);
@@ -1251,7 +1251,21 @@ impl Server {
             }
             _ => None,
         };
-        let handoff = store.end_job_with_form(lane, token_job, job, outcome, &request.stdin)?;
+        let handoff = store.end_job_with_form_scrub(
+            lane,
+            token_job,
+            job,
+            outcome,
+            &request.stdin,
+            &|form| {
+                self.lanes
+                    .scrub_handoff(&store, lane, job, form)
+                    .map_err(|_| crate::store::StoreError::Refused {
+                        ticket: lane,
+                        reason: "the job's supervisor cannot scrub its handoff".into(),
+                    })
+            },
+        )?;
         // A split's slices are held to their two parts at the form; their
         // length and any code in them are only said (descriptions.md).
         let slices = handoff.form["split"].as_array().into_iter().flatten();

@@ -1326,7 +1326,13 @@ pub enum RoleCommand {
     /// List roles with selected placements and actual session machines.
     List,
     /// Show one role's placements, actual routes and pending deliveries.
-    Show { role: String },
+    Show {
+        role: String,
+        /// Also everything that ties the role to this machine, idle threads
+        /// included: what `deploy/role-machine.py remove` refuses on.
+        #[arg(long)]
+        host: Option<String>,
+    },
     /// Print a role's mark, or set it with `--glyph`, `--colour` or both:
     /// the part not given stays as the mark has it now, and the whole pair
     /// is stored as picked. A pair another role holds is refused with its
@@ -1615,6 +1621,12 @@ pub enum TopicCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParkCommand {
+    /// Correct an open denied park from its job's recorded harness call.
+    /// The service finds the job and transcript; no command is supplied.
+    CorrectDenial {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
     /// Hand a parked ticket to another role: appends `park.moved`, closes
     /// the park's topic and opens one to the new taker.
     Move {

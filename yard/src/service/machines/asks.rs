@@ -212,6 +212,14 @@ impl Asks<'_> {
 
     /// File one question, unless one about this host is open.
     fn file(&self, item: KeepItem, host: &str, body: String) -> Result<Output, CliError> {
+        let matches = match item {
+            KeepItem::Spend => RentAsk::from_body(&body).is_some_and(|ask| ask.host == host),
+            KeepItem::Deletion => DeleteAsk::from_body(&body).is_some_and(|ask| ask.host == host),
+            _ => false,
+        };
+        if !matches {
+            return refuse("machine question does not match the host asked about".into());
+        }
         let Some(chief) = self.config.chief() else {
             return refuse("no role has `chief = true`, so no role can ask the owner".into());
         };
@@ -399,6 +407,7 @@ impl Asks<'_> {
         let mut rows = vec![
             [
                 "HOST",
+                "ID",
                 "WANTED",
                 "STATE",
                 "REASON",
@@ -420,6 +429,7 @@ impl Asks<'_> {
                 None => [
                     shown_host(host).to_string(),
                     "-".into(),
+                    "-".into(),
                     "not rented".into(),
                     "-".into(),
                     "$0.00".into(),
@@ -430,8 +440,8 @@ impl Asks<'_> {
         }
         let value = rows[1..]
             .iter()
-            .map(|[host, wanted, state, reason, spent, limit, disk]| {
-                serde_json::json!({"host": host, "wanted": wanted, "state": state,
+            .map(|[host, id, wanted, state, reason, spent, limit, disk]| {
+                serde_json::json!({"host": host, "id": id, "wanted": wanted, "state": state,
                     "reason": reason, "spent": spent, "limit": limit, "disk_kept_until": disk})
             })
             .collect::<Vec<_>>();
@@ -439,7 +449,7 @@ impl Asks<'_> {
         Ok(output(value.into(), text))
     }
 
-    fn row(&self, machine: &RentedMachine) -> Result<[String; 7], CliError> {
+    fn row(&self, machine: &RentedMachine) -> Result<[String; 8], CliError> {
         // A run that has not ended is clipped to `until`, one past now.
         let until = self.now + 1;
         let last = self
@@ -471,6 +481,7 @@ impl Asks<'_> {
         let limit = cost::limit(self.config, machine);
         Ok([
             shown_host(&machine.host).to_string(),
+            machine.service_id.clone().unwrap_or_else(|| "-".into()),
             machine.wanted.clone(),
             state.into(),
             machine.why.clone(),

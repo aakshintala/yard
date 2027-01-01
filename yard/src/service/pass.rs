@@ -1084,6 +1084,16 @@ impl<'a> FreshJobs<'a> {
 }
 
 impl JobRunner for FreshJobs<'_> {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        self.held().scrub_handoff(key, form)
+    }
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        self.held().ended_session_events(key, from)
+    }
     fn await_stop(&self, ticket: TicketId) {
         self.held().await_stop(ticket);
     }

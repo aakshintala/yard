@@ -1244,6 +1244,39 @@ It refuses, before it changes anything, and names the section of this guide that
 - a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
 - a second machine that does not meet "Before you start".
 
+### Checking the role
+
+When a role will not start there, or after you change anything by hand, run this from `yard/` on `yardd`'s machine:
+
+```sh
+python3 deploy/role-machine.py check <host> --role <name>
+```
+
+It changes nothing on either machine.
+Without `--role` it checks every role that has a mapping for the host.
+`--ssh`, `--policy` and `--config` are as for `add`.
+It prints one line for each thing the role needs: `ok`, or `FAIL` with what is wrong and the command or edit that fixes it.
+It exits 1 when any line is `FAIL`.
+A fix marked `on <host>` is for you to run there; a `deploy/` path in it is that of a copy of this folder you put there.
+
+It covers:
+
+- the mapping in `yard.toml` or `roles.d`, the one on the second machine, and the account itself;
+- the policy digest: that the mapping names the policy you approved, and that the second machine has it whole;
+- the runner: that it runs, listens and starts at boot, on a Mac also that `launchctl` has not disabled it;
+- the settings file, below, and the activation check it sets: that the role can run its program and read its files;
+- the worker there, its membership of the role's group, and its link to `yardd`;
+- the role's `.activations` folder on `yardd`'s machine;
+- each tool yard runs the role's models on, and its sign-in; a tool that cannot be asked is `ok`, and the line says so.
+
+It prints the one settings file the runner reads, as the running process has it.
+When the service was edited and the runner not restarted, a `service change` line names what waits for the next start; settle that before you remove a copy.
+Edit that file and no other.
+It fails for each other copy of the role's settings in a place this guide names, which are `target-role-<name>.toml` and `role-<name>.toml` in `/etc/yard` and in `/Library/Yard/config`.
+Move any change you meant to make into the file in use, remove the copy, and restart the runner.
+
+It does not repeat the reads of protected places; `provision-role.py --check`, below, does.
+
 ### What the account may reach
 
 `deploy/provision-role.py` runs as root there.
@@ -1258,7 +1291,7 @@ A worker machine has no store or signing key, so private files of root's in `rol
 A sensitive place elsewhere on that machine is yours to protect.
 
 The configuration is `/etc/yard/target-role-<name>.toml`, with the mapping in the `.json` beside it; on a Mac both are under `/Library/Yard/config`.
-The role's runner reads that `.toml` and no other copy.
+The role's runner reads that `.toml` and no other copy; `role-machine.py check` names the file in use and any other copy.
 The mapping binds the role to the machine's uid/gid, private home, runner socket and worker uid.
 Uids need not agree across machines.
 
@@ -1320,6 +1353,43 @@ A `role_launch` order must name the mapped role and that digest; wrong peer uid,
 
 A moved thread starts a new conversation on the other machine from the board's memory; its old files stay where they were.
 While the machine is unreachable its threads wait for it.
+
+### Removing the role
+
+Run this from `yard/` on yardd's machine, as an administrator whose SSH and `sudo` reach `<host>`.
+The first command checks everything, prints what it would do and changes nothing; the second does it.
+
+```sh
+python3 deploy/role-machine.py remove <host> --role <name>
+python3 deploy/role-machine.py remove <host> --role <name> --confirm
+```
+
+It is refused, and changes nothing, while yard still has any of these on `<host>`; it names each one:
+
+- a queued or running session of the role, or a helper of one: wait for it or stop it;
+- a thread placed there, idle ones included: move each with `yard role move <name> --subject topic:<n> --host <other> --confirm`;
+- a move not finished, or a job lost there and not accounted for;
+- the role's default: choose another machine with `yard role host <name> <other>`.
+
+`yard role show <name> --host <host>` prints how many of each there are, and its `--json` form names them.
+It also refuses an account `role-machine.py add` did not make: take that one away by hand.
+
+With `--confirm` it works in this order:
+
+1. It takes the role's table for `<host>` out of yard's configuration, then runs `yard config check` and `yard config reload`.
+   If either fails, or work came in meanwhile, it puts the file back and stops, with nothing on `<host>` changed.
+2. It stops the role's runner for good, and stops there if the account still runs anything.
+3. It removes the tools' sign-ins from the account's home, `~/.config/yard/harness.env` included, and asks each tool that can say whether it is still signed in.
+   This does not revoke a login or key at its provider; do that there if it must stop working everywhere.
+4. It removes the role's settings, policy, mapping and socket folder, and takes the worker out of the role's group.
+   It then restarts the worker, whose jobs go on, because a running worker keeps the group until it restarts; a stopped worker is not started.
+
+It keeps the account and every other file in its home, and says so.
+Add `--delete-files` to delete the account and its whole home too; this cannot be undone.
+You can also do that later, with the same command and `--delete-files`.
+While the kept account is there, `add` refuses the role on that machine: delete it first.
+
+After a failure, run the same command again: it goes on from what is left.
 
 ## A role's own runner
 
@@ -1432,11 +1502,19 @@ For one role on Linux whose account and runner exist (above), with `[identity] e
 
    `fiber update` puts `docs` back, and running the installer again puts back the extensions too: repeat the removal after either.
 
-3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls:
+3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls. Then set the reviewer to `codex/gpt-6.1-terra`, set its notes to the text below with the role's own repository for `<owner/repo>`, and read both back:
 
    ```sh
    fiber login codex --device
+   fiber config set reviewer.model codex/gpt-6.1-terra
+   fiber config get reviewer.model
+   fiber config set reviewer.context "This account belongs to Yard's role for <owner/repo>. That GitHub repository is the role's own. Comments there on its pull requests and issues are routine, and may describe that repository's own code, diffs and CI results. Secrets, credentials, personal data and anything from another repository must never be posted."
+   fiber config get reviewer.context
    ```
+
+   The text is the owner's approval of 12-31 (P-24210), for every role on Fiber, word for word, with `<owner/repo>` replaced by the one repository the role owns.
+   It covers one repository, the role's own: a role with several, or other wording, needs the owner's yes first.
+   The trial of this text is in `docs/design/eval.md`, "Fiber 1.2.0 third trial"; `docs/design/harness/tools.md`, "A role on Fiber", says why the role's notes hold it.
 
 4. The hub, as a service of that account:
 

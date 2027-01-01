@@ -140,20 +140,22 @@ fn queued_remote_work_waits_and_a_stop_never_claims_process_death() {
     assert_eq!(read["state"], "waiting for machine");
     assert_eq!(read["delivery_state"], "waiting for machine");
     assert!(read["actual_host"].is_null());
-    crate::store::testing::connection(&store)
-        .execute(
-            "UPDATE activations SET held = 'target login unavailable' WHERE id = ?1",
-            [row.id],
+    store
+        .hold_activation_cause(
+            row.id,
+            Some(("tool-signin:claude", "private-account is not signed in")),
         )
         .unwrap();
     let held = store
         .activation_machines(&store.activation(row.id).unwrap())
         .unwrap();
     assert_eq!(held["state"], "blocked");
-    assert_eq!(held["blocking_reason"], "target login unavailable");
-    crate::store::testing::connection(&store)
-        .execute("UPDATE activations SET held = NULL WHERE id = ?1", [row.id])
-        .unwrap();
+    assert_eq!(
+        held["blocking_reason"],
+        "Flywheel can't start on old-host: Claude isn't signed in there"
+    );
+    assert!(!held.to_string().contains("private-account"));
+    store.hold_activation_cause(row.id, None).unwrap();
     crate::store::testing::connection(&store).execute("UPDATE activations SET state = 'running', started_at = 1, stop_requested_at = 2 WHERE id = ?1", [row.id]).unwrap();
     assert_eq!(
         store
@@ -379,6 +381,7 @@ fn activation_and_role_commands_show_selected_separately_from_actual() {
         &Command::Role {
             command: RoleCommand::Show {
                 role: "flywheel".into(),
+                host: None,
             },
         },
         &store,
@@ -519,6 +522,7 @@ fn session_and_role_commands_write_words_not_machine_json() {
         Command::Role {
             command: RoleCommand::Show {
                 role: "flywheel".into(),
+                host: None,
             },
         },
         Command::Session {
@@ -585,4 +589,76 @@ fn a_hosts_role_sessions_are_the_running_ones_on_it() {
         .unwrap();
     let on = |host| store.role_sessions_on(host).unwrap();
     assert_eq!(["lane-host", "old-host", "empty-host"].map(on), [1, 1, 0]);
+}
+
+#[test]
+fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
+    use crate::cli::{Command, RoleCommand};
+    let store = setup();
+    let idle = thread(&store, "idle thread");
+    crate::store::testing::connection(&store)
+        .execute(
+            "INSERT INTO role_placements VALUES ('flywheel', ?1, 'previous-host', 2)",
+            [format!("topic:{idle}")],
+        )
+        .unwrap();
+    let row = queued(&store);
+    let config = crate::config::Config::parse(
+        &crate::config::testing::full("test.db"),
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    let show = |host: &str| {
+        crate::cli::execute_store(
+            &Command::Role {
+                command: RoleCommand::Show {
+                    role: "flywheel".into(),
+                    host: Some(host.into()),
+                },
+            },
+            &store,
+            &config,
+            &mut std::io::empty(),
+        )
+        .unwrap()
+    };
+    let output = show("lane-host");
+    let on = &output.value[0]["on_host"];
+    assert_eq!(on["default"], true);
+    assert_eq!(on["sessions"][0]["activation"], row.id);
+    assert_eq!(on["sessions"][0]["state"], "queued");
+    assert_eq!(on["threads"], serde_json::json!([]));
+    assert!(!output.text.contains('{'));
+
+    crate::store::testing::connection(&store)
+        .execute(
+            "INSERT INTO jobs (kind, key, started_at, parent, caller, host) VALUES ('helper', 'there', 1, ?1, 'flywheel', 'previous-host')",
+            [row.id],
+        )
+        .unwrap();
+    let output = show("previous-host");
+    let on = &output.value[0]["on_host"];
+    assert_eq!(on["default"], false);
+    assert_eq!(on["sessions"], serde_json::json!([]));
+    assert_eq!(on["helpers"].as_array().unwrap().len(), 1);
+    assert_eq!(on["threads"], serde_json::json!([format!("topic:{idle}")]));
+    assert_eq!(on["moves"], serde_json::json!([]));
+    assert_eq!(on["lost"], serde_json::json!([]));
+
+    crate::store::testing::connection(&store)
+        .execute_batch(
+            "INSERT INTO role_moves (id, role, subject, from_host, from_generation, to_host, requested_by, requested_at, state) VALUES
+             (101, 'flywheel', 'topic:901', 'previous-host', 1, 'lane-host', 'owner', 1, 'pending'),
+             (102, 'flywheel', 'topic:902', 'third-host', 1, 'previous-host', 'owner', 1, 'pending'),
+             (103, 'flywheel', 'topic:903', 'third-host', 1, 'lane-host', 'owner', 1, 'pending'),
+             (104, 'flywheel', 'topic:904', 'previous-host', 1, 'lane-host', 'owner', 1, 'done'),
+             (105, 'other', 'topic:905', 'previous-host', 1, 'lane-host', 'owner', 1, 'pending');
+             INSERT INTO role_lost_jobs (key, move, reconciled_at) VALUES
+             ('lost-here', 104, NULL), ('reconciled', 104, 5),
+             ('lost-elsewhere', 103, NULL), ('of-another-role', 105, NULL);",
+        )
+        .unwrap();
+    let on = show("previous-host").value[0]["on_host"].clone();
+    assert_eq!(on["moves"], serde_json::json!(["topic:901", "topic:902"]));
+    assert_eq!(on["lost"], serde_json::json!(["lost-here"]));
 }

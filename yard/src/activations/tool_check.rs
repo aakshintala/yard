@@ -17,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use super::hold_alert::Hold;
 use crate::config::Config;
+use crate::ports::PortError;
 use crate::ports::job_runner::{JobRunner, TargetTool};
 use crate::store::{Store, StoreError, ToolAlertAudience, ToolCheck};
 use crate::worker::protocol::TargetCheck;
@@ -88,7 +90,7 @@ pub(super) fn holds(
     (role, key): (&str, &str),
     model: &str,
     versions: &mut Versions,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<Hold>, StoreError> {
     let check = config.jobs.activation_check.as_deref();
     // A model no tool serves is refused by the start itself.
     let Some((tool, harness)) = config.harness_for(model) else {
@@ -100,19 +102,37 @@ pub(super) fn holds(
         Ok(Some(target)) => {
             let ask = |version: &str, run: &str| {
                 jobs.target_check(key, tool, &harness.program, version, run)
-                    .map_err(|error| error.to_string())
             };
             return target_holds(store, config, role, tool, &target, off, &ask);
         }
         Ok(None) => {}
-        Err(error) => return Ok(Some(format!("{tool} cannot be asked about: {error}"))),
+        Err(error) => {
+            return Ok(Some(Hold::new(
+                Hold::port_error(&error, "runner"),
+                format!("{tool} cannot be asked about: {error}"),
+            )));
+        }
     }
+    local_holds(store, config, tool, &harness.program, versions)
+        .map(|hold| hold.map(|why| Hold::new(why.clone(), why)))
+}
+
+/// The existing local preflight; its diagnostics and behaviour are unchanged.
+fn local_holds(
+    store: &Store,
+    config: &Config,
+    tool: &str,
+    program: &str,
+    versions: &mut Versions,
+) -> Result<Option<String>, StoreError> {
+    let check = config.jobs.activation_check.as_deref();
+    let off = check.is_some_and(<[String]>::is_empty);
     if off {
         return Ok(None);
     }
     let installed = versions
         .entry(tool.to_string())
-        .or_insert_with(|| installed(store, config, tool, &harness.program));
+        .or_insert_with(|| installed(store, config, tool, program));
     let (version, program) = match installed {
         Ok((version, program)) => (version.clone(), program.clone()),
         Err(why) => {
@@ -185,8 +205,8 @@ fn target_holds(
     tool: &str,
     target: &TargetTool,
     off: bool,
-    ask: &dyn Fn(&str, &str) -> Result<TargetCheck, String>,
-) -> Result<Option<String>, StoreError> {
+    ask: &dyn Fn(&str, &str) -> Result<TargetCheck, PortError>,
+) -> Result<Option<Hold>, StoreError> {
     let TargetTool {
         host,
         account,
@@ -195,22 +215,30 @@ fn target_holds(
     } = target;
     let place = format!("for account {account} on {host}");
     if !report.found {
-        return Ok(Some(format!("{tool} is not installed {place}")));
+        return Ok(Some(Hold::new(
+            format!("tool-missing:{tool}"),
+            format!("{tool} is not installed {place}"),
+        )));
     }
     if report.signed_in == Some(false) {
-        return Ok(Some(format!("{tool} is not logged in {place}")));
+        return Ok(Some(Hold::new(
+            format!("tool-signin:{tool}"),
+            format!("{tool} is not logged in {place}"),
+        )));
     }
     if report.login_unread {
-        return Ok(Some(format!(
-            "whether {tool} is logged in cannot be checked {place}"
+        return Ok(Some(Hold::new(
+            format!("tool-signin-unread:{tool}"),
+            format!("whether {tool} is logged in cannot be checked {place}"),
         )));
     }
     if off {
         return Ok(None);
     }
     let Some(version) = &report.version else {
-        return Ok(Some(format!(
-            "the version of {tool} cannot be read {place}"
+        return Ok(Some(Hold::new(
+            format!("tool-version:{tool}"),
+            format!("the version of {tool} cannot be read {place}"),
         )));
     };
     let key = format!("{host}/{account}/{policy_digest}");
@@ -224,8 +252,10 @@ fn target_holds(
     if known.due {
         match ask(version, &format!("{policy_digest} {version} after {last}")) {
             Err(why) => {
-                return Ok(Some(format!(
-                    "{tool} {version} cannot be checked {place}: {why}"
+                let cause = Hold::port_error(&why, "runner");
+                return Ok(Some(Hold::new(
+                    cause,
+                    format!("{tool} {version} cannot be checked {place}: {why}"),
                 )));
             }
             Ok(TargetCheck::Unset) => {
@@ -236,8 +266,12 @@ fn target_holds(
                     true,
                     &audience(config, role, false),
                 )?;
-                return Ok(Some(format!(
-                    "{tool} {version} has no activation check {place}: the administrator there must set activation_check under [role.target] in the role's runner config and restart the runner"
+                return Ok(Some(Hold::checking(
+                    tool,
+                    version,
+                    format!(
+                        "{tool} {version} has no activation check {place}: the administrator there must set activation_check under [role.target] in the role's runner config and restart the runner"
+                    ),
                 )));
             }
             Ok(TargetCheck::Running) => running = true,
@@ -257,15 +291,19 @@ fn target_holds(
             }
         }
     }
-    Ok(Some(match (known.failed, known.tried) {
-        (Some((_, why)), _) => {
-            format!("{tool} {version} failed its activation check {place}: {why}")
-        }
-        (None, Some((_, why, _))) if !running => {
-            format!("{tool} {version} is not checked {place}: {why}")
-        }
-        _ => format!("{tool} {version} is being checked {place}"),
-    }))
+    Ok(Some(Hold::checking(
+        tool,
+        version,
+        match (known.failed, known.tried) {
+            (Some((_, why)), _) => {
+                format!("{tool} {version} failed its activation check {place}: {why}")
+            }
+            (None, Some((_, why, _))) if !running => {
+                format!("{tool} {version} is not checked {place}: {why}")
+            }
+            _ => format!("{tool} {version} is being checked {place}"),
+        },
+    )))
 }
 
 /// With no check set: the first version seen goes on unchecked, so that

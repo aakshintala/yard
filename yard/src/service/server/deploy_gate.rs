@@ -212,7 +212,9 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             | DecisionCommand::End { .. } => false,
         },
         Command::Park { command } => match command {
-            ParkCommand::Bundle { .. } | ParkCommand::Move { .. } => false,
+            ParkCommand::Bundle { .. }
+            | ParkCommand::Move { .. }
+            | ParkCommand::CorrectDenial { .. } => false,
         },
         Command::Diagnose { command } => match command {
             DiagnoseCommand::Again { .. } => false,

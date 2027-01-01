@@ -20,13 +20,17 @@ pub(crate) fn role_rest(
     match command {
         RoleCommand::List | RoleCommand::Show { .. } => {
             let names = match command {
-                RoleCommand::Show { role } => {
+                RoleCommand::Show { role, .. } => {
                     if !config.role_names().contains(&role.as_str()) {
                         return Err(CliError::Usage(format!("unknown role {role}")));
                     }
                     vec![role.as_str()]
                 }
                 _ => config.role_names(),
+            };
+            let host = match command {
+                RoleCommand::Show { host, .. } => host.as_deref(),
+                _ => None,
             };
             let mut rows = Vec::new();
             let mut lines = Vec::new();
@@ -57,7 +61,22 @@ pub(crate) fn role_rest(
                             .map_or("unknown".into(), |g| g.to_string())
                     ));
                 }
-                rows.push(json!({"name": name, "machines": machines}));
+                let mut row = json!({"name": name, "machines": machines});
+                if let Some(host) = host {
+                    let on_host = store.role_work_on(name, host)?;
+                    let count = |kind: &str| on_host[kind].as_array().map_or(0, Vec::len);
+                    lines.push(format!(
+                        "  on {host}: {}{} sessions; {} helpers; {} threads; {} pending moves; {} lost jobs",
+                        if on_host["default"] == true { "default; " } else { "" },
+                        count("sessions"),
+                        count("helpers"),
+                        count("threads"),
+                        count("moves"),
+                        count("lost")
+                    ));
+                    row["on_host"] = on_host;
+                }
+                rows.push(row);
             }
             Output::new(rows, lines.join("\n"))
         }

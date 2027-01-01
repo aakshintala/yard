@@ -42,6 +42,25 @@ impl Store {
         // Persisted disconnect time is not a heartbeat. Runtime host reads
         // supply their live last acknowledgement; historical reads stay unknown.
         let last_seen: Option<String> = None;
+        let remote_reason = if row.state == ActivationState::Queued && remote {
+            let cause = if held {
+                Some("startup".to_string())
+            } else {
+                match self.activation_hold(row.id)? {
+                    Some((cause, _)) => Some(cause),
+                    None if row.held.is_some() => Some("route".to_string()),
+                    None => {
+                        self.shared_remote_activation_hold(&row.role, host.unwrap_or_default())?
+                    }
+                }
+            };
+            let labels = self.labels()?;
+            cause.map(|cause| {
+                Self::remote_hold_words(&row.role, host.unwrap_or_default(), &cause, &labels).0
+            })
+        } else {
+            None
+        };
         let (state, reason) = match row.state {
             ActivationState::Ended => ("ended", None),
             ActivationState::Running if row.stop_requested_at.is_some() || moving => {
@@ -54,6 +73,9 @@ impl Store {
             ),
             ActivationState::Running => ("running", None),
             ActivationState::Queued if moving => ("blocked", Some("thread move is stop pending")),
+            ActivationState::Queued if remote_reason.is_some() => {
+                ("blocked", remote_reason.as_deref())
+            }
             ActivationState::Queued if held => (
                 "blocked",
                 Some("startup failure hold; use yard activation resume --host"),
@@ -385,6 +407,61 @@ impl Store {
             .map(|id| self.machine_job(id))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(json!({"roles": roles, "helpers": helpers}))
+    }
+
+    /// Everything that still ties one role to one machine: its default, its
+    /// queued and running sessions, open helpers, threads placed there (idle
+    /// ones too), moves to or from it and jobs lost there.
+    pub fn role_work_on(&self, role: &str, host: &str) -> Result<Value, StoreError> {
+        let mut sessions = Vec::new();
+        for id in self.role_active_ids(Some(role))? {
+            let selected: Option<String> = self.conn.query_row(
+                "SELECT COALESCE(r.host, p.host) FROM activations a
+                 LEFT JOIN role_routes r ON r.activation = a.id
+                 LEFT JOIN activation_placements p ON p.activation = a.id WHERE a.id = ?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            if selected.as_deref() == Some(host) {
+                let row = self.activation(id)?;
+                sessions
+                    .push(json!({"activation": id, "subject": row.subject, "state": row.state}));
+            }
+        }
+        let helpers = self
+            .conn
+            .prepare(
+                "SELECT j.id FROM jobs j LEFT JOIN activations a ON a.id = j.parent
+             LEFT JOIN role_routes r ON r.activation = j.parent
+             LEFT JOIN activation_placements p ON p.activation = j.parent
+             WHERE j.kind = 'helper' AND j.state IS NULL AND COALESCE(a.role, j.caller) = ?1
+             AND COALESCE(j.slot_host, j.host, r.host, p.host) = ?2 ORDER BY j.id",
+            )?
+            .query_map([role, host], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let named = |sql: &str| -> Result<Vec<String>, StoreError> {
+            Ok(self
+                .conn
+                .prepare(sql)?
+                .query_map([role, host], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?)
+        };
+        let threads = named(
+            "SELECT subject FROM role_placements WHERE role = ?1 AND host = ?2 ORDER BY subject",
+        )?;
+        let moves = named(
+            "SELECT subject FROM role_moves INDEXED BY role_moves_pending
+             WHERE role = ?1 AND state = 'pending' AND (from_host = ?2 OR to_host = ?2)
+             ORDER BY subject",
+        )?;
+        let lost = named(
+            "SELECT l.key FROM role_lost_jobs l JOIN role_moves m ON m.id = l.move
+             WHERE l.reconciled_at IS NULL AND m.role = ?1 AND m.from_host = ?2 ORDER BY l.key",
+        )?;
+        Ok(
+            json!({"default": self.role_default_host(role)? == host, "sessions": sessions,
+            "helpers": helpers, "threads": threads, "moves": moves, "lost": lost}),
+        )
     }
 
     pub fn role_host_hold(&self, host: &str) -> Result<Value, StoreError> {

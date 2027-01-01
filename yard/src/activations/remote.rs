@@ -234,27 +234,33 @@ pub(super) fn refused(
     store: &Store,
     config: &Config,
     row: &Activation,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<super::hold_alert::Hold>, StoreError> {
+    use super::hold_alert::Hold;
     let host = store.activation_placement(row.id)?.host;
     if host == config.service.host {
         return Ok(None);
     }
-    if let Some(why) = config.remote_role_refusal(&row.role, &host) {
-        return Ok(Some(why));
-    }
     let mapping = match config.role_mapping(&row.role, &host) {
         Ok(mapping) => mapping,
-        Err(reason) => return Ok(Some(reason)),
+        Err(reason) => return Ok(Some(Hold::new("mapping", reason))),
     };
+    if let Some(why) = config.remote_role_refusal(&row.role, &host) {
+        let cause = if config.identity.enforce != Enforce::On {
+            "enforcement"
+        } else {
+            "route"
+        };
+        return Ok(Some(Hold::new(cause, why)));
+    }
     let changed = match store.role_route(row.id)? {
         Some(saved) => saved.mapping_revision != mapping.revision()?,
         None => false,
     };
     Ok(changed.then(|| {
-        format!(
+        Hold::new("mapping-changed", format!(
             "the account mapping of role {} for host {host} changed after this run's route was saved",
             row.role
-        )
+        ))
     }))
 }
 

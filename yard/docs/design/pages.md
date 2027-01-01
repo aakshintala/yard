@@ -235,7 +235,8 @@ A role gets a short guide, `briefs/pages.md`, with worked examples.
 Built (t-3347, t-3466): the Mac, iPhone and iPad app has a Pages place, reached from a Pages row under "Yard" in the left column and on Home, between Tickets and System.
 
 - The place lists the named pages, each with its name and role, and opens one in the same card.
-- An open page shows its name, the role that owns it, the time of its figures and Reload.
+- An open page shows its own title once in the bar, with the role that owns it, the age of its figures and Reload; before the page is read it uses the name.
+  The owner and age move below the title if they do not fit beside it.
   A role no longer configured is named in place of the figures.
 - A part whose query failed keeps its last figures, with their time and the reason under it.
 - The app reads an open page every 2 seconds while `yardd` is filling it, then when the next fill may start, at most once a minute.
@@ -258,7 +259,7 @@ It shows:
 
 The last 7 days end yesterday, so a day in progress does not lower the average.
 Cost per merged pull request is everything spent in those 7 days, on any work, over the tickets merged in them.
-Its note says the money is US dollars at list price, and a figure counts the runs that recorded no cost.
+Its note says the money is US dollars at list price and explains the runs with no recorded cost.
 Its queries read the views `spend`, `merges` and `quota` (`../contracts.md`, "Query views for figures"), which count as Reports and System do.
 
 What it costs `yardd` while open: one fill took 138 ms of CPU, the mean of 20, and there is at most one a minute, so about 0.23% of one core.
@@ -281,10 +282,14 @@ Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wrap
 The Mac, iPhone and iPad app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
 A link in a named page opens nothing until the Pages place can show its address and ask, as a page on a post does.
 
-A page fills its space up to 760 points, aligned left.
+A page fills its space up to 1,200 points, aligned left, inside a wrapper up to 1,232 points; text, notes and Markdown are at most 720 points wide.
+The Pages place puts the title in its bar; a page on a post retains the title on the page.
 Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels.
-Before a heading is 24 points and after it 6; ordinary parts have 12 points before them, and chart labels sit 4 points from their charts.
+Before a heading is 32 points and after it 8; ordinary parts have 20 points before them, and chart labels clear their top axis figure.
 Folds and timeline entries use the same part spacing.
+At 940 points or more, consecutive sections each containing exactly one table use two equal columns 32 points apart when every table's base widths fit; otherwise they stack.
+Sections are assigned in file order to the shorter estimated column, left on a tie, from their initial row counts; later figures and interactions do not change the assignment, and accessibility order stays file order.
+Big numbers use equal columns of at least 160 points, balancing rows to avoid an orphan when possible, with the trend beside the number when it fits.
 Consecutive bar, line, stacked bar and donut charts pair in file order when the available width allows each at least 340 points plus a 16-point gap; otherwise they stack.
 In a run of three, the first two pair and the third takes the full row.
 Errors and empty charts pair in the same way.
@@ -297,8 +302,14 @@ It paints the app's page colour across the whole window in light and dark, follo
 The ordinary build has no viewer entry point or bundled samples; no flag leaves the ordinary app unchanged.
 The flags are specified in `app.md`, The toolkit.
 
-A table draws only the rows in view, in a box of at most 420 points that scrolls both ways under its header.
-Search matches any cell as it is shown, without case.
+A table of at most 20 original rows draws whole, without an inner vertical scroll; a longer table has a roughly 420-point vertical box ending partway through a row.
+Tables still scroll sideways when narrow.
+The first text column takes spare width; without a text column it is shared, and a time column defaults to 112 points.
+Headers and cells share an inset, with rules under the header and between rows and tabular digits where available.
+Plain counts and money have thousands commas.
+Money uses whole dollars throughout a table column including its total, a chart including its axis, or one big number when any of its figures has magnitude at least 100; otherwise it uses cents.
+A nonzero amount that rounds to zero in whole dollars reads `<$1` or `-<$1`; accessibility uses the same text.
+Search matches any cell as shown, without case, and also without commas.
 Each filter is a fold under the search field that holds its column to one value.
 A header press sorts, with empty cells last.
 Groups come in the order of their first row, and totals sum the rows that pass the search and filters.
@@ -372,6 +383,19 @@ A release `page-viewer` copy was measured on a real iPhone on 2026-12-31, in thr
 
 The iPhone simulator's first-draw and scrolling figures, the actual Mac installed bundle size, and actual App Store download sizes remain unmeasured.
 Simulator RSS without draw/scroll callback logs does not establish the memory target.
+
+A later release page-viewer copy measured on 2026-12-31 with the t-3464 meter missed 15, 19 and 16 of 300 counted scroll intervals in three rounds; the worst was 23.5 ms against the unchanged 16.667 ms budget.
+Across the rounds, late offsets recurred every 80 points from about 200 to 900, with intervals of 18 to 20 ms and main-thread CPU of 2 to 5 ms, rising to 7 to 13 ms near 720 to 920 points.
+They then recurred every 160 points from 1,320 to about 2,120, with intervals of 17 to 23.5 ms and CPU of 4 to 7 ms.
+Median CPU per step was 5.7 ms; at most five of 301 steps exceeded 8.3 ms, and the first step took 15 to 16 ms in two rounds.
+These CPU and interval figures do not name the wait or prove a frame reached the screen.
+
+The iOS inspection meter records a `trace_scroll` event after a completed scroll, with each reached offset's elapsed milliseconds from source loading and its phone wall-clock Unix time in milliseconds, including the initial offset; repeated polls at the same offset are not anchors.
+A missing wall-clock reading is null, not zero, and the event carries the scroll's disturbance flag.
+To investigate a late interval, capture an Instruments System Trace of the phone while running the ten-page inspection case, retain the raw meter output and trace, align their absolute times after checking phone and trace clock agreement, and inspect the main thread's state and call stacks between the two anchors around the late offset.
+Check successive wall-clock differences against elapsed-time differences and allow for clock skew and timestamp uncertainty; if the clocks cannot be aligned closely enough, or a timestamp is missing or the scroll disturbed, that interval is unmeasured rather than a finding.
+The trace may distinguish a blocked call, runnable delay and active work, but neither the anchors nor a scheduler gap alone identify a resource; name a cause only when the trace supplies evidence for it.
+The meter remains inspection-only and recording or tracing overhead may alter timing, so compare the instrumented run with the ordinary inspection runs.
 
 Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured.
 The iPhone missed two targets on 2026-12-31; pages are on there by decision, and t-3464 works on the misses.

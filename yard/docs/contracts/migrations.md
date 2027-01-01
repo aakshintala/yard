@@ -3,6 +3,7 @@
 Rented lane-host storage (machines.md sections 1 and 4) uses `rented_machines` for machine identity, operational state and the yes snapshot; `machine_ops` for durable intents and answers, with at most one open intent per machine, and what the service charged for each start; `machine_watch` for what the pass over a machine has seen and tried, one JSON row for each machine; `machine_runs` for priced time spans; `machine_costs` for service figures and notification state by UTC month; and `machine_host_capacity` for the worker's last reported lanes, repos and system.
 History remains after a machine is gone and its host name can be reused.
 These tables contain no secret columns.
+A machine with the literal host `[host]`, no service id and no make intent is marked gone by `202701010600_masked_machine`; a possible made or in-flight machine is left untouched.
 The store does not call a service or calculate costs.
 
 - A migration is one file in `store/src/store/migrations/`, named `<YYYYMMDDHHMM>_<slug>.sql`: the UTC date and time it was written, then lowercase letters, digits and `_`.
@@ -188,6 +189,15 @@ The store does not call a service or calculate costs.
   `ticket_stops` holds one row for each ticket with an open stop, kept by insert triggers on `events` and filled by its migration.
   It is derived: the events stay the record.
   A change to which events stop or release a ticket needs a new migration for the triggers and rows.
+- Marks for the issue sync (t-3478; design/move.md, section 5).
+  `issue_marks` holds one row for each linked ticket whose issue may differ from what yard last wrote, set by triggers on `tickets`, `issue_published` and the `after_merge.done` event.
+  Each change gives the ticket's mark a new `id`, never used before, and a sync takes away only the `id`s it read.
+  A new thing to publish needs a new migration for the triggers.
+- Check worktrees left (t-3478; design/repos.md, section 2).
+  `check_worktrees_left` holds one row for each ticket and host where a host check may have left a worktree, until `after_merge.check_worktree_removed` names both.
+  It is kept by triggers on `events`, `check_receipts` and `jobs`, and derived from them.
+  `check_sweep_repos` holds the repos whose `host_checks` named a host at its last sweep; the sweep keeps it, and adds the old check jobs of a repo it did not hold.
+  A change to what shows a check worktree made or removed needs a new migration for the triggers and rows.
 - Kept ticket state (t-2973, D-2657-1; design/ticket-state.md, section 3).
   `ticket_state` holds one row per ticket, `ticket_state_members` one row per member of each growing collection, and `ticket_state_version` the version of the fold that wrote them (`VERSION` in `src/ticket_state/position/kept.rs`; raise it with any change to what the fold gives or to the kept shape).
   They are derived: the events stay the record.

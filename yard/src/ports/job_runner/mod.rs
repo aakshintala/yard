@@ -326,6 +326,23 @@ pub struct TargetTool {
 }
 
 pub trait JobRunner {
+    /// Scrub a handoff using the running supervisor's original secret inventory.
+    /// Failure must not fall back to a different inventory.
+    fn scrub_handoff(&self, _key: &str, _form: &str) -> Result<String, PortError> {
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "the job's supervisor cannot scrub its handoff".into(),
+        })
+    }
+    /// Read the next batch of already-redacted events for an ended job. The
+    /// boolean means the log is whole; None means this runner cannot read it.
+    fn ended_session_events(
+        &self,
+        _key: &str,
+        _from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        Ok(None)
+    }
     /// The entry a job for `spec` starts on, picked from its step's list at
     /// the ticket's tier by the family rules, recorded on the job's row
     /// before it starts. `None` for a kind that runs no model, or a runner

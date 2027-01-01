@@ -3,6 +3,124 @@
 use super::*;
 
 #[test]
+fn spend_page_sample_renders_at_requested_widths() {
+    let brief = include_str!("../../../../../yard/briefs/spend-page.md");
+    let json = brief
+        .split("```json\n")
+        .nth(1)
+        .unwrap()
+        .split("\n```")
+        .next()
+        .unwrap();
+    let mut page: serde_json::Value = serde_json::from_str(json).unwrap();
+    let parts = page["parts"].as_array_mut().unwrap();
+    for (item, value) in parts[0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([1283.2, 183.31, 35.25, 7.0])
+    {
+        item["value"] = serde_json::json!(value);
+        if item.get("trend").is_some() {
+            item["trend"] = serde_json::json!([50, 80, 120, 90, 180, 130, 150]);
+        }
+    }
+    parts[1].as_object_mut().unwrap().remove("from");
+    parts[1]["bars"] = serde_json::json!([{ "name":"Mon 24", "value":123 }, { "name":"Tue 25", "value":88 }, { "name":"Wed 26", "value":154 }]);
+    for index in [3, 5, 7] {
+        parts[index].as_object_mut().unwrap().remove("from");
+        parts[index]["rows"] = if index == 7 {
+            serde_json::json!([
+                ["Example subscription", 75, 1796294400000_i64],
+                ["Other plan (old reading)", 30, 1796380800000_i64]
+            ])
+        } else {
+            serde_json::json!([
+                ["Example model or work", 18.5, 1283.2, 3],
+                ["Another", 2.1, 85.0, 0]
+            ])
+        };
+    }
+    let page = page.to_string();
+    for (name, size, dark) in [
+        ("1440-light", (1440.0, 900.0), false),
+        ("1018-light", (1018.0, 800.0), false),
+        ("700-light", (700.0, 800.0), false),
+        ("phone-light", PHONE, false),
+        ("1440-dark", (1440.0, 900.0), true),
+    ] {
+        let mut rt = drawn(&page, size, dark);
+        assert!(
+            overflowing(&rt).is_empty(),
+            "{name}: {:?}",
+            overflowing(&rt)
+        );
+        if let Some(dir) = crate::shots::dir() {
+            let (w, h, pixels) = rt
+                .capture_subtree_pixels("kit-root")
+                .unwrap()
+                .to_rgba()
+                .unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            image::RgbaImage::from_raw(w, h, pixels)
+                .unwrap()
+                .save(dir.join(format!("spend-{name}.png")))
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn five_numbers_fit_one_row_at_their_minimum_width() {
+    let page = r#"{"v":1,"title":"Stats","parts":[{"type":"stats","items":[{"label":"One","value":1},{"label":"Two","value":2},{"label":"Three","value":3},{"label":"Four","value":4},{"label":"Five","value":5}]}]}"#;
+    let rt = drawn(page, (848.0, 600.0), false);
+    let first = top(&rt, "One");
+    let fifth = top(&rt, "Five");
+    assert_eq!(first[1], fifth[1]);
+    assert!(fifth[0] > first[0]);
+}
+
+#[test]
+fn table_sections_balance_without_changing_reading_order_or_moving_on_refresh() {
+    let page = |counts: [usize; 3], width: usize| {
+        let mut parts = Vec::new();
+        for (i, count) in counts.into_iter().enumerate() {
+            parts.push(serde_json::json!({"type":"heading","text":format!("Section {i}")}));
+            parts.push(serde_json::json!({"type":"table","id":format!("t{i}"),"columns":[{"id":"name","title":"Name","width":width}],"rows":vec![vec!["row"];count]}));
+        }
+        serde_json::json!({"v":1,"title":"Tables","parts":parts}).to_string()
+    };
+    for (width, columns) in [(939.0, false), (940.0, true)] {
+        let mut rt = drawn(&page([10, 1, 1], 160), (width, 1200.0), false);
+        let a = top(&rt, "Section 0");
+        let b = top(&rt, "Section 1");
+        let c = top(&rt, "Section 2");
+        if columns {
+            assert!(
+                b[0] > a[0] && c[0] == b[0] && c[1] > b[1],
+                "{a:?} {b:?} {c:?}"
+            );
+            let next = check(page([1, 10, 1], 160).as_bytes()).unwrap();
+            rt.update(|s, _| s.page.update(next));
+            settle(&mut rt);
+            assert_eq!(top(&rt, "Section 2")[0], c[0]);
+        } else {
+            assert!(a[0] == b[0] && b[0] == c[0] && a[1] < b[1] && b[1] < c[1]);
+        }
+        let elements = rt.elements();
+        let pos = |label: &str| {
+            elements
+                .iter()
+                .position(|e| e.text.as_deref() == Some(label))
+                .unwrap()
+        };
+        assert!(pos("Section 0") < pos("Section 1") && pos("Section 1") < pos("Section 2"));
+    }
+    let rt = drawn(&page([1, 1, 1], 500), (940.0, 1200.0), false);
+    assert_eq!(top(&rt, "Section 0")[0], top(&rt, "Section 1")[0]);
+}
+
+#[test]
 fn page_layout_keeps_charts_in_reading_order_and_numbers_distinct() {
     let page = r#"{"v":1,"title":"Page title","filled_at":1,"parts":[
 {"type":"heading","text":"Section"},
@@ -18,8 +136,8 @@ fn page_layout_keeps_charts_in_reading_order_and_numbers_distinct() {
         let second = keyed(&rt, "page.4").unwrap().rect;
         let third = keyed(&rt, "page.5").unwrap().rect;
         assert!((first[0] - 0.0).abs() < 1.0, "{first:?}");
-        assert!(first[2] <= 760.5, "{first:?}");
-        assert!((third[2] - size.0.min(760.0)).abs() < 1.0, "{third:?}");
+        assert!(first[2] <= 1200.5, "{first:?}");
+        assert!((third[2] - size.0.min(1200.0)).abs() < 1.0, "{third:?}");
         if size.0 >= 696.0 {
             assert!((first[1] - second[1]).abs() < 1.0, "{first:?} {second:?}");
             assert!(
@@ -45,7 +163,7 @@ fn page_layout_keeps_charts_in_reading_order_and_numbers_distinct() {
         let heading = top(&rt, "Section");
         let body = top(&rt, "Introduction");
         let label = top(&rt, "Count");
-        let number = top(&rt, "12345");
+        let number = top(&rt, "12,345");
         assert!(title[3] > heading[3] && heading[3] > body[3] && body[3] > label[3]);
         assert!(number[3] > heading[3] && number[3] > label[3]);
         if size == PHONE {

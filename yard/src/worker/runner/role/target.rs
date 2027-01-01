@@ -41,7 +41,8 @@ impl TargetAccount {
         use crate::worker::protocol::{CacheCall, Message};
         let key = match message {
             Message::OpenRoleRelay { route, .. } => Some(&route.key),
-            Message::RoleInventory { key, .. }
+            Message::ScrubHandoff { key, .. }
+            | Message::RoleInventory { key, .. }
             | Message::RoleLaunch { key, .. }
             | Message::Find { key, .. }
             | Message::Result { key, .. }

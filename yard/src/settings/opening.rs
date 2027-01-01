@@ -49,6 +49,15 @@ pub trait StoreConfig {
     fn skills_for_post(&self, names: &[String]) -> Result<Vec<PostSkill>, String>;
     fn split_lines(&self, repo: &str) -> Result<u32, StoreError>;
     fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError>;
+    fn end_job_with_form_scrub(
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
+        scrub: &dyn Fn(&str) -> Result<String, StoreError>,
+    ) -> Result<Handoff, StoreError>;
     fn end_job_with_form(
         &self,
         lane: TicketId,
@@ -201,13 +210,29 @@ impl StoreConfig for Store {
         outcome: &str,
         form_text: &str,
     ) -> Result<Handoff, StoreError> {
+        self.end_job_with_form_scrub(lane, token_job, key, outcome, form_text, &|form| {
+            Ok(form.to_owned())
+        })
+    }
+
+    fn end_job_with_form_scrub(
+        &self,
+        lane: TicketId,
+        token_job: Option<&str>,
+        key: &str,
+        outcome: &str,
+        form_text: &str,
+        scrub: &dyn Fn(&str) -> Result<String, StoreError>,
+    ) -> Result<Handoff, StoreError> {
         let file = self.opened_with();
         let mut limit = match file {
             Some(_) => SplitLimit::Unread,
             None => SplitLimit::Held,
         };
         loop {
-            match self.end_job_within(lane, token_job, key, outcome, form_text, &limit)? {
+            match self
+                .end_job_within_scrub(lane, token_job, key, outcome, form_text, &limit, scrub)?
+            {
                 JobEnd::Ended(handoff) => return Ok(handoff),
                 JobEnd::NeedsSplitLimit { repo, settings } => {
                     let read = settings.as_ref().ok().cloned();

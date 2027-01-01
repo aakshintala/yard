@@ -12,6 +12,7 @@ use crate::store::{NewTicket, Subject, TicketKind};
 use crate::types::{IssueNumber, Tier};
 
 mod after_import;
+mod marks;
 
 const REPO: &str = "example/widgets";
 /// A time after any a test's clock reaches: a comment made then is newer

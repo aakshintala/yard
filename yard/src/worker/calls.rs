@@ -167,7 +167,10 @@ impl Worker {
                 }
                 reply
             }
-            call @ (Message::Find { .. }
+            call @ (Message::ScrubHandoff { .. }
+            | Message::RecoverDenial { .. }
+            | Message::Events { .. }
+            | Message::Find { .. }
             | Message::ToolsOf { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }

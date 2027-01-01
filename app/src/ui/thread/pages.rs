@@ -249,6 +249,7 @@ fn parts(st: &State, t: &Thread, post: u64, width: f32, k: &Kit) -> El {
         width,
         st.device.zone,
         Some(&ask),
+        true,
     )
 }
 
@@ -335,7 +336,7 @@ fn whole(
         .on_press(|st: &mut State| st.posted.full = None)
         .build(k)
         .key("page-close");
-    let width = (w - left - right - 2.0 * PAD).clamp(0.0, 760.0);
+    let width = (w - left - right - 2.0 * PAD).clamp(0.0, 1200.0);
     let head = row()
         .w_full()
         .px(PAD)

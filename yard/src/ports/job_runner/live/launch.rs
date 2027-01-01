@@ -47,7 +47,7 @@ impl LiveJobRunner {
             && order.harness.as_ref().is_some_and(|h| h.name == "fiber")
             && let Some(section) = &mut order.every_job
         {
-            section.push_str("\nFor every `yard` command, set `unconfined: true` on Fiber's shell tool so it can reach yardd. Listed everyday commands skip the reviewer; other commands still go to it. Run each `yard` command on its own, not joined to another command, and put flags after the subcommand. Write long text to a file and pass `--text-file`, not a heredoc. Keep the sandbox on for all other commands.\n");
+            section.push_str("\nFor every `yard` command, set `unconfined: true` on Fiber's shell tool so it can reach yardd. Listed everyday commands skip the reviewer; other commands still go to it. Run each `yard` command on its own, not joined to another command, and put flags after the subcommand. Write long text to a file and pass `--text-file`, not a heredoc. Keep the sandbox on for all other commands. Write every file the role makes in the folder it starts in, never in `/tmp`; on Fiber this replaces the general `$TMPDIR` line.\n");
         }
         refuse(&order, refused, "the job")?;
         Ok(order)

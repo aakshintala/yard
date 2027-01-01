@@ -3,6 +3,24 @@
 use super::*;
 
 impl JobRunner for LiveJobRunner {
+    fn scrub_handoff(&self, key: &str, form: &str) -> Result<String, PortError> {
+        check_key(key)?;
+        super::super::builtin::scrub_handoff(&self.dir(key), form)
+            .map_err(|_| failed("the job's supervisor cannot scrub its handoff".into()))
+    }
+    fn ended_session_events(
+        &self,
+        key: &str,
+        from: u64,
+    ) -> Result<Option<(Vec<serde_json::Value>, bool)>, PortError> {
+        check_key(key)?;
+        let dir = self.dir(key);
+        let ended = dir.join("exit").is_file();
+        let (lines, eof, partial) =
+            super::super::builtin::read_events_with_partial(&dir, from, crate::worker::LOG_BATCH)
+                .map_err(|_| failed("cannot read the job's session log".into()))?;
+        Ok(Some((lines, ended && eof && !partial)))
+    }
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.pick_entry(spec)
     }

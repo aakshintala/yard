@@ -429,7 +429,7 @@ fn held(
     row: &Activation,
     name: &str,
     versions: &mut tool_check::Versions,
-) -> Result<Option<String>, String> {
+) -> Result<Option<super::hold_alert::Hold>, String> {
     let key = row.job_key();
     let refused = remote::refused(store, config, row).map_err(|error| error.to_string())?;
     if refused.is_some() {
@@ -440,10 +440,12 @@ fn held(
     if unchecked.is_some() {
         return Ok(unchecked);
     }
-    Ok(jobs
-        .open_relay(&key)
-        .err()
-        .map(|error| format!("its relay cannot be opened: {error}")))
+    Ok(jobs.open_relay(&key).err().map(|error| {
+        super::hold_alert::Hold::new(
+            super::hold_alert::Hold::port_error(&error, "relay"),
+            format!("its relay cannot be opened: {error}"),
+        )
+    }))
 }
 
 /// Whether the ledger marks words of the owner's on `subject` unread.
@@ -476,14 +478,23 @@ fn waits(
             .place(store, config, jobs, row, name, versions)
             .map_err(|error| error.to_string())?,
     };
-    let why = match no_machine {
-        Some(why) => Some(why),
+    let hold = match no_machine {
+        Some(why) => Some(super::hold_alert::Hold::new("machine", why)),
         None => held(store, config, jobs, row, name, versions)?,
     };
     store
-        .hold_activation(row.id, why.as_deref())
+        .hold_activation_diagnostic(
+            row.id,
+            hold.as_ref().map(|hold| {
+                (
+                    hold.cause.as_str(),
+                    hold.detail.as_str(),
+                    hold.check_version.as_deref(),
+                )
+            }),
+        )
         .map_err(|error| error.to_string())?;
-    Ok(why.is_some())
+    Ok(hold.is_some())
 }
 
 /// Whether `row` runs on the machine `before` ran on: a conversation is kept

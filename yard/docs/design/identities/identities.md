@@ -115,6 +115,10 @@ A second answer is refused, and a restart cannot duplicate the handoff.
 
 `yard host rent` and `yard host delete` file an immutable `keep_list` question to the owner, as the chief of staff's role.
 Yard's service writes both; a post of the same shape by a role or a job is refused, and so is a card or an edit on one.
+The question keeps the host it names through post redaction, and is refused if redaction changes its identity or terms.
+The command refuses a question for another host, and deletion also checks that the machine row belongs to that host.
+A yes to an older masked question is refused when its host cannot be matched to the machine, and a new question is needed.
+A migration marks a live `[host]` row gone only when it has no service id and no make intent, leaving any possible real machine alone.
 Only the owner's own **Yes, rent it** approves `spend`, and only the owner's own **Yes, delete it** approves `deletion`, each for that exact question and without extra answer text.
 The yes and what it records on the machine's row are saved in one transaction, so an answer that can't be recorded is refused.
 A no, a yes with other words, `--owner-said` and `yard decision record` approve nothing (machines.md section 4).
@@ -191,7 +195,7 @@ Every command below is refused over the network for role and admin identities, b
 | `resolve` (a thread on the board) | yes | yes | yes | | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | | | |
 | Append conductor events | | yes | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
-| `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
+| `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested. With `--read-only`, any configured repo, `contents` read only (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
 | `repo look` (repo-add.md section 4; it only reads) | | yes | any repo for the chief; the repo's `role` for that repo | | | |
 | `gh` (the report of what `yard gh` sent, for the call log; order.md) | | yes | yes | no | no | no |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |

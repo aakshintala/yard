@@ -38,13 +38,17 @@ pub(super) fn credential_helper(
             stdin: String::new(),
             token: token(config, env)?,
         };
-        if socket {
-            let config = config.ok_or_else(|| {
-                CliError::Usage("credential --socket needs the config: --config".to_string())
-            })?;
-            return Ok(server::ask(&config.service.socket, &request)?.text);
-        }
-        Ok(send(config, &request)?.text)
+        let ask = |request: &Request| {
+            if socket {
+                let config = config.ok_or_else(|| {
+                    CliError::Usage("credential --socket needs the config: --config".to_string())
+                })?;
+                server::ask(&config.service.socket, request)
+            } else {
+                send(config, request)
+            }
+        };
+        credential_token(request, &ask)
     };
     // A held token is for the one repo its process fetches, which need not be
     // served: the skills pack (`docs/design/skills.md`).
@@ -53,6 +57,22 @@ pub(super) fn credential_helper(
         false => config.map(|config| &config.repos),
     };
     credential(action, &text, repos, &gh_token)
+}
+
+fn credential_token(
+    mut request: Request,
+    ask: &dyn Fn(&Request) -> Result<Output, CliError>,
+) -> Result<String, CliError> {
+    match ask(&request) {
+        Ok(output) => Ok(output.text),
+        Err(CliError::Service(message)) if message.contains("role is not named for this repo") => {
+            if let Command::GhToken(args) = &mut request.command {
+                args.read_only = true;
+            }
+            Ok(ask(&request)?.text)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// `YARD_GIT_TOKEN` from the environment, if set: a GitHub token held for

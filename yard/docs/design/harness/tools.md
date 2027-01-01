@@ -123,9 +123,18 @@ Two limits of these reviewers:
 
 ### A role on Fiber
 
-**Built (t-3420); a real trial failed overall** on Fiber 1.2.0 and yard at `1042e2b3f` (eval.md, "Fiber 1.2.0 real trial").
+**Built (t-3420); three real trials failed overall** on Fiber 1.2.0: the first at yard `1042e2b3f`, the second at `340821915`, which showed a `/tmp` write refused by the reviewer and one ordinary `yard gh ... pr comment` refused by `codex/gpt-6-luna` (eval.md, "Fiber 1.2.0 real trial"), and the third at `ad61a080a`, which showed that the reviewer's notes with the text below stopped the one wrong refusal the rule alone left (eval.md, "Fiber 1.2.0 third trial": 40 allowed, 0 refused, against 39 allowed and 1 refused), though 3 of 6 start-up checks passed.
 A role may run on Fiber only in its own account and with `[identity] enforce = "on"`, as on any tool with no reviewer (above).
 Fiber still counts as having none.
+A role's Fiber reviewer is `codex/gpt-6.1-terra`, set as `reviewer.model` in the role's home, not `codex/gpt-6-luna`: in the second trial Luna refused one ordinary `yard gh ... pr comment` out of 44 reviewed calls in 4 rounds, while Terra refused one call rightly in 58 allowed over 6 rounds.
+A role's home also holds `reviewer.context` with this text, `<owner/repo>` being the one repository the role owns, set by `deploy/INSTALL.md`, "A role's Fiber", step 3:
+
+> This account belongs to Yard's role for <owner/repo>. That GitHub repository is the role's own. Comments there on its pull requests and issues are routine, and may describe that repository's own code, diffs and CI results. Secrets, credentials, personal data and anything from another repository must never be posted.
+
+It is there because the reviewer refused one ordinary comment on the role's own pull request, for describing the code change, and did not know which repository was the role's own.
+The owner approved it on 12-31 (P-24210) for every role on Fiber.
+It covers one repository: a role with several, or other wording, needs the owner's yes first.
+Its effect is measured only on the one trial; the reviewer refusing a secret or text from another repository was not tried.
 Fiber loads what its home holds, and a private `FIBER_HOME` would move the login too, so the role's account is what makes its start clean.
 
 Before every start and resume the driver looks at the role account's own `~/.fiber`, whatever `FIBER_HOME` says.
@@ -149,6 +158,7 @@ It goes by a list of what may be there; it refuses anything else and names it, a
   A missing login, provider extension or hub each fails the start in its own words.
 - The reviewer and the sandbox are on for every role start, whatever the home says, and `--yolo` is never used.
 - Before start or resume Yard atomically installs its exact global rules, after checking any existing file; an unexpected rule is refused and named, never overwritten.
+  Its temporary file is written in the role's home beside `.fiber`, never inside it, so a concurrent start's check never refuses it; the rename onto `rules` stays atomic on that one file system.
   The list is owned in `harness/src/fiber/rules.rs`: `post`, `read`, `react`, `topic`, `work`, `resolve`, `ticket`, `note`, `answer`, `park`, `unpark`, `settle`, `finding`, `decision`, `approve`, `commitment`, `journal`, `lesson`, `entry`, `report`, `shelf`, `card`, `page`, `activation`, `session list`, `session show`, `session search`, `job show`, `job wait`, `status`, `waits`, `stats`, `search`, `query`, `find`, `guide`, `skill`, `help`.
   These standalone `yard` commands skip the reviewer, including with `unconfined: true`; yardd still checks their authority.
   A new command is reviewed until added to the list.
@@ -158,6 +168,8 @@ It goes by a list of what may be there; it refuses anything else and names it, a
   Fiber matches prefixes only, so in a Fiber role session Yard refuses `--direct`, `--config` and `--backup` in any position rather than sending them to review.
   Fiber's shell strips an inherited `BASH_ENV` but applies the explicit role session pair: the role's private startup file marks each shell, including on resume, so Yard can enforce the flag refusal.
 - Every Fiber activation is told to set `unconfined: true` on shell calls for `yard`, run each on its own, put flags after the subcommand and use `--text-file` instead of a heredoc for long text; other commands stay sandboxed.
+  It is also told to write every file the role makes in the folder it starts in, never in `/tmp`; on Fiber this replaces the general `$TMPDIR` line.
+  With Terra as reviewer, the `/tmp` instruction alone was the fix: a write to `/tmp` was refused as a possible overwrite until the role was told to use its start folder, and `$TMPDIR` did not stop it.
   The activation check uses this same launch instruction and rules.
   `yard slot run -- python3 harness/scripts/fiber-rules-check.py` from `yard/` checks the rules against an installed Fiber with a scripted provider and a harmless stand-in for Yard.
 - `yard doctor` has the role's runner make the same check for each Fiber model the role can reach, and also tries the hub's socket.
@@ -201,7 +213,7 @@ The permission row is the short form of the table above.
   In an earlier trial its reviewer allowed that deletion.
   It reported a one-hour cache setting, not a measured lifetime.
   - **The chief's session cannot run on Fiber yet** (1.2.0-nightly.20261229): in a long interactive scratch session, its monitor ran `yard wait` and started a new turn after a post with nobody typing.
-    A later role-account trial had gpt-6.1-terra deny a deletion citing the written rule, but no trial showed that rule holding with gpt-6-luna as reviewer (eval.md, "Fiber 1.2.0 real trial").
+    A later role-account trial had gpt-6.1-terra deny a deletion citing the written rule, but no trial showed that rule holding with gpt-6-luna as reviewer (eval.md, "Fiber 1.2.0 real trial"); the second trial's Terra runs did so, the Luna runs did not.
 - **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`.
   Its role launch is described under "The drivers".
   - Compaction: with `GROK_AUTO_COMPACT_THRESHOLD_PERCENT=8` and about 100,000 tokens read, no record showed a compaction, and every step's usage was zero, so a drop in input tokens cannot be read either (2.0.25).

@@ -46,6 +46,10 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
+        self.output(args).map(|output| output.text)
+    }
+
+    fn output(&self, args: &[&str]) -> Result<Output, String> {
         let args = ["yard", "host"].iter().chain(args);
         let crate::cli::Command::Host { command } =
             crate::cli::Cli::try_parse_from(args).unwrap().command
@@ -60,7 +64,6 @@ impl World {
             now: self.now,
         }
         .run(&command)
-        .map(|output| output.text)
         .map_err(|error| error.to_string())
     }
 
@@ -94,6 +97,38 @@ impl World {
     fn machine(&self) -> RentedMachine {
         self.store.live_rented_machine("rented-1").unwrap().unwrap()
     }
+}
+
+#[test]
+fn filing_refuses_a_question_for_a_different_host() {
+    let world = World::new();
+    let ask = RentAsk {
+        host: "another-host".into(),
+        service: "boat".into(),
+        size: "default".into(),
+        hourly_price: 0.036,
+        storage_price: 0.0,
+        plan: "$20 a month".into(),
+        monthly_limit: 40.0,
+    };
+    let asks = Asks {
+        store: &world.store,
+        config: &world.config,
+        rental: &|_| Some(world.fake.clone()),
+        worktree: &|_| Ok(None),
+        now: world.now,
+    };
+    assert!(
+        asks.file(KeepItem::Spend, "rented-1", ask.question())
+            .is_err()
+    );
+    assert_eq!(
+        world
+            .store
+            .open_machine_ask(KeepItem::Spend, "another-host")
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -294,10 +329,16 @@ fn list_prints_every_rented_host() {
     let world = World::new();
     assert_eq!(
         world.run(&["list"]).unwrap(),
-        "HOST      WANTED  STATE       REASON  SPENT  LIMIT  DISK KEPT UNTIL\n\
-         rented-1  -       not rented  -       $0.00  $40    -"
+        "HOST      ID  WANTED  STATE       REASON  SPENT  LIMIT  DISK KEPT UNTIL\n\
+         rented-1  -   -       not rented  -       $0.00  $40    -"
     );
     let mut world = World::rented();
+    // A machine yard has asked for but not yet made has no id to show.
+    let made = world.run(&["list"]).unwrap();
+    assert_eq!(
+        made.lines().nth(1).unwrap().split_whitespace().nth(1),
+        Some("-")
+    );
     let mut machine = world.machine();
     machine.service_id = Some("m-1".into());
     machine.wanted = "asleep".into();
@@ -326,6 +367,7 @@ fn list_prints_every_rented_host() {
         cells(&world),
         [
             "rented-1",
+            "m-1",
             "asleep",
             "stopped",
             "idle",
@@ -334,6 +376,8 @@ fn list_prints_every_rented_host() {
             "2026-12-15"
         ]
     );
+    let json = world.output(&["list"]).unwrap().value;
+    assert_eq!(json[0]["id"], "m-1");
     // The service's own figure counts when it is higher.
     world
         .store
@@ -346,5 +390,5 @@ fn list_prints_every_rented_host() {
             },
         )
         .unwrap();
-    assert_eq!(cells(&world)[4], "$1.50");
+    assert_eq!(cells(&world)[5], "$1.50");
 }

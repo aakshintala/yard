@@ -92,7 +92,12 @@ class Machine(ROOT.Machine):
         self.accounts, self.groups, self.running = {}, {}, set()
         self.signed_in, self.installed = {"claude"}, {"claude", "pi"}
         self.ran, self.fail = [], None
-        self.theirs = set()
+        self.theirs, self.refused = set(), set()
+        self.reads = None  # Another settings file than the guide's, given to the runner.
+        self.loaded = None  # And one its unit names since, not given to the runner yet.
+        self.edited, self.disabled = "no", ""
+        self.processes = ""  # What the role's account still runs.
+        self.held = set()  # The groups the running worker started with.
 
     # ---- Its disk.
 
@@ -165,12 +170,16 @@ class Machine(ROOT.Machine):
 
         module.__dict__.update(
             Path=self.path, os=Os(), create_account=create, run=run,
-            sys=Record(platform=self.platform), check_account=lambda mapping: None,
+            sys=Record(platform=self.platform), check_account=self.check_account,
             protected=lambda path: self.path(path).lstat(),
             check_command=lambda text: json.loads(text),
             pwd=Record(getpwnam=lambda name: self.accounts[name],
                        getpwuid=lambda uid: next(a for a in self.users() if a.pw_uid == uid)))
         return module
+
+    def check_account(self, mapping):
+        if "account" in self.refused:
+            raise ValueError("the home is not private")
 
     def step(self, text):
         self.ran.append(text)
@@ -188,7 +197,7 @@ class Machine(ROOT.Machine):
                 module.main()
         finally:
             # The files name the machine's own paths, not this folder's.
-            for file in self.root.rglob("target-role*"):
+            for file in self.root.rglob("*target-role*"):
                 if file.is_file():
                     file.write_bytes(file.read_bytes().replace(str(self.root).encode(), b""))
         return out.getvalue()
@@ -199,12 +208,40 @@ class Machine(ROOT.Machine):
             if "provision-role.py" in line:
                 return 0, self.provision(argv[2], argv[3:])
             self.step(line)
+            if argv[0] == "groupdel" or argv[:3] == ["dscl", ".", "-delete"] and "/Groups/" in line:
+                if self.groups[line.replace("/", " ").split()[-1]].gr_name in self.held and (
+                        {"yard-worker", "dev.yard.worker"} & self.running):
+                    raise ValueError("the running worker still holds the group")
         except (ValueError, OSError) as error:
             return 1, str(error)
+        if argv[0] == "/bin/sh" and "command -v" not in argv[2]:
+            bit = 0o001 if "-x" in argv[2] else 0o004
+            return 0 if Path(argv[-1]).stat().st_mode & bit else 1, ""
         if argv[0] == "/bin/sh":
             return 0 if argv[-1] in self.installed else 1, ""
         if argv[0] == "/usr/bin/env":
             return 0 if argv[1] in self.signed_in else 1, ""
+        if argv[0] == "pgrep":
+            found = self.processes
+            if argv[-1] == str(self.accounts["yard-worker"].pw_uid):
+                found = "90\n" if {"yard-worker", "dev.yard.worker"} & self.running else ""
+            return 0 if found else 1, found
+        if argv == ["systemctl", "restart", "yard-worker"] or argv[:2] == ["launchctl", "kickstart"]:
+            self.running.add("yard-worker" if self.platform == "linux" else "dev.yard.worker")
+            self.held = {name for name, group in self.groups.items() if "yard-worker" in group.gr_mem}
+        if argv[0] == "/bin/rm":
+            self.signed_out_as = user.pw_name
+            for name in argv[3:]:
+                if name.endswith("/.claude/.credentials.json"):
+                    self.signed_in.discard("claude")
+                if self.path(name).is_dir():
+                    shutil.rmtree(self.path(name))
+                elif self.path(name).exists():
+                    self.path(name).unlink()
+        if argv[:2] == ["gpasswd", "-d"] or (argv[0] == "dseditgroup" and "-d" in argv):
+            self.groups[argv[-1]].gr_mem.remove("yard-worker")
+        if argv[:2] == ["systemctl", "disable"] or argv[:2] == ["launchctl", "bootout"]:
+            self.running.discard(argv[-1].replace("system/", ""))
         if argv[0] in ("userdel", "groupdel"):
             del (self.accounts if argv[0] == "userdel" else self.groups)[argv[1]]
         if argv[0] == "dscl":
@@ -218,13 +255,38 @@ class Machine(ROOT.Machine):
             return 0 if argv[-1] in self.running else 3, ""
         if argv[:2] == ["systemctl", "enable"]:
             self.started(argv[-1], argv[-1].split("@")[1])
+        if argv[:2] == ["systemctl", "show"] and "--property=ExecStart" in argv:
+            role = argv[-1].split("@")[1]
+            if not self.path("/etc/systemd/system/yard-target-role-runner@.service").exists():
+                return 0, "\n"
+            used = self.loaded or self.reads or "/etc/yard/target-role-%s.toml" % role
+            return 0, "{ path=/usr/local/bin/yard ; argv[]=/usr/local/bin/yard role-runner --config %s ; }\n" % used
+        if argv[:3] == ["systemctl", "show", "--property=MainPID"]:
+            return 0, "%s\n" % self.pid(argv[-1])
+        if argv[:3] == ["systemctl", "show", "--property=NeedDaemonReload"]:
+            return 0, self.edited + "\n"
+        if argv[0] == "ps":
+            service = next(s for s in self.running if self.pid(s) == int(argv[-1]))
+            used = self.reads or ROOT.Places(self.platform, re.split("[.@]", service)[-1]).config
+            return 0, "/usr/local/bin/yard runner --confined --config %s\n" % used
+        if argv[:2] == ["launchctl", "print-disabled"]:
+            return 0, "disabled services = {\n%s}\n" % self.disabled
         if argv[:2] == ["launchctl", "print"]:
             name = argv[2].split("/")[1]
-            return (0, "\tstate = running\n") if name in self.running else (113, "")
+            if name not in self.running:
+                return 113, ""
+            used = self.reads or "/Library/Yard/config/target-role-%s.toml" % name.rsplit(".", 1)[1]
+            return 0, "\targuments = {\n\t\t--config\n\t\t%s\n\t}\n\tstate = running\n\tpid = %s\n" % (
+                used, self.pid(name))
+        if argv[:2] == ["sudo", "-u"] and "/bin/sh" in argv:
+            return 1 if "activations" in self.refused else 0, ""
         if argv[:2] == ["launchctl", "bootstrap"]:
             label = Path(argv[3]).stem
             self.started(label, label.rsplit(".", 1)[1])
         return 0, ""
+
+    def pid(self, service):
+        return 100 + sum(service.encode()) if service in self.running else 0
 
     def started(self, service, role):
         self.running.add(service)
@@ -242,8 +304,9 @@ class Home(Machine):
             self.put("/etc/yard/role-policy/%s/settings.json" % role, '{"a": 1}')
             self.put("/etc/yard/role-policy/%s/system.md" % role, "Be role %s.\n" % role)
         self.running.add("yardd")
-        self.refuse = None
+        self.refuse, self.link, self.unmapped = None, "connected", None
         self.loaded = self.files()
+        self.work, self.after_reload = {}, None  # What `role show --host` answers, now and after a reload.
 
     def files(self):
         return [self.path("/etc/yard/" + n).read_text() for n in ("yard.toml", "roles.d/beta.toml")]
@@ -251,14 +314,20 @@ class Home(Machine):
     def run(self, argv, **how):
         if argv[:2] == ["/usr/local/bin/yard", "doctor"]:
             return 0, self.doctor(Path(argv[3]), argv[5], argv[7])
+        if "show" in argv and "role" in argv:
+            on_host = dict(default=False, sessions=[], helpers=[], threads=[], moves=[], lost=[])
+            return 0, self.work if isinstance(self.work, str) else json.dumps(
+                [{"name": argv[-4], "on_host": dict(on_host, **self.work)}])
+        if "doctor" in argv:
+            return 0, self.doctor(Path(self.path("/etc/yard/yard.toml")), argv[-3], argv[-1])
         if argv[-2:] == ["config", "check"] or argv[-2:] == ["config", "reload"]:
-            added = "policy_digest" in "".join(self.files())
-            if added and self.refuse == argv[-1]:
+            if self.files() != self.loaded and self.refuse == argv[-1]:
                 return 1, "made to refuse"
             if argv[-1] == "reload":
                 if "YARD_URL=socket" not in argv:
                     return 1, "no YARD_TOKEN for [client] url"
                 self.loaded = self.files()
+                self.work, self.after_reload = self.after_reload or self.work, None
             return 0, "config ok"
         return super().run(argv, **how)
 
@@ -267,11 +336,13 @@ class Home(Machine):
         own = config.parent / "roles.d" / (role + ".toml")
         table = tomllib.loads(own.read_text()) if own.exists() else \
             tomllib.loads(config.read_text())["roles"][role]
-        says = "role account configured" if host in table["machines"] else "unavailable (no mapping)"
+        says = "role account configured" if host in table.get("machines", {}) else "unavailable (no mapping)"
         if "fiber/z" in table["model"]:
             says = "unavailable (its model runs on fiber)"
-        return ("role %s, machine %s: default main; connected; startup not held; mapping %s; "
-                "harness readiness unknown (ask)" % (role, host, says))
+        if self.unmapped:
+            says = "unavailable (%s)" % self.unmapped
+        return ("role %s, machine %s: default main; %s; startup not held; mapping %s; "
+                "harness readiness unknown (ask)" % (role, host, self.link, says))
 
 
 def far(test, platform):
@@ -288,6 +359,7 @@ def far(test, platform):
                 'host = "far"\ntoken_file = "/var/lib/yard-worker/worker.token"\n', 0o640)
     for program in ("yard", "yardd"):
         machine.put("/usr/local/bin/" + program)
+    machine.put("/usr/bin/python3", mode=0o755)
     machine.running.add("dev.yard.worker" if mac else "yard-worker")
     return machine
 
@@ -529,6 +601,215 @@ class RoleMachineTests(unittest.TestCase):
         self.assertIn("sudo -u yard-role-alpha -H claude login", said)
         self.assertIn("pi: not installed", said)
         self.assertFalse([line for line in self.far.ran if line.endswith(" login")])
+
+    # ---- check
+
+    def check(self, *args, host="far"):
+        """Its exit code and lines; it changes neither machine."""
+        said, before = [], (self.home.snapshot(), self.far.snapshot())
+        code = COMMAND.main(["check", host, *args], self.call, said.append)
+        self.assertEqual((self.home.snapshot(), self.far.snapshot()), before)
+        return code, said
+
+    def added(self, platform="linux", roles=("alpha",)):
+        self.home, self.far = Home(self), far(self, platform)
+        code, said = self.add(roles=roles)
+        self.assertEqual(code, 0, said)
+
+    def test_check_passes_what_add_made_and_names_the_settings_file_in_use(self):
+        for platform, folder in (("linux", "/etc/yard"), ("darwin", "/Library/Yard/config")):
+            with self.subTest(platform=platform):
+                self.added(platform, ("alpha", "beta"))
+                code, said = self.check()
+                self.assertEqual(code, 0, "\n".join(said))
+                self.assertEqual([line for line in said if not line.startswith("ok ")], [])
+                for role in ("alpha", "beta"):
+                    self.assertIn("ok   %s settings file: its runner reads %s/target-role-%s.toml"
+                                  % (role, folder, role), said)
+                self.assertEqual({line.split()[1] for line in self.check("--role", "beta")[1]}, {"beta"})
+
+    def test_check_fails_on_a_second_settings_copy_and_names_the_file_in_use(self):
+        for platform, used, copy in (
+                ("linux", "/etc/yard/target-role-alpha.toml", "/etc/yard/role-alpha.toml"),
+                ("darwin", "/Library/Yard/config/target-role-alpha.toml", "/etc/yard/target-role-alpha.toml")):
+            with self.subTest(platform=platform):
+                self.added(platform)
+                self.far.put(copy, "")
+                code, said = self.check()
+                self.assertEqual(code, 1)
+                self.assertEqual([line for line in said if line.startswith("FAIL")], [
+                    "FAIL alpha second settings file: %s is another copy; its runner reads %s. Fix: on far: "
+                    "move what you need from it to %s, then `sudo rm %s`" % (copy, used, used, copy)])
+        # The service, not the guide, says which of two is in use.
+        self.added()
+        text = self.far.path("/etc/yard/target-role-alpha.toml").read_text()
+        self.far.put("/etc/yard/role-alpha.toml", text)
+        self.far.reads = "/etc/yard/role-alpha.toml"
+        said = "\n".join(self.check()[1])
+        self.assertIn("ok   alpha settings file: its runner reads /etc/yard/role-alpha.toml", said)
+        self.assertIn("/etc/yard/target-role-alpha.toml is another copy; its runner reads /etc/yard/role-alpha.toml",
+                      said)
+
+    def test_check_names_what_the_running_runner_reads_until_it_restarts(self):
+        old, new = "/etc/yard/target-role-alpha.toml", "/etc/yard/role-alpha.toml"
+        unit = "yard-target-role-runner@alpha"
+        self.added()
+        self.far.put(new, self.far.path(old).read_text())
+        self.far.loaded = new  # Edited and loaded again, and the runner not restarted.
+        said = self.check()[1]
+        self.assertIn("ok   alpha settings file: its runner reads " + old, said)
+        self.assertEqual([line for line in said if line.startswith("FAIL")], [
+            "FAIL alpha service change: its runner reads %s, but its service names %s for the next start. Fix: on "
+            "far: make %s name the settings file you want, then `sudo systemctl daemon-reload && sudo systemctl "
+            "restart %s`" % (old, new, unit, unit),
+            "FAIL alpha second settings file: %s is another copy; its runner reads %s. Fix: settle the service "
+            "change first, then run this again" % (new, old)])
+
+    def test_check_finds_a_mac_service_changed_or_disabled_for_the_next_boot(self):
+        label = "com.yard.target-role.alpha"
+        plist = "/Library/LaunchDaemons/%s.plist" % label
+        again = "`sudo launchctl bootout system/%s && sudo launchctl bootstrap system %s`" % (label, plist)
+        enable = "sudo launchctl enable system/" + label
+
+        def edit(old, new):
+            text = self.far.path(plist).read_text()
+            self.assertIn(old, text)
+            self.far.put(plist, text.replace(old, new))
+
+        def stopped():
+            self.far.disabled = '\t"%s" => true\n' % label
+            self.far.running.remove(label)
+        for name, arrange, reason, fix in (
+                ("edited", lambda: edit("target-role-alpha.toml", "role-alpha.toml"),
+                 "service change: its runner reads /Library/Yard/config/target-role-alpha.toml, but its service "
+                 "names /Library/Yard/config/role-alpha.toml for the next start",
+                 "on far: make %s name the settings file you want, then %s" % (plist, again)),
+                ("disabled", lambda: setattr(self.far, "disabled", '\t"%s" => disabled\n' % label),
+                 "runner: it is not started at boot", "on far: " + enable),
+                ("disabled in its file", lambda: edit("<dict>", "<dict><key>Disabled</key><true/>"),
+                 "runner: it is not started at boot", "on far: " + enable),
+                ("disabled and stopped", stopped, "runner: it does not run",
+                 "on far: %s && sudo launchctl bootstrap system %s" % (enable, plist))):
+            with self.subTest(name):
+                self.added("darwin")
+                arrange()
+                self.assertEqual([line for line in self.check()[1] if line.startswith("FAIL")],
+                                 ["FAIL alpha %s. Fix: %s" % (reason, fix)])
+        # What was enabled since is over the file's own key.
+        self.added("darwin")
+        edit("<dict>", "<dict><key>Disabled</key><true/>")
+        self.far.disabled = '\t"%s" => enabled\n' % label
+        self.assertEqual(self.check()[0], 0)
+
+    def test_check_asks_only_the_tool_yard_would_run_a_model_on(self):
+        self.added()
+        text = self.home.path("/etc/yard/yard.toml").read_text()
+        # Both serve claude-x, and yard takes the first by name. A provider is no model.
+        text = text.replace('model = ["claude-x", "openai/y"]',
+                            'model = [{ model = "claude-x", family = "a", provider = "openai/plan" }]', 1)
+        self.home.put("/etc/yard/yard.toml",
+                      text + '[harness.antigravity]\nprogram = "agy"\nmodels = ["gemini-", "claude-"]\n')
+        self.far.installed.add("agy")
+        self.far.signed_in = {"agy"}
+        self.assertEqual([line for line in self.check()[1] if " tool " in line],
+                         ["ok   alpha tool antigravity: signed in"])
+
+    def test_check_names_each_fault_and_its_repair(self):
+        settings, unit = "/etc/yard/target-role-alpha.toml", "yard-target-role-runner@alpha"
+        again = "python3 deploy/role-machine.py add far --role alpha --confirm"
+
+        def change(machine, name, old, new):
+            def do():
+                text = getattr(self, machine).path(name).read_text()
+                self.assertIn(old, text)
+                getattr(self, machine).put(name, text.replace(old, new))
+            return do
+
+        def config(old, new):
+            return change("home", "/etc/yard/yard.toml", old, new)
+
+        def unlink(name):
+            return lambda: self.far.path(name).unlink()
+
+        def activated():
+            config("[roles.alpha]", '[roles.alpha]\nactivations = true\ncharter = "charters/alpha.md"')()
+            self.home.refused.add("activations")
+        cases = {
+            "no mapping here": (lambda: self.home.put("/etc/yard/yard.toml", CONFIG),
+                                "mapping in yard's configuration", again),
+            "another uid here": (config("uid = ", "uid = 1"), "mapping in yard's configuration", "set uid = "),
+            "yard refuses it": (lambda: setattr(self.home, "unmapped", "identity (enforce) is off"),
+                                "yard refuses it: identity (enforce) is off", "yard config reload"),
+            "no mapping there": (unlink("/etc/yard/target-role-alpha.json"), "account and mapping on far", again),
+            "account changed": (lambda: self.far.refused.add("account"), "the home is not private",
+                                "provision-role.py --check /etc/yard/target-role-alpha.json"),
+            "another policy approved": (
+                lambda: self.home.put("/etc/yard/role-policy/alpha/system.md", "New.\n"),
+                "does not name the approved policy", "--install-policy /etc/yard/target-role-alpha.json"),
+            "policy not there": (unlink("/etc/yard/target-policy-alpha/%s/system.md" % DIGEST_ALPHA),
+                                 "is not installed", "--install-policy /etc/yard/target-role-alpha.json"),
+            "runner stopped": (lambda: self.far.running.remove(unit), "runner: it does not run",
+                               "sudo systemctl restart " + unit),
+            "runner deaf": (unlink(ROOT.Places("linux", "alpha").socket), "does not listen",
+                            "sudo systemctl restart " + unit),
+            "settings disagree": (change("far", settings, 'account = "yard-role-alpha"', 'account = "other"'),
+                                  "reads %s, which does not agree" % settings,
+                                  '[role.target] account = "yard-role-alpha"'),
+            "another peer": (change("far", settings, 'user = "800"', 'user = "1000"'),
+                             "reads %s, which does not agree" % settings, 'set [role] user = "800" in it'),
+            "unit edited": (lambda: setattr(self.far, "edited", "yes"), "edited and not loaded again",
+                            "sudo systemctl daemon-reload && sudo systemctl restart " + unit),
+            "check not executable": (lambda: self.far.path("/usr/bin/python3").chmod(0o644),
+                                     "activation check: the role cannot run /usr/bin/python3",
+                                     "sudo chmod a+rx /usr/bin/python3"),
+            "check not readable": (lambda: next(self.far.root.rglob("eval/canary.py")).chmod(0o600),
+                                   "activation check: the role cannot read /etc/yard/role-check/",
+                                   "sudo chmod a+r /etc/yard/role-check/"),
+            "settings missing": (unlink(settings), "%s, which is not there" % settings, again),
+            "no activation check": (change("far", settings, "activation_check", "no_check"),
+                                    "activation check: none is set", "set activation_check under [role.target]"),
+            "worker stopped": (lambda: self.far.running.remove("yard-worker"), "no worker runs there",
+                               "sudo systemctl restart yard-worker"),
+            "another host's worker": (change("far", "/etc/yard/worker.toml", '"far"', '"other"'),
+                                      'the worker there is host "other"', 'set host = "far"'),
+            "worker not in the group": (self.leave_group, "not in the role's group",
+                                        "--install-service /etc/yard/target-role-alpha.json"),
+            "no link": (lambda: setattr(self.home, "link", "unreachable"), "yardd has no link",
+                        "sudo systemctl restart yard-worker"),
+            "activations": (activated, "yardd cannot write /etc/yard",
+                            "sudo install -d -o yard -g yard -m 0750 /etc/yard/charters/.activations"),
+            "tool missing": (lambda: self.far.installed.remove("pi"), "tool pi: not installed", "install pi in"),
+            "not signed in": (self.signed_out, "tool claude: not signed in",
+                              "sudo -u yard-role-alpha -H claude login"),
+        }
+        for name, (arrange, reason, fix) in cases.items():
+            with self.subTest(name):
+                self.added()
+                arrange()
+                code, said = self.check()
+                if name == "no mapping here":  # Nothing says the role belongs there but the administrator.
+                    self.assertIn("no role has an account on far", said[0])
+                    code, said = self.check("--role", "alpha")
+                self.assertEqual(code, 1)
+                failed = [line for line in said if line.startswith("FAIL")]
+                self.assertTrue([line for line in failed if reason in line.split(". Fix: ")[0]
+                                 and fix in line.split(". Fix: ")[1]], "\n".join(said))
+
+    def leave_group(self):
+        self.far.group("yard-role-alpha").gr_mem.clear()
+
+    def signed_out(self):
+        self.far.signed_in = set()
+
+    def test_check_still_looks_here_when_the_other_machine_cannot_be_reached(self):
+        self.added()
+        def call(there, call):
+            return {"error": "ssh far failed: no route"} if there else self.call(there, call)
+        said = []
+        self.assertEqual(COMMAND.main(["check", "far"], call, said.append), 1)
+        self.assertIn("FAIL alpha machine far: it could not be looked at: ssh far failed: no route", said[0])
+        self.assertTrue(any(line.startswith("ok   alpha worker link") for line in said), said)
+        self.assertTrue(any(line.startswith("ok   alpha policy digest") for line in said), said)
 
 
 # A `yard` whose activations end at once. It notes the briefs its config names

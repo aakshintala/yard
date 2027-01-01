@@ -8,6 +8,8 @@ Extends roles.md section 7.
 Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
 Ticket t-3484 adds `deploy/role-machine.py add`, one administrator command for both machines (section 4); it is tested against fake machines, and its first run on a real Linux host and a real Mac is outstanding.
+Ticket t-3485 adds `deploy/role-machine.py check`, which reports what a role's setup on a machine lacks and changes nothing (section 4); it too is tested against fake machines only.
+Ticket t-3486 adds `deploy/role-machine.py remove`, which takes that setup away again (section 4); it too is tested against fake machines only, and its first run on a real Linux host and a real Mac is outstanding.
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
@@ -147,6 +149,8 @@ As built (t-3254):
 
 - The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, written by `deploy/role-machine.py add` from what it set up on that host (section 4).
   A role never sets it.
+  `deploy/role-machine.py check` compares it with the protected mapping on that host, and its `policy_digest` with the approved policy and the bundle installed there.
+  `deploy/role-machine.py remove` takes it out again.
 - A start is held, with the reason, when the host has no mapping, identity enforcement is off, the mapping changed after the run's route was saved, the host has no live link, or the relay cannot be opened, which includes a runner socket owned by another uid.
   It is tried again at later ticks.
   It never runs on yardd's own machine instead.
@@ -227,6 +231,39 @@ As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role
 - It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
 - It does not place the role: `yard role host` and `yard role move` do that, as before.
 
+As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells the administrator whether that setup still agrees.
+
+- It reaches the other machine as `add` does and changes nothing on either.
+  For that reason it asks `yard doctor` only for the role's line, since the full doctor writes a probe file.
+- It prints one line for each needed thing, `ok` or `FAIL` with the repair, goes on after a failure, and exits 1 when any failed.
+  When the other machine cannot be reached it says so and still checks yardd's side.
+- It covers the mapping on both sides, the account, the policy digest, the runner, the worker and its link, `.activations`, the activation check, and each tool and its sign-in.
+- Whether yard accepts the mapping, and whether the worker is connected, are yard's own answers, so those rules stay in one place.
+- It names the one settings file the runner reads, taken from the running process and not from where the guide says it should be.
+  The service manager's word is used only for a runner that is not running: a unit can be edited or loaded again while the process keeps its old file.
+  Such a change waiting for a restart is its own failure, and no copy is called disposable until it is settled.
+  Any other copy of that role's settings in a place the guide names is a failure: an administrator once edited a copy the service does not read, and nothing said so.
+- Repairs are printed, never made, and it signs in to nothing.
+
+As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete-files]` takes the setup away again.
+
+- Without `--confirm` it makes every check, prints what it would do and changes nothing.
+- It refuses, naming each, while yard's store has on that machine a queued or running session of the role, a helper, a placed thread, an unfinished move or a lost job not accounted for, or when the machine is the role's default.
+  It asks `yard role show <role> --host <host>` on yardd's machine; no clear answer is a refusal too.
+- An account `add` did not make is refused, as `add` refuses to adopt one.
+- The mapping leaves yard's configuration first, so yardd stops using the account before its runner stops.
+  A failed `yard config check` or `yard config reload` puts the file back, and so does work that came in before the reload.
+- Then, on the other machine: the runner is stopped and not started at boot, the tools' sign-in files are removed as the role's own account, and the mapping, settings, policy and socket folder are removed.
+  It stops if the account still runs a process, or if a tool still says it is signed in.
+  Sessions outlive their runner on Linux, so the process check is what shows none is left.
+- The account and the rest of its home are kept, and it says so, unless `--delete-files` is given.
+  `add` refuses a role whose account was kept this way, because its files were not made by that setup; `--delete-files` may be given later to clear them.
+- The worker leaves the role's group and is then restarted, since a running process keeps the groups it started with.
+  The account and group are deleted only after that, because the system may give the group's number to another group.
+  The note records the restart as due before the membership changes, so an interrupted removal still makes it.
+- Each step can be repeated, and its own note on that machine goes last, so the same command finishes an interrupted removal.
+- The tool check and canaries every role there shares stay, and so does the Linux unit template.
+
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
 This design provides no setting that enables that option.
@@ -238,6 +275,11 @@ A queued message remains durably on the board with delivery state `waiting for m
 It has not been delivered to a model.
 There is no automatic wake, timed migration or launch on yardd's host.
 A missing runner or failed preflight shows `blocked` with its exact remedy, not running.
+A remote start held over five minutes raises one `[alerts] host` alert per role, machine and cause, naming the role, machine, reason, waiting-run count and one repair command or guide section.
+The startup-failure alert also quotes the last startup error.
+An existing activation-check alert is not duplicated; when a host-down alert is open its thread lists the roles waiting there instead.
+The alert stays open without repetition while the fault persists and resolves when the role starts there or no runs wait.
+Starts on yardd's machine retain their existing behaviour.
 
 Mid-session link loss shows `machine unreachable; session state unknown`, not success, failure or a new activation.
 The existing supervisor may keep running and keep files/logs locally.
@@ -318,6 +360,7 @@ Read APIs return role default, saved override, effective host/account label, gen
 Role-wide `placements` includes only threads with a queued/running activation or a pending move.
 Look these up from current work using its indexes, not by scanning historical placements.
 An idle thread retains its saved override in `thread_machines`.
+`yard role show <role> --host <host>` lists the idle placements on that one machine too.
 Host members use the running and per-role queued indexes; status reads members once per host.
 Human role, session and status commands print words, not machine JSON: sessions name selected host, actual host and state (no machine words for a job reader); status names each role, activation and state, and each helper job and state, omitting empty member lists.
 
@@ -334,6 +377,7 @@ Human role, session and status commands print words, not machine JSON: sessions 
 | Start/stop/resume | `yard activation start` uses saved placement or default and prints it; stop prints the immutable route; `yard activation resume --host <host>` clears that host's startup hold only |
 
 The app's Mac and iPhone views and CLI must agree on these states.
+For a held remote start, the thread's activity shows the same role, machine and reason as the alert's first line instead of a bare waiting or blocked state.
 No new console screen or mock is needed in this design; the build ticket must update console-api.md and the existing app surfaces before exposing remote placement.
 No account uid, socket path, key or token is exposed in these public labels.
 

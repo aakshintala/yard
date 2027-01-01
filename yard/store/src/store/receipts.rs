@@ -2,6 +2,7 @@
 //! check of a tree, by a command, on a host, which answers the next check of
 //! the same five values within the repo's `receipt_days`.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rusqlite::{OptionalExtension, params};
@@ -119,14 +120,13 @@ impl Store {
         Ok(hosts)
     }
 
-    /// Every host a host check of any ticket made a checkout on, as
-    /// [`Store::check_hosts`] reads them.
+    /// The hosts that may still hold a checkout a host check of any ticket
+    /// made: those [`Store::check_hosts`] reads, less each ticket's host an
+    /// `after_merge.check_worktree_removed` names.
     pub fn all_check_hosts(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT json_extract(payload, '$.host')
-               FROM events INDEXED BY events_check_worktrees
-               WHERE name = 'host_check.worktree_made'
-             UNION SELECT host FROM check_receipts ORDER BY 1",
+            "SELECT DISTINCT host FROM check_worktrees_left INDEXED BY check_worktrees_left_made
+             WHERE made = 1 ORDER BY host",
         )?;
         let hosts = statement
             .query_map([], |row| row.get(0))?
@@ -138,52 +138,99 @@ impl Store {
     /// [`Store::check_hosts`] reads them and no `after_merge.check_worktree_removed`
     /// for `host` says are gone, oldest first, each with its repo.
     pub fn closed_checked_on(&self, host: &str) -> Result<Vec<(TicketId, String)>, StoreError> {
+        self.closed_left_on(host, true)
+    }
+
+    /// The closed tickets of `repos` that ran a check job and that no
+    /// `after_merge.check_worktree_removed` for `host` covers, oldest first,
+    /// each with its repo, those of [`Store::closed_checked_on`] left out: a
+    /// ticket from before `host_check.worktree_made`, whose host check may
+    /// have left a checkout on `host` with no receipt to show it (t-1065).
+    /// `repos` are those whose `host_checks` name `host` now. They are
+    /// written down, and one repo's tickets are gone through once, when it
+    /// first appears.
+    pub fn closed_with_check_jobs_unswept_on(
+        &self,
+        host: &str,
+        repos: &[&str],
+    ) -> Result<Vec<(TicketId, String)>, StoreError> {
+        self.watch_check_repos(host, repos)?;
+        self.closed_left_on(host, false)
+    }
+
+    fn closed_left_on(
+        &self,
+        host: &str,
+        made: bool,
+    ) -> Result<Vec<(TicketId, String)>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT tickets.id, tickets.repo FROM tickets
-             WHERE tickets.state = 'closed' AND NOT EXISTS (
-               SELECT 1 FROM events WHERE events.ticket_id = tickets.id
-                 AND events.name = 'after_merge.check_worktree_removed'
-                 AND json_extract(events.payload, '$.host') = ?1) AND (
-               EXISTS (SELECT 1 FROM events WHERE events.ticket_id = tickets.id
-                 AND events.name = 'host_check.worktree_made'
-                 AND json_extract(events.payload, '$.host') = ?1)
-               OR EXISTS (SELECT 1 FROM check_receipts
-                 JOIN jobs ON jobs.id = check_receipts.job
-                 JOIN runs ON runs.id = jobs.run_id
-                 WHERE runs.ticket_id = tickets.id AND check_receipts.host = ?1))
-             ORDER BY tickets.id",
+            "SELECT tickets.id, tickets.repo FROM check_worktrees_left AS left_on
+             CROSS JOIN tickets ON tickets.id = left_on.ticket
+             WHERE left_on.host = ?1 AND left_on.made = ?2 AND tickets.state = 'closed'
+             ORDER BY left_on.ticket",
         )?;
         let tickets = statement
-            .query_map([host], |row| Ok((TicketId(row.get(0)?), row.get(1)?)))?
+            .query_map(params![host, made], |row| {
+                Ok((TicketId(row.get(0)?), row.get(1)?))
+            })?
             .collect::<Result<_, _>>()?;
         Ok(tickets)
     }
 
-    /// The closed tickets that ran a check job and that no
-    /// `after_merge.check_worktree_removed` for `host` covers, oldest first,
-    /// each with its repo: a ticket from before `host_check.worktree_made`,
-    /// whose host check may have left a checkout on `host` with no receipt
-    /// to show it (t-1065).
-    pub fn closed_with_check_jobs_unswept_on(
-        &self,
-        host: &str,
-    ) -> Result<Vec<(TicketId, String)>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT tickets.id, tickets.repo FROM tickets
-             WHERE tickets.state = 'closed'
-               AND NOT EXISTS (
-                 SELECT 1 FROM events WHERE events.ticket_id = tickets.id
-                   AND events.name = 'after_merge.check_worktree_removed'
-                   AND json_extract(events.payload, '$.host') = ?1)
-               AND EXISTS (
-                 SELECT 1 FROM jobs JOIN runs ON runs.id = jobs.run_id
-                 WHERE runs.ticket_id = tickets.id AND jobs.kind = 'check')
-             ORDER BY tickets.id",
-        )?;
-        let tickets = statement
-            .query_map([host], |row| Ok((TicketId(row.get(0)?), row.get(1)?)))?
+    /// Make `repos` the ones watched for `host`; writes nothing when they
+    /// already are.
+    fn watch_check_repos(&self, host: &str, repos: &[&str]) -> Result<(), StoreError> {
+        let wanted: BTreeSet<&str> = repos.iter().copied().collect();
+        let watched: BTreeSet<String> = self
+            .conn
+            .prepare("SELECT repo FROM check_sweep_repos WHERE host = ?1")?
+            .query_map([host], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        Ok(tickets)
+        if watched
+            .iter()
+            .map(String::as_str)
+            .eq(wanted.iter().copied())
+        {
+            return Ok(());
+        }
+        self.joined(|| {
+            for repo in watched
+                .iter()
+                .filter(|repo| !wanted.contains(repo.as_str()))
+            {
+                self.conn.execute(
+                    "DELETE FROM check_sweep_repos WHERE host = ?1 AND repo = ?2",
+                    [host, repo],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM check_worktrees_left WHERE host = ?1 AND made = 0
+                       AND ticket IN (SELECT id FROM tickets WHERE repo = ?2)",
+                    [host, repo],
+                )?;
+            }
+            for repo in wanted.iter().filter(|repo| !watched.contains(**repo)) {
+                // Another connection may have added it since the read above.
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO check_sweep_repos (host, repo) VALUES (?1, ?2)",
+                    [host, repo],
+                )?;
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO check_worktrees_left (host, made, ticket)
+                     SELECT ?1, 0, tickets.id FROM tickets
+                     WHERE tickets.repo = ?2
+                       AND EXISTS (SELECT 1 FROM jobs JOIN runs ON runs.id = jobs.run_id
+                         WHERE runs.ticket_id = tickets.id AND jobs.kind = 'check')
+                       AND NOT EXISTS (SELECT 1 FROM check_worktrees_left AS made
+                         WHERE made.host = ?1 AND made.made = 1 AND made.ticket = tickets.id)
+                       AND NOT EXISTS (SELECT 1 FROM events
+                         WHERE events.ticket_id = tickets.id
+                           AND events.name = 'after_merge.check_worktree_removed'
+                           AND json_extract(events.payload, '$.host') = ?1)",
+                    [host, repo],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Delete the receipts `ticket`'s checks wrote, and return how many.
@@ -361,7 +408,9 @@ mod tests {
         }
         // A check job with no receipt and no event is a legacy candidate;
         // a ticket that ran none is not; `made_hosts` reads events only.
-        let legacy = store.closed_with_check_jobs_unswept_on("mac").unwrap();
+        let legacy = store
+            .closed_with_check_jobs_unswept_on("mac", &["example/widgets"])
+            .unwrap();
         assert_eq!(legacy, [(old, "example/widgets".to_string())]);
         assert!(store.made_hosts(old).unwrap().is_empty());
         assert_eq!(store.made_hosts(made).unwrap(), ["mac"]);
@@ -378,11 +427,40 @@ mod tests {
         }
         assert!(
             store
-                .closed_with_check_jobs_unswept_on("mac")
+                .closed_with_check_jobs_unswept_on("mac", &["example/widgets"])
                 .unwrap()
                 .is_empty()
         );
         assert!(store.closed_checked_on("mac").unwrap().is_empty());
+    }
+
+    /// A repo that starts or stops naming a host changes which old check jobs
+    /// the host is swept for, as does a receipt forgotten.
+    #[test]
+    fn the_sweep_lists_follow_the_repos_that_name_the_host_and_forgotten_receipts() {
+        let (store, _) = store();
+        let old = ticket(&store, "Old", &[]).id;
+        check_job(&store, old);
+        store.close_ticket(old).unwrap();
+        let unswept = |repos: &[&str]| -> Vec<TicketId> {
+            let found = store.closed_with_check_jobs_unswept_on("mac", repos);
+            found.unwrap().into_iter().map(|row| row.0).collect()
+        };
+        assert!(unswept(&[]).is_empty());
+        assert_eq!(unswept(&["example/widgets"]), [old]);
+        assert!(unswept(&["example/other"]).is_empty());
+        assert_eq!(unswept(&["example/widgets"]), [old]);
+
+        let job = check_job(&store, old);
+        store.write_receipt(&key("mac"), job).unwrap();
+        assert!(unswept(&["example/widgets"]).is_empty());
+        assert_eq!(store.closed_checked_on("mac").unwrap().len(), 1);
+        store
+            .conn
+            .execute("DELETE FROM check_receipts", [])
+            .unwrap();
+        assert!(store.closed_checked_on("mac").unwrap().is_empty());
+        assert_eq!(unswept(&["example/widgets"]), [old]);
     }
 
     /// The dispatcher asks on every tick, so the cost is the checkouts made,
