@@ -142,6 +142,147 @@ fn a_find_clones_main_and_not_the_work_in_progress() {
 }
 
 #[test]
+fn public_copies_are_reused_refreshed_and_published_atomically() {
+    let origin = Scratch::new().unwrap();
+    let home = Scratch::new().unwrap();
+    let outside = Scratch::new().unwrap();
+    let commit = |text: &str| {
+        std::fs::write(origin.0.join("a"), text).unwrap();
+        git(&origin.0, &["add", "a"]).unwrap();
+        git(
+            &origin.0,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t",
+                "commit",
+                "-qm",
+                text,
+            ],
+        )
+        .unwrap();
+    };
+    git(&origin.0, &["init", "-q", "-b", "trunk"]).unwrap();
+    commit("one");
+    let known = Known {
+        name: "o/r".into(),
+        base: "trunk".into(),
+        clone: outside.0.join("missing"),
+    };
+    let url = origin.0.to_str().unwrap();
+    let select = || {
+        source_with(
+            &outside.0,
+            Some("o/r"),
+            std::slice::from_ref(&known),
+            &|k| public_copy(k, &home.0, url),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    std::thread::scope(|scope| {
+        let a = scope.spawn(select);
+        let b = scope.spawn(select);
+        for source in [a.join().unwrap(), b.join().unwrap()] {
+            let (snapshot, _) = source.at_main().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(snapshot.0.join("a")).unwrap(),
+                "one"
+            );
+        }
+    });
+    assert_eq!(
+        std::fs::read_dir(home.0.join("clones/o")).unwrap().count(),
+        1
+    );
+    commit("two");
+    let source = select();
+    let (snapshot, _) = source.at_main().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(snapshot.0.join("a")).unwrap(),
+        "two"
+    );
+}
+
+#[test]
+fn failed_or_unserved_repository_never_leaves_a_copy() {
+    let home = Scratch::new().unwrap();
+    let outside = Scratch::new().unwrap();
+    let known = Known {
+        name: "o/r".into(),
+        base: "main".into(),
+        clone: outside.0.join("missing"),
+    };
+    let copy = |k: &Known| public_copy(k, &home.0, "/missing/repository");
+    let error = source_with(&outside.0, Some("o/r"), std::slice::from_ref(&known), &copy)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("Check the network") && error.contains("private"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_dir(home.0.join("clones/o")).unwrap().count(),
+        0
+    );
+    let error = source_with(&outside.0, Some("other/repo"), &[known], &|_| {
+        panic!("unserved repo was cloned")
+    })
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(error.contains("not served"), "{error}");
+}
+
+#[test]
+fn public_clone_never_invokes_inherited_askpass() {
+    const CHILD: &str = "YARD_TEST_PUBLIC_ASKPASS_HOME";
+    // hermetic: the child has its own PATH and askpass, leaving other tests untouched
+    if let Some(home) = std::env::var_os(CHILD) {
+        let known = Known {
+            name: "o/r".into(),
+            base: "main".into(),
+            clone: PathBuf::new(),
+        };
+        assert!(public_copy(&known, Path::new(&home), "https://example.invalid/o/r").is_err());
+        return;
+    }
+    let dir = Scratch::new().unwrap();
+    let real_git = Process::new("which").arg("git").output().unwrap();
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout).unwrap();
+    let wrapper = dir.0.join("git");
+    std::fs::write(&wrapper, format!(
+        "#!/bin/sh\nprintf 'protocol=https\\nhost=example.invalid\\n\\n' | '{}' -c credential.helper= -c core.askPass= credential fill\nexit 1\n",
+        real_git.trim()
+    )).unwrap();
+    let askpass = dir.0.join("askpass");
+    let marker = dir.0.join("invoked");
+    std::fs::write(
+        &askpass,
+        format!(
+            "#!/bin/sh\necho invoked > '{}'\necho secret\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    for path in [&wrapper, &askpass] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = crate::testing::command(std::env::current_exe().unwrap())
+        .arg("public_clone_never_invokes_inherited_askpass")
+        .env(CHILD, &dir.0)
+        .env("PATH", &dir.0)
+        .env("GIT_ASKPASS", &askpass)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!marker.exists(), "the clone invoked inherited askpass");
+}
+
+#[test]
 fn a_use_is_recorded_listed_to_its_asker_and_marked_when_its_source_is_read() {
     let store = Store::in_memory(std::sync::Arc::new(
         crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1000)),
