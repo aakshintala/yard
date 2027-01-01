@@ -133,6 +133,21 @@ class SignInTests(unittest.TestCase):
             self.assertIn(line, said)
             self.assertEqual(got, code)
 
+    def test_a_shared_file_that_names_no_day_is_reported_and_replaced(self):
+        self.added()
+        for broken in ("CLAUDE_CODE_OAUTH_TOKEN=old\n",
+                       "CLAUDE_CODE_OAUTH_TOKEN=old\nYARD_CLAUDE_SIGN_IN_MADE=2027-02-30\n"):
+            with self.subTest(broken):
+                self.far.put(str(self.shared())[len(str(self.far.root)):], broken, 0o600)
+                got, told = self.check()
+                self.assertEqual(got, 1)
+                self.assertIn("FAIL machine Claude sign-in of far: the shared sign-in names no day. "
+                              "Fix: python3 deploy/role-machine.py sign-in far", told)
+                code, said = self.sign_in(FIRST)
+                self.assertEqual(code, 0, said)
+                self.assertIn(FIRST, self.shared().read_text())
+                self.assertIn(FIRST, self.file("alpha").read_text())
+
     def test_remove_deletes_the_roles_copy_and_leaves_the_others(self):
         self.added(roles=("alpha", "beta"))
         self.sign_in(FIRST)

@@ -822,14 +822,18 @@ def sign_in(machine, token):
 
 
 def sign_in_age(machine):
-    """The day the shared sign-in was made and its age in days, never the token."""
+    """The day the shared sign-in was made and its age in days, never the token.
+    A file that names no day says so: `sign-in` must still be able to replace it."""
     path = machine.path(Places(machine.platform).sign_in)
     if not path.exists():
         return None
-    made = re.search(r"(?m)^%s=(\d{4}-\d\d-\d\d)$" % MADE, path.read_text())
-    if not made:
-        raise Refused("the shared sign-in names no day; run `sign-in` again")
-    day = datetime.date(*map(int, made.group(1).split("-")))
+    try:
+        made = re.search(r"(?m)^%s=(\d{4}-\d\d-\d\d)$" % MADE, path.read_text())
+        day = datetime.date(*map(int, made.group(1).split("-"))) if made else None
+    except ValueError:
+        day = None
+    if not day:
+        return dict(made=None)
     return dict(made=made.group(1), days=(machine.today() - day).days)
 
 

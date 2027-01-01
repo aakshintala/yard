@@ -477,6 +477,8 @@ class Check(Command):
                                "set that right, then run this again")
         if shared is None:
             return self.result("machine", what, note="none is shared; each role there has its own")
+        if shared["made"] is None:
+            return self.result("machine", what, "the shared sign-in names no day", self.sign_in_command)
         left = GOOD_FOR - shared["days"]
         note = "made %s, %d days ago" % (shared["made"], shared["days"])
         if left <= 0:
@@ -687,8 +689,10 @@ class SignIn(Command):
         if self.host == self.main.get("service", {}).get("host"):
             raise Stop("%s is yardd's own machine; its roles sign in there themselves" % self.host)
         shared = self.ask(True, "sign_in_age")  # It is reached before the token is asked for.
-        self.say("The roles on %s share %s." % (self.host, "no Claude sign-in yet" if shared is None else
-                                                "one made %s, which this replaces" % shared["made"]))
+        now = ("no Claude sign-in yet" if shared is None else
+               "one that names no day, which this replaces" if shared["made"] is None else
+               "one made %s, which this replaces" % shared["made"])
+        self.say("The roles on %s share %s." % (self.host, now))
 
     def token(self):
         try:
