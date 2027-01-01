@@ -1147,26 +1147,3 @@ fn a_lane_tokens_host_label_never_marks() {
         );
     }
 }
-
-/// Here yardd is built as it ships, without `cfg(test)`, so this sees the
-/// switch that keeps renting off (machines.md section 7).
-#[test]
-fn renting_commands_say_it_is_not_ready_in_the_shipped_yardd() {
-    let world = two_hosts("rent-off", |text| text);
-    for verb in ["rent", "sleep", "delete"] {
-        let args = ["yard", "--config", "c", "host", verb, "far-host"];
-        let request = Request {
-            command: Cli::try_parse_from(args).unwrap().command,
-            stdin: String::new(),
-            token: None,
-        };
-        match world.server().answer(&request) {
-            Response::Error(error) => assert_eq!(
-                error.to_string(),
-                "Renting machines isn't ready yet",
-                "{verb}"
-            ),
-            other => panic!("{verb}: {other:?}"),
-        }
-    }
-}

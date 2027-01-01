@@ -107,6 +107,9 @@ screens! {
     Session: session,
     Setting: setting,
     Settings: settings,
+    SkillSelections: skill_selections,
+    SkillText: skill_text,
+    SkillsSettings: skills_settings,
     Sheet: sheet,
     Shelf: shelf,
     Stub: stub,
@@ -176,7 +179,10 @@ pub(crate) mod rich;
 mod rounds;
 mod row_text;
 pub(crate) mod signin;
+mod skill_selections;
+mod skill_text;
 mod skills;
+mod skills_settings;
 pub(crate) mod split;
 mod system_fuel;
 mod system_glance;

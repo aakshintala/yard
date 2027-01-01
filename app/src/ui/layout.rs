@@ -190,7 +190,13 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     system_panel::layer(st, &k, cx, &mut layer);
     thread::subscribers::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
-    pages::layer(st, &k, cx.window_size(), &mut layer);
+    pages::layer(
+        st,
+        &k,
+        cx.window_size(),
+        [top, right, bottom, left],
+        &mut layer,
+    );
     rune_kit::root(body, layer)
 }
 
@@ -354,8 +360,9 @@ fn wide(
             };
             draw(st, s, k, i > 0, &own)
         }
-        (Some(s @ Screen::Settings(_)), Some(i)) => {
-            // "Theme" picks its control by the card it is drawn in; no side card shows beside it.
+        (Some(s @ (Screen::Settings(_) | Screen::SkillSelections(_))), Some(i)) => {
+            // "Theme" and a skill's choices pick their control by the card they are drawn in; no
+            // side card shows beside it.
             let own = Device {
                 pane: [width - left - CARD_GAP, device.pane[1]],
                 ..main_device

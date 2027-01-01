@@ -4,7 +4,7 @@
 //! Edit it for: parsing, refusing, reading and setting or clearing external
 //! holds from the command line.
 
-use super::{HoldArgs, named_holds, running, show};
+use super::{HoldArgs, held_until_reply, named_holds, running, show};
 use crate::cli::{CliError, Output};
 use crate::config::Config;
 use crate::ports::github::{ExternalState, GitHub};
@@ -132,5 +132,10 @@ pub(crate) fn hold_external(
     store
         .hold_with_external(id, &holds, &read, args.why.as_deref())
         .map_err(taken)?;
-    show(store, id)
+    Ok(held_until_reply(
+        store,
+        id,
+        args.until.as_deref(),
+        show(store, id)?,
+    ))
 }

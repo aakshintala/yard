@@ -1,0 +1,4 @@
+{
+  "name": "diagnose",
+  "text": "# Diagnose\n\nFind the cause before you change any code.\n\n## Steps\n\n1. Make the failure happen again.\n2. Write down **one** guess at a time.\n3. Test it with `cargo test`.\n"
+}

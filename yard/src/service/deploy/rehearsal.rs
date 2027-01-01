@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::config_check::reading;
 use crate::config::Live;
 use crate::ports::job_runner::live::kill_tree;
+use crate::service::rehearse::progress::{CEILING_FACTOR, Over, Patience, tree};
 use crate::service::rehearse::{self, Backup};
 
 /// Runs the rehearsal of the `yardd` at the path until it ends or the flag
@@ -42,8 +43,10 @@ const NICE: libc::c_int = 19;
 
 /// How long each part may take.
 struct Limits {
-    /// From the command's start until it and all it started are killed. The
-    /// command ends itself a little sooner, so this is for one that hangs.
+    /// How long the command may go without moving before it and all it started
+    /// are killed: no process of it came or went, or used the processor. The
+    /// command ends itself a little sooner, so this is for one that hangs. Its
+    /// ceiling on the clock is [`CEILING_FACTOR`] times this, however it moves.
     whole: Duration,
     /// From a stop, which tells the command to end, until it is killed.
     ending: Duration,
@@ -277,11 +280,11 @@ fn once(yardd: &Path, config: &Path, limits: &Limits, cancelled: &AtomicBool) ->
     if cancelled.load(Ordering::Acquire) {
         return State::Stopped;
     }
-    let began = Instant::now();
     let mut child = match spawn(yardd, config) {
         Ok(child) => child,
         Err(error) => return State::no_answer(format!("it did not start: {error}")),
     };
+    let mut patience = Patience::new(limits.whole, Instant::now());
     let (out, err) = (reading(child.stdout.take()), reading(child.stderr.take()));
     let mut told: Option<Instant> = None;
     let status = loop {
@@ -293,18 +296,31 @@ fn once(yardd: &Path, config: &Path, limits: &Limits, cancelled: &AtomicBool) ->
                 return State::no_answer(format!("it could not be waited for: {error}"));
             }
         }
-        let late = began.elapsed() >= limits.whole;
-        if late || told.is_some_and(|at| at.elapsed() >= limits.ending) {
+        let over = patience.over(Instant::now(), || tree(child.id() as i32, true));
+        if over.is_some() || told.is_some_and(|at| at.elapsed() >= limits.ending) {
             kill(&mut child);
             if cancelled.load(Ordering::Acquire) {
                 return State::Stopped;
             }
-            let limit = limits.whole.as_secs();
+            let whole = limits.whole.as_secs();
+            let detail = match over {
+                Some(Over::Stalled) => {
+                    format!(
+                        "it made no progress for {whole} s, so it and all it started were killed"
+                    )
+                }
+                Some(Over::TooLong) => format!(
+                    "it still ran after {} s, so it and all it started were killed",
+                    (limits.whole * CEILING_FACTOR).as_secs()
+                ),
+                None => format!(
+                    "it still ran {} s after its stop, so it and all it started were killed",
+                    limits.ending.as_secs()
+                ),
+            };
             return State::Failed {
                 reason: "timed-out".to_string(),
-                detail: format!(
-                    "it still ran after {limit} s, so it and all it started were killed"
-                ),
+                detail,
                 measured: None,
             };
         }

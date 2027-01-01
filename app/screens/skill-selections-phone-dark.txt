@@ -1,0 +1,34 @@
+skill-selections "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "Chief" 68 14 306 21 bg=#000000 ink=#e0e0e0
+skill-search "" 16 52 358 28 bg=#000000 ink=#c0c0c0
+skill-list "" 0 84 390 694 bg=#000000 ink=#e0e0e0
+- "2 on · adds about 0 tokens" 0 84 390 42 bg=#000000 ink=#e0e0e0
+- "code-review" 32 142 77 20 bg=#000000 ink=#e0e0e0
+- "Read" 315 142 31 20 bg=#000000 ink=#e0e0e0
+- "Review a change against the repo's standards and its ticket." 32 174 326 12 bg=#000000 ink=#e0e0e0
+- "Off" 73 200 19 13 bg=#202020 ink=#e0e0e0
+- "When useful" 145 200 77 13 bg=#000000 ink=#e0e0e0
+- "Always" 263 200 44 13 bg=#202020 ink=#e0e0e0
+- "diagnose" 32 247 56 20 bg=#000000 ink=#e0e0e0
+- "Read" 315 247 31 20 bg=#000000 ink=#e0e0e0
+- "Find a bug's cause before changing code." 32 279 326 12 bg=#000000 ink=#e0e0e0
+- "Off" 73 305 19 13 bg=#000000 ink=#e0e0e0
+- "When useful" 145 305 77 13 bg=#202020 ink=#e0e0e0
+- "Always" 263 305 44 13 bg=#202020 ink=#e0e0e0
+- "retired" 32 352 40 20 bg=#000000 ink=#e0e0e0
+- "Not in the collection" 32 384 326 12 bg=#000000 ink=#e0e0e0
+- "Off" 56 410 19 13 bg=#202020 ink=#e0e0e0
+- "Always" 112 410 44 13 bg=#000000 ink=#e0e0e0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-recent "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Recent, 4 need you"
+bar-recent-icon "" 139 791 22 22 bg=#000000 ink=#e0e0e0
+bar-recent-count "" 161 785 16 16 bg=#202020 ink=#e0a060
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Recent" 132 813 36 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

@@ -160,7 +160,9 @@ then = { park = "owner" }
 A hold is not a park or a conductor wait.
 A ticket carries a set of holds and is ready when the set is empty and no edge blocks it: at most one date hold, at most one sighting hold, and any number of issue holds.
 Each is set with `yard ticket hold <ticket> --until <YYYY-MM-DD>`, `--sighting` or `--issue <n>`.
-A start hold takes `--why <text>`, one line of at most 200 bytes, which the store keeps with the hold; an external hold set with `--external` in the same command keeps it too, on its own row, and an invalid reason is refused before GitHub is read; `--why` goes with a hold being set, so `--clear --why` is refused.
+The day is the start of that day in the owner's time zone; the reply to setting it prints the full time, `held until 2027-01-07 12:00 am PST`, where `yard ticket show` prints the date alone.
+A start hold takes `--why <text>`, one line of at most 200 bytes, which the store keeps with the hold; an external hold set with `--external` in the same command keeps it too, on its own row, and an invalid reason is refused before GitHub is read.
+`--clear --why <text>` removes the hold and records the reason as a `ticket.hold_cleared` event, naming the holds it removed; a cleared hold keeps no row of its own, so the event is the only record, and a blank reason records nothing.
 `--until ticket:<n>:closed` is refused, since a wait on another ticket is `yard ticket block <ticket> --by <n>`.
 A date hold ends at 00:00 on its date in the owner's time zone (`[console] time_zone`), and is shown as `until <date>`; one that ends at any other time, as a hold stored when the day was UTC's, keeps its instant and is shown with the time (`until 2026-12-25 4:00 pm PST`), with its seconds and milliseconds when it has them (`4:00:59 pm`).
 A date rule in the import ends at midnight the same way, and a second `--until` replaces it.

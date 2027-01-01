@@ -213,8 +213,75 @@ fn turning_pages_off_closes_what_a_page_has_over_the_window() {
 }
 
 #[test]
-fn the_plain_form_stays_on_iphone_with_pages_off_and_when_no_page_can_be_read() {
-    for (on, size) in [(true, PHONE), (false, TALL)] {
+fn phone_draws_posted_pages_without_the_plain_form() {
+    let fake = posted(true);
+    let rt = drawn(&fake, PHONE);
+    assert_eq!(count(&rt, "in the plain form"), 0);
+    assert!(has(&rt, "page-16") && has(&rt, "page-18"));
+    assert_eq!(page_reads(&fake), 2);
+}
+
+#[test]
+fn phone_pages_and_overlays_fit_the_safe_area_in_both_themes() {
+    for dark in [false, true] {
+        let fake = posted(true);
+        let mut rt = drawn(&fake, PHONE);
+        rt.set_safe_area([44.0, 0.0, 34.0, 0.0]);
+        rt.set_system_dark(dark);
+        frames(&mut rt);
+        let shot = |rt: &mut Runtime<State>, name: &str| {
+            if let Some(dir) = crate::shots::dir() {
+                crate::shots::write(
+                    rt,
+                    &dir,
+                    &format!("phone-{name}-{}", if dark { "dark" } else { "light" }),
+                );
+            }
+        };
+        rt.update(|_, tx| tx.scroll_into_view("page-full-16"));
+        frames(&mut rt);
+        shot(&mut rt, "thread");
+        rt.update(|_, tx| tx.scroll_into_view("page-18"));
+        frames(&mut rt);
+        shot(&mut rt, "question");
+        rt.update(|_, tx| tx.scroll_into_view("page-full-16"));
+        frames(&mut rt);
+        click(&mut rt, "page-full-16");
+        frames(&mut rt);
+        let close = rect(&rt, "page-close");
+        assert!(close[1] >= 44.0 && close[0] + close[2] <= PHONE.0);
+        shot(&mut rt, "full");
+        rt.update(|_, tx| tx.scroll_into_view("ask.page-16.4"));
+        frames(&mut rt);
+        let last = element(&rt, "ask.page-16.4").unwrap();
+        assert!(last.visible[3] >= last.rect[3] - 0.5);
+        assert!(last.visible[1] + last.visible[3] <= PHONE.1 - 34.0 + 0.5);
+        rt.update(|_, tx| tx.scroll_into_view("page-16.4.diagram"));
+        frames(&mut rt);
+        click(&mut rt, "page-16.4.diagram");
+        frames(&mut rt);
+        let close = rect(&rt, "diagram.close");
+        assert!(close[1] >= 44.0 && close[0] + close[2] <= PHONE.0);
+        let canvas = rect(&rt, "diagram.canvas");
+        assert!(canvas[1] + canvas[3] <= PHONE.1 - 34.0 + 0.5);
+        shot(&mut rt, "diagram");
+        click(&mut rt, "diagram.close");
+        rt.update(|_, tx| tx.scroll_into_view("page-16.3"));
+        frames(&mut rt);
+        assert_eq!(
+            rt.accessibility_action_by_role("link", "the notes", Action::Click, None),
+            Ok(true)
+        );
+        frames(&mut rt);
+        assert!(has(&rt, "page-link-address"));
+        shot(&mut rt, "link");
+    }
+}
+
+#[test]
+fn the_plain_form_stays_with_pages_off_and_when_no_page_can_be_read() {
+    for size in [PHONE, TALL] {
+        let on = false;
         let fake = posted(on);
         let mut rt = opened(&fake, size, 10);
         frames(&mut rt);
@@ -226,7 +293,7 @@ fn the_plain_form_stays_on_iphone_with_pages_off_and_when_no_page_can_be_read() 
     let fake = posted(true);
     fake.serve("/api/posts/18/page", r#"{"v":9}"#.to_owned());
     fake.fail_reads("/api/posts/16/page", Some(404));
-    let mut rt = opened(&fake, TALL, 10);
+    let mut rt = opened(&fake, PHONE, 10);
     until(&mut rt, |_| page_reads(&fake) >= 2);
     frames(&mut rt);
     assert_eq!(count(&rt, "in the plain form"), 2);

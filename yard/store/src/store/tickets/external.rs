@@ -166,19 +166,19 @@ impl Store {
     }
 
     /// Remove the ticket's hold on `repo`'s `number`; one it lacks changes
-    /// nothing.
+    /// nothing. Returns whether a hold was removed.
     pub fn clear_external_hold(
         &self,
         id: TicketId,
         repo: &str,
         number: IssueNumber,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         self.ticket(id)?;
         self.note_ticket_action(id, "hold cleared")?;
-        self.conn.execute(
+        let removed = self.conn.execute(
             "DELETE FROM external_holds WHERE ticket_id = ?1 AND repo = ?2 AND number = ?3",
             params![id.0, repo, number.0],
         )?;
-        Ok(())
+        Ok(removed > 0)
     }
 }

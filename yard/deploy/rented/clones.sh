@@ -5,7 +5,10 @@
 # (unit.sh), because a clone can outlast one command:
 #
 #   sh clones.sh check <owner/name>...
-#   sh clones.sh run <the file that holds a read-only token> <owner/name>...
+#   sh clones.sh run <the token file> <owner/name>...
+#
+# The token file holds one read-only token a line, each for the repo in the
+# same place among the arguments.
 #
 # `check` changes nothing. `run` keeps a clone that is there and removes the
 # token's file whatever happens. It holds no secret.
@@ -49,12 +52,14 @@ case $mode in
     token=$R$1
     shift
     trap 'rm -f "$token"' EXIT
+    line=0
     for repo; do
+      line=$((line + 1))
       ! have "$repo" || continue
       lane mkdir -p -m 700 "$clones/${repo%/*}"
       # Under another name until it is whole, so a machine that stops halfway
       # leaves nothing that looks like a clone.
-      lane /bin/sh -c '
+      sed -n "${line}p" "$token" | lane /bin/sh -c '
         set -eu
         read -r YARD_GIT_TOKEN || [ -n "$YARD_GIT_TOKEN" ]
         export YARD_GIT_TOKEN
@@ -62,7 +67,7 @@ case $mode in
         git -c credential.helper= -c "credential.helper=!/usr/local/bin/yard credential" \
           -c credential.useHttpPath=true clone --quiet "$1" "$2.new"
         rm -rf "$2"
-        mv "$2.new" "$2"' yard-setup "https://github.com/$repo.git" "$clones/$repo" <"$token" ||
+        mv "$2.new" "$2"' yard-setup "https://github.com/$repo.git" "$clones/$repo" ||
         die "could not clone $repo"
     done
     ;;

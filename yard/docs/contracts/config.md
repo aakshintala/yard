@@ -19,7 +19,7 @@
 - `[network]` and `[hosts.<name>.rented]` configure rented lane hosts as specified in machines.md section 5.
   They require a known rental and private network, a worker listener, a positive finite monthly limit and an idle time of at least one minute; the service host and a host with a worker token cannot be rented.
   Keys are validated but not read at load.
-  Renting is not ready: rented hosts receive no tickets or down alerts, and doctor reports that and key-file faults.
+  Doctor checks that only `yardd`'s user can read each key, that each service answers, that each host's price can be read, and that `worker_lease_secs` and 10 minutes more fit the account's longest deadline.
 - `[rentals.<name>]` and `[check_machines]` configure opt-in check machines as in machines.md, Check-machine settings.
   Loading checks references, limits and credential file names but never reads a rental key; with `enabled` true, a listed repo's check that would wait goes to a machine (machines.md, Sending a check).
   Machine-only `env` (default empty) never enters local `check_env`; `need_free_gb` (default 32, nonzero decimal GB) is the preparation floor.

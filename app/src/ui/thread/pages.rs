@@ -1,7 +1,7 @@
 //! The page a role's post carries (`yard/docs/design/pages.md`): read once after its thread, then
 //! drawn under the message or above a question's buttons, and full screen. A page only shows: a
 //! link asks before it opens and "Ask about this" only adds to the reply's draft. Until a page is
-//! read, when it cannot be, and always on iPhone and iPad, the post keeps its plain form.
+//! read or when it cannot be, the post keeps its plain form.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -110,7 +110,7 @@ pub(super) fn landed(st: &mut State) {
 }
 
 fn fetch(st: &mut State) {
-    if st.device.phone || st.posted.reading {
+    if st.posted.reading {
         return;
     }
     let next = shown(st).into_iter().find_map(|(t, p)| {
@@ -191,20 +191,18 @@ fn full(st: &State) -> Option<(&Thread, &Post)> {
 /// Draws the frame's pages for the posts to take.
 pub(in crate::ui) fn show(st: &State, k: &Kit) {
     let mut drawn = HashMap::new();
-    if !st.device.phone {
-        let full = full(st).map(|(_, p)| p.id);
-        for (t, p) in shown(st) {
-            let Some(held) = st.posted.held.get(&p.id).filter(|h| h.origin == t.origin) else {
-                continue;
-            };
-            let el = if full == Some(p.id) {
-                // Its controls are in the layer above; the thread keeps its place.
-                col().w_full().h(held.height)
-            } else {
-                block(st, t, p, held, k)
-            };
-            drawn.insert(p.id, el);
-        }
+    let full = full(st).map(|(_, p)| p.id);
+    for (t, p) in shown(st) {
+        let Some(held) = st.posted.held.get(&p.id).filter(|h| h.origin == t.origin) else {
+            continue;
+        };
+        let el = if full == Some(p.id) {
+            // Its controls are in the layer above; the thread keeps its place.
+            col().w_full().h(held.height)
+        } else {
+            block(st, t, p, held, k)
+        };
+        drawn.insert(p.id, el);
     }
     DRAWN.with(|d| *d.borrow_mut() = drawn);
 }
@@ -299,12 +297,10 @@ fn about(st: &mut State, tx: &mut Tx, thread: u64, post: u64, part: &str) {
 
 /// The page, or one of its diagrams, over the whole window; and the question before a link opens.
 pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, top: f32, layer: &mut Vec<El>) {
-    if st.device.phone {
-        return;
-    }
     let (w, h) = cx.window_size();
+    let [_, right, bottom, left] = cx.safe_area();
     if let Some((t, p)) = full(st) {
-        layer.push(whole(st, t, p, (w, h), top, k));
+        layer.push(whole(st, t, p, (w, h), [top, right, bottom, left], k));
     }
     let over = || {
         let held = st.posted.held.iter();
@@ -317,6 +313,7 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, top: f32, layer:
             getter_mut(move |st: &mut State| held_mut(st, post)),
             k,
             (w, h),
+            [top, right, bottom, left],
         ));
     }
     let link = over().find_map(|(id, h)| Some((*id, h.view.link.clone()?)));
@@ -325,13 +322,20 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, top: f32, layer:
     }
 }
 
-fn whole(st: &State, t: &Thread, p: &Post, (w, h): (f32, f32), top: f32, k: &Kit) -> El {
+fn whole(
+    st: &State,
+    t: &Thread,
+    p: &Post,
+    (w, h): (f32, f32),
+    [top, right, bottom, left]: [f32; 4],
+    k: &Kit,
+) -> El {
     let close = Button::new("Close")
         .variant(ButtonVariant::Ghost)
         .on_press(|st: &mut State| st.posted.full = None)
         .build(k)
         .key("page-close");
-    let width = (w - 2.0 * PAD).clamp(0.0, 760.0);
+    let width = (w - left - right - 2.0 * PAD).clamp(0.0, 760.0);
     let head = row()
         .w_full()
         .px(PAD)
@@ -346,6 +350,9 @@ fn whole(st: &State, t: &Thread, p: &Post, (w, h): (f32, f32), top: f32, k: &Kit
         .absolute(0.0, 0.0)
         .size(w, h)
         .pt(top)
+        .pb(bottom)
+        .pl(left)
+        .pr(right)
         .fill(k.c.bg_base)
         .modal(false, |st: &mut State| st.posted.full = None)
         .label("Page")
