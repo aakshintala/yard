@@ -28,6 +28,7 @@ bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
 bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
+- "Mark unread" 42 267 79 20 bg=#e0e0e0 ink=#202020
 - "Forward" 42 311 51 20 bg=#e0e0e0 ink=#202020
 - "Copy text" 42 355 60 20 bg=#e0e0e0 ink=#202020
 - "Copy link" 42 399 58 20 bg=#e0e0e0 ink=#202020

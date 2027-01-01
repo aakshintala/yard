@@ -700,6 +700,14 @@ fn ticket_message_menu_and_reactions_work_without_reply_in_thread() {
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "menu-copy"));
         assert!(!has(&rt, "menu-reply"));
+        assert!(
+            !has(&rt, "menu-unread"),
+            "ticket comments cannot mark a synthetic topic unread"
+        );
+        assert!(
+            !has(&rt, "menu-read"),
+            "ticket comments cannot mark a synthetic topic read"
+        );
         crate::ui_tests::tap(&mut rt, "menu-copy");
         rt.update(|st, tx| {
             let Screen::Thread(t) = st.conversation_top() else {

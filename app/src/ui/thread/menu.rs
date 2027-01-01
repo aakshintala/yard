@@ -231,13 +231,13 @@ fn inside(st: &State, id: u64) -> bool {
 }
 
 /// The open thread's post menus use the same mark rule as its own menu. A standing
-/// conversation has no unread action, since that would mark the whole conversation.
+/// conversation or a ticket's hosted comments have no topic unread action.
 pub(in crate::ui) fn post_unread(st: &State, id: u64) -> Option<Option<u64>> {
     let open = st.nav.entries();
     st.conversation_screens()
         .filter(|(i, _)| open.contains(i))
         .find_map(|(_, s)| match s {
-            Screen::Thread(t) if t.id == id => match &t.read {
+            Screen::Thread(t) if t.id == id && t.comment.is_none() => match &t.read {
                 super::Read::Ready(th) if !standing(th) => Some(open_unread(t.opening_mark, th)),
                 _ => None,
             },
