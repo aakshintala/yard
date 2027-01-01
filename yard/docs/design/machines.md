@@ -270,12 +270,15 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 | 2 `binary` | Installs the update helper from yard's repo at `yardd`'s commit, then has the helper fetch `yardd`'s own build | Step 2 |
 | 3 `network` | Joins the private network and checks the access rules (section 2) | New |
 | 4 `token` | Puts the worker token in place (section 2) | Step 5 |
-| 5 `services` | Writes `worker.toml`, installs and enables the `yard-runner` and `yard-worker` units | Steps 6, 9 |
+| 5 `services` | Writes `worker.toml`, installs and enables the `yard-runner` and `yard-worker` units, and makes the runner want and follow the lane user's active systemd user service | Steps 6, 9 |
 | 6 `clones` | Clones the repos the host serves | Step 8 |
 | 7 `toolchain` | Runs the person's own script for compilers and the like, as root, when the config names one, and again only when its text changes | Step 7 |
 | 8 `logins` | Waits for the person to sign in to each model tool as `yard-lane` | Step 7 |
 | 9 `check` | The manual checks of step 10, run by yard: the worker is connected, each login works, a build slot runs | Step 10 |
 
+- A service may start a fresh image on wake and restore its files only after the first services have started.
+  Nothing may rely on what boot read from `/etc` or `/var` before that restoration.
+  The services step writes the runner's dependency on the lane user's user service, starts that service and checks it is active.
 - Yard makes the units and files the same way for a rented host as INSTALL.md says for any other.
   The step scripts live in the repo and hold no secret.
 - `yardd` carries the step scripts and the update helper's files in its own binary, so they are always those of its own commit, and sends them through `run`.
@@ -290,7 +293,7 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 - Steps 6 and 7 are the ones that run as a unit, so a restart of `yardd` finds the unit still there and reads its end.
   When their check passes, yard still waits for a running unit to end and clears its result before moving on, so a later attempt can start a fresh unit.
   While waiting for sign-in, yard rechecks the toolchain script and reruns it if its text has changed.
-  At the next start for work of a finished machine with a configured toolchain, yard rechecks its network, token and toolchain before accepting jobs; the host stays reserved until those checks pass.
+  At the next start for work of a finished machine, yard rechecks its network, token and services, and its configured toolchain, before accepting jobs; the host stays reserved until those checks pass.
   It does not repeat the final worker, login or build-slot check, and a wake only to keep the disk skips the toolchain check.
   A script whose text has not changed is not run again.
 - Setup rereads the machine before each step and stops if deletion or leaving has begun; recording a passed step also preserves a concurrent deletion.

@@ -428,15 +428,14 @@ fn through(
             .map(|at| at + 1)
             .ok_or(SetupError::InvalidIntent)?,
     };
-    // The passed steps to look at again: the two a sleep can undo, or the one
-    // whose repeat was cut short.
+    // Recheck services too: a restored disk may have missed boot-time user setup.
     let mut todo: Vec<Step> = STEPS[..first]
         .iter()
         .copied()
         .filter(|step| {
             (*step == Step::Toolchain
                 && (wake_check || row.setup_step.as_deref() == Some(Step::Toolchain.name())))
-                || (matches!(step, Step::Network | Step::Token)
+                || (matches!(step, Step::Network | Step::Token | Step::Services)
                     && (wake_check
                         || woken
                         || open
