@@ -88,7 +88,7 @@ fn hub(home: &Path, turns: usize) {
                         let shell = crate::testing::command("bash")
                             .args([
                                 "-c",
-                                "printf '%s\\n%s\\n' \"$YARD_TOKEN\" \"$YARD_ACTIVATION\"",
+                                "printf '%s\\n%s\\n%s\\n' \"$YARD_TOKEN\" \"$YARD_ACTIVATION\" \"$YARD_FIBER_ROLE\"",
                             ])
                             .envs(env)
                             .output()
@@ -172,7 +172,7 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
     );
     let one: Value =
         serde_json::from_slice(&fs::read(account.join("observed-1.json")).unwrap()).unwrap();
-    assert_eq!(one["shell"], "first-role-token\n9\n");
+    assert_eq!(one["shell"], "first-role-token\n9\n1\n");
     assert_eq!(one["target"], json!(fs::canonicalize(&first_dir).unwrap()));
     assert_eq!(
         (one["token_mode"].as_u64(), one["env_mode"].as_u64()),
@@ -196,7 +196,7 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
     );
     let two: Value =
         serde_json::from_slice(&fs::read(account.join("observed-2.json")).unwrap()).unwrap();
-    assert_eq!(two["shell"], "second-role-token\n10\n");
+    assert_eq!(two["shell"], "second-role-token\n10\n1\n");
     assert_eq!(two["target"], json!(fs::canonicalize(&second_dir).unwrap()));
     assert_eq!(
         (two["token_mode"].as_u64(), two["env_mode"].as_u64()),

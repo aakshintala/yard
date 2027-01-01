@@ -57,12 +57,37 @@ fn count_check(args: &[std::ffi::OsString]) -> ExitCode {
     }
 }
 
+/// Fiber role commands bypass review only for the listed command prefixes.
+/// These global flags would bypass that decision, so refuse them before parsing.
+fn fiber_role_flag(role: bool, args: &[std::ffi::OsString]) -> Option<&str> {
+    if !role {
+        return None;
+    }
+    args.iter().filter_map(|arg| arg.to_str()).find_map(|arg| {
+        ["--direct", "--config", "--backup"]
+            .into_iter()
+            .find(|flag| {
+                arg == *flag
+                    || arg
+                        .strip_prefix(flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+    })
+}
+
 /// Prints the result on stdout, as text or with `--json` as one JSON value,
 /// and exits with the command's code. An error goes to stderr, as
 /// `{"error": ...}` with `--json`, and exits with its code, 1 for most.
 fn main() -> ExitCode {
     // The job supervisor the live job runner starts; not a user command.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(flag) = fiber_role_flag(std::env::var_os("YARD_FIBER_ROLE").is_some(), &args) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "yard: {flag} is not available in a Fiber role session"
+        );
+        return ExitCode::FAILURE;
+    }
     if args.first().is_some_and(|arg| arg == "supervise") {
         let code = yard::ports::job_runner::supervise::main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
@@ -184,6 +209,28 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod output_tests {
+    #[test]
+    fn fiber_role_global_flags_are_refused_in_any_position() {
+        use std::ffi::OsString;
+        for flag in ["--direct", "--config", "--backup"] {
+            for args in [
+                vec![flag, "post"],
+                vec!["post", flag],
+                vec!["post", "body", flag],
+            ] {
+                let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+                assert_eq!(super::fiber_role_flag(true, &args), Some(flag));
+                assert_eq!(super::fiber_role_flag(false, &args), None);
+            }
+            let args = [OsString::from(format!("{flag}=x"))];
+            assert_eq!(super::fiber_role_flag(true, &args), Some(flag));
+        }
+        assert_eq!(
+            super::fiber_role_flag(true, &["--configuration".into()]),
+            None
+        );
+    }
+
     #[test]
     fn binary_output_is_written_without_text_conversion_or_newline() -> std::io::Result<()> {
         let mut bytes = Vec::new();

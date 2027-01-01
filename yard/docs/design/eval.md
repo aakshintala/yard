@@ -400,6 +400,7 @@ The live store, roles and tokens are never touched.
 Claude Code reads its own config and sign-in from the environment as a normal session does (`CLAUDE_CONFIG_DIR`), and the session files it keeps for the folder are removed too.
 Grok Build reads its sign-in under `HOME` and runs in the activation's private home (harness.md, "The drivers").
 The check runs up to three real activations of a role made for it, so the launch is the one a role gets.
+A Fiber trial uses the same Yard-installed standing rules as a role (harness.md, "A role on Fiber"); the listed standalone yard calls skip the reviewer and other calls remain subject to it.
 Antigravity's steps are written, but config refuses it a role, so the check reports it as one that cannot run a role (harness.md, "The six tools").
 
 The steps are those of harness.md, "When a tool updates":

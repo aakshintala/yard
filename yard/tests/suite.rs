@@ -37,6 +37,7 @@ mod count_check;
 mod credential_socket;
 mod descriptions;
 mod end_to_end;
+mod fiber_role_flags;
 mod file_size_report_script;
 mod host_zone;
 mod install_first_build;
