@@ -33,7 +33,9 @@ pub(in crate::ui) fn open(st: &mut State, slug: &str) {
         })
     });
     let Some(nav) = nav else { return };
-    let work = nav.works.iter().find(|w| w.slug == slug).unwrap().clone();
+    let Some(work) = nav.works.iter().find(|w| w.slug == slug).cloned() else {
+        return;
+    };
     let roles = super::roles(Some(nav));
     let sheet = NewChannel {
         name: TextEdit::new(work.name.clone()),
