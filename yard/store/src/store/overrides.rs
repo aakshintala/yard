@@ -1131,6 +1131,22 @@ mod tests {
     }
 
     #[test]
+    fn override_accepts_a_command_masked_as_in_a_post() {
+        let (store, _) = store();
+        let store = store.with_redactor(crate::values::redact::Known::new(
+            vec![], None, vec!["lane-host".to_string()],
+        ));
+        let id = ticket(&store, "one", &[]).id;
+        let command = "cd /home/someone/work && echo lane-host";
+        park(&store, id, command);
+        let masked = store.redacted(command).unwrap();
+        assert_eq!(masked, "cd ~/work && echo [host]");
+        let decision = decide(&store, id, &masked, "surveyor", Some("flywheel"));
+        let released = store.unpark_override(id, &request("flywheel", &decision, false), &clean(), || Ok(())).unwrap();
+        assert_eq!(released.payload["override"]["command"], command);
+    }
+
+    #[test]
     fn an_override_is_refused_naming_what_is_missing() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
