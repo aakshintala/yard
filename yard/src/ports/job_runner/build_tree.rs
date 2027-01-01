@@ -158,12 +158,13 @@ pub(crate) fn prepare(
 /// A pass keeps it without taking the tree again: a check may edit its own
 /// sources, and the next check at the same head must still find the directory
 /// built for it. A failure keeps it only when the tree of `tree_dir` is still
-/// that one. A code of 128 or more is how a shell reports a child a signal
-/// killed, so it keeps none. Nothing when no build was prepared.
+/// that one. A code in [`SIGNALLED`] keeps none. Nothing when no build was
+/// prepared.
 pub(crate) fn ended(tree_dir: &Path, target: &Path, code: i32) -> io::Result<()> {
     match code {
         0 => built(target),
-        1..128 => {
+        code if SIGNALLED.contains(&code) => Ok(()),
+        _ => {
             let Some(pending) = fs::read_to_string(target.join(PENDING)).ok() else {
                 return Ok(());
             };
@@ -172,9 +173,13 @@ pub(crate) fn ended(tree_dir: &Path, target: &Path, code: i32) -> io::Result<()>
                 _ => Ok(()),
             }
         }
-        _ => Ok(()),
     }
 }
+
+/// The codes a shell reports for a child a signal killed: 128 plus the
+/// signal's number, 1 to 64. A command that exits with one by itself cannot be
+/// told apart, so it is read as killed.
+const SIGNALLED: std::ops::RangeInclusive<i32> = 129..=192;
 
 /// Make the pending record the directory's.
 fn built(target: &Path) -> io::Result<()> {

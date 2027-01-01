@@ -1357,6 +1357,11 @@ pub(crate) mod tests {
         assert!(!record.exists(), "a killed command leaves no record");
         assert_eq!(check("child-killed", "exit 137"), "exit 137");
         assert!(!record.exists(), "a killed child leaves no record");
+        // A status above the signals' is the command's own.
+        for (name, script) in [("own-128", "exit 128"), ("own-200", "exit 200")] {
+            assert_eq!(check(name, script), script);
+            assert_eq!(fs::read_to_string(&record).unwrap(), first, "{script}");
+        }
         // A passing command that edits the sources still records the tree it
         // began with (D-1171-2); a failing one records none.
         assert_eq!(check("edits", "echo c >> f.txt"), "0");
