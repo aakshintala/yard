@@ -33,7 +33,7 @@ On the iPhone the safe area alone decides.
 
 Rune has no release.
 The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit.
-The 2026-12-31 move pins `f99fdb1c4e383c1b7ab2674b01d3658fdec36f57`; Rune's Rust version remains 1.99.1.
+The 2027-01-01 move pins `29e2996cd0745c4fba11a3be0da816e6fe11ea16`; Rune's Rust version remains 1.99.1.
 A bump of the pin is its own pull request.
 It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 The app opts into `App::release_surface_when_hidden` with a five-second delay; Rune handles the surface, and the option has an effect only on the Mac.
