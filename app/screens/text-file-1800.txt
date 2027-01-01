@@ -1,0 +1,22 @@
+text-file "" 0 28 1800 1072 bg=#e0e0e0 ink=#202020
+file-bar "" 0 28 1800 48 bg=#e0e0e0 ink=#202020
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+file-name "rollout.md" 68 42 1471 21 bg=#e0e0e0 ink=#202020
+file-save "" 1547 40 110 24 bg=#e0e0e0 ink=#202020 label="Save a copy…"
+- "Save a copy…" 1559 42 86 20 bg=#e0e0e0 ink=#202020
+file-browser "" 1658 40 126 24 bg=#e0e0e0 ink=#202020 label="Open in browser"
+- "Open in browser" 1670 42 102 20 bg=#e0e0e0 ink=#202020
+file-body "" 0 77 1800 1023 bg=#e0e0e0 ink=#202020
+file-text "" 420 77 960 293 bg=#e0e0e0 ink=#202020
+- "Rollout" 436 101 928 24 bg=#e0e0e0 ink=#202020
+- "The plan is in the notes." 436 137 928 22 bg=#e0e0e0 ink=#202020
+- "Step" 447 178 31 22 bg=#e0e0e0 ink=#202020
+- "Owner" 497 178 58 22 bg=#e0e0e0 ink=#202020
+- "Ship" 447 213 31 22 bg=#e0e0e0 ink=#202020
+- "the chief" 497 213 58 22 bg=#e0e0e0 ink=#202020
+- "•" 436 258 32 22 bg=#e0e0e0 ink=#606060
+- "one" 468 258 896 22 bg=#e0e0e0 ink=#202020
+- "•" 436 284 32 22 bg=#e0e0e0 ink=#606060
+- "two" 468 284 896 22 bg=#e0e0e0 ink=#202020
+- "yardd --help" 448 330 876 20 bg=#e0e0e0 ink=#606060
+- "the notes" 528 137 62 23 bg=#e0e0e0 ink=#2080e0 label="the notes"

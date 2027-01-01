@@ -1,5 +1,5 @@
 //! A text file on a screen of its own, opened from a post, the channel's shelf and a thread's
-//! rail, at 390 and 1200.
+//! rail, at 390 and 1800.
 
 use std::sync::Arc;
 
@@ -515,14 +515,28 @@ fn open_in_browser_opens_the_viewer() {
 }
 
 #[test]
-fn a_markdown_file_is_drawn_at_390_and_1200() {
+fn a_markdown_file_is_drawn_at_390_and_1800() {
     let said = "# Rollout\n\nThe plan is in [the notes](https://example.com/notes).\n\n\
+        | Step | Owner |\n| --- | --- |\n| Ship | the chief |\n\n\
         - one\n- two\n\n```sh\nyardd --help\n```";
-    for (size, name) in [(PHONE, "text-file-390"), (WIDE, "text-file-1200")] {
+    for (size, name) in [(PHONE, "text-file-390"), (WIDE_WINDOW, "text-file-1800")] {
         let fake = Arc::new(Fake::console());
         serve_text(&fake, 70, said);
         let plan = file(70, "rollout.md", "markdown", 120);
         let mut rt = open_file(&fake, size, From::Shelf, &plan);
+        // The column box, its 16 points of padding included, is at most 960 wide and centred;
+        // on a phone it is the window's width.
+        let [x, _, w, _] = rect(&rt, "file-text");
+        let (want_x, want_w) = if size == PHONE {
+            (0.0, PHONE.0)
+        } else {
+            (420.0, 960.0)
+        };
+        assert!((x - want_x).abs() < 0.5, "{name}: x {x}, not {want_x}");
+        assert!((w - want_w).abs() < 0.5, "{name}: w {w}, not {want_w}");
         compare(&mut rt, name);
     }
 }
+
+/// A wide window: the column is centred at its 960-point width.
+const WIDE_WINDOW: (f32, f32) = (1800.0, 1100.0);
