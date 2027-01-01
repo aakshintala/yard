@@ -693,6 +693,11 @@ impl Store {
             }
         }
         let masked_command = self.redacted(command)?;
+        if masked_command.is_empty() {
+            return Err(refuse(format!(
+                "{name}'s refused command is empty after post masking and cannot be matched"
+            )));
+        }
         if !decision.text.contains(&masked_command) {
             return Err(refuse(format!(
                 "{name}'s text does not hold the refused command byte for byte: `{command}`"
@@ -1190,6 +1195,44 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(released.payload["override"]["command"], command);
+        }
+    }
+
+    #[test]
+    fn override_refuses_a_command_masked_to_empty() {
+        for (root, command) in [
+            (None, "/lanes/acme/app/t-3/"),
+            (
+                Some(std::path::Path::new("/worktrees")),
+                "/worktrees/acme/app/t-3/",
+            ),
+        ] {
+            let (store, _) = store();
+            let store =
+                store.with_redactor(crate::values::redact::Known::new(vec![], root, vec![]));
+            let id = ticket(&store, "one", &[]).id;
+            park(&store, id, command);
+            let decision = decide(
+                &store,
+                id,
+                "An unrelated decision",
+                "surveyor",
+                Some("flywheel"),
+            );
+            let why = refusal(store.unpark_override(
+                id,
+                &request("flywheel", &decision, false),
+                &clean(),
+                || Ok(()),
+            ));
+            assert!(why.contains("empty after post masking"), "{why}");
+            assert!(
+                store
+                    .events(id)
+                    .unwrap()
+                    .iter()
+                    .all(|row| row.name != "unparked")
+            );
         }
     }
 
