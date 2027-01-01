@@ -6,6 +6,7 @@
 //! built from the config.
 
 use super::*;
+use crate::StoreConfig;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
 pub(crate) fn direct_name() -> String {
@@ -150,15 +151,17 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
 }
 
 /// The GitHub adapter with both App keys, opening PRs against
-/// `base_branch`. Each call is logged through a connection to the same
-/// database that is closed again: a pass keeps its adapter for as long as it
-/// runs, and a connection held that long costs over 1 MB (t-3302). Its tokens
-/// are kept in `tokens`.
+/// `base_branch`. The database is opened here, so that one that cannot be
+/// opened is refused before any call, and again for each call that is logged.
+/// No connection is held between them: a pass keeps its adapter for as long as
+/// it runs, and a connection held that long costs over 1 MB (t-3302). Its
+/// tokens are kept in `tokens`.
 pub(crate) fn live_github(
     config: &Config,
     base_branch: &str,
     tokens: &TokenCache,
 ) -> Result<LiveGitHub, StoreError> {
+    drop(Store::open_configured(config, Arc::new(SystemClock))?);
     let database = config.database.clone();
     Ok(LiveGitHub::new(
         github_config(config, base_branch),

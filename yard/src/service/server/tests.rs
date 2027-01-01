@@ -122,10 +122,15 @@ fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
     assert_eq!(output.text, "ghs_1");
     // The conductor's adapter shares the cache, so its redactor sees the
     // issued token and no job can put it in a PR body.
-    let opened = crate::store::connection_counts::now();
     let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
-    // A pass keeps its adapter while it runs, so it holds no connection.
-    assert_eq!(crate::store::connection_counts::now(), opened);
+    // A pass keeps its adapter while it runs, so it holds no connection:
+    // SQLite removes the log file when the last one closes.
+    let mut log = config.database.clone().into_os_string();
+    log.push("-wal");
+    assert!(
+        !std::path::Path::new(&log).exists(),
+        "a connection is still open"
+    );
     assert_eq!(
         crate::ports::github::GitHub::held_tokens(&conductor),
         ["ghs_1"]
