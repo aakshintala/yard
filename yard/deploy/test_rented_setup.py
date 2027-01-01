@@ -313,6 +313,8 @@ class RentedSetupTests(unittest.TestCase):
         self.assertIn("there is no /etc/yard/worker.toml", run("check", 1))
         run("act")
         run("check")
+        dropin = self.root / "etc/systemd/system/yard-runner.service.d/lane-user.conf"
+        self.assertEqual(dropin.read_text(), "[Unit]\nWants=user@1002.service\nAfter=user@1002.service\n")
         before = self.tree()
         restarts = [line for line in self.made() if line.startswith("restart")]
         run("act")
