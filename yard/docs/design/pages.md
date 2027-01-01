@@ -94,7 +94,7 @@ The pages were not drawn.
 ### Shared rows
 
 Parts can draw from one set of rows, so the app knows that they show the same figures and can make them filter each other with no new query.
-`yardd` checks, fills and prints such parts; the app does not draw them yet.
+`yardd` checks, fills and prints such parts, and the app draws them unfiltered; pressing a mark to filter is not built yet.
 
 ```json
 {"v":1,"title":"Spend",
@@ -321,7 +321,10 @@ Its views need no migration; the migration for named pages took 2.3 ms on a 458 
 ## What the app checks and draws so far
 
 The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`.
+It groups shared rows itself, by the rules under "Shared rows", in `app/src/client/page/shared.rs`; the tests of both hold the same example rows and figures.
 Unlike `yard page check`, it takes what filling adds: `filled_at`, `errors`, a part's `error` in place of its figures, and empty charts and timelines.
+A part that reads shared rows keeps its `of` beside its `error`.
+On a filled page, shared rows that a part cannot group, or that are missing, show as an error in that part's place and the other parts still draw; on a page never filled they refuse the page, as `yard page check` does.
 A page that was never filled is taken too, and each part that waits for a query says so.
 A filled page that still holds a query or `from` where a figure belongs is refused.
 
