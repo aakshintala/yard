@@ -8,6 +8,7 @@ struct Data {
     next: u64,
     lose_remove: bool,
     removes: usize,
+    silent: bool,
 }
 #[derive(Default)]
 pub struct Fake {
@@ -16,6 +17,10 @@ pub struct Fake {
 impl Fake {
     fn lock(&self) -> std::sync::MutexGuard<'_, Data> {
         self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Look-ups get no answer from here on.
+    pub fn silence(&self) {
+        self.lock().silent = true;
     }
     pub fn insert(&self, device: Device) {
         self.lock().devices.push(device);
@@ -35,6 +40,9 @@ impl PrivateNetwork for Fake {
         Ok(JoinKey::new(format!("fake-key-{}", d.next)))
     }
     fn find(&self, name: &str) -> Result<Vec<Device>> {
+        if self.lock().silent {
+            return Err(Failure::NoAnswer);
+        }
         Ok(self
             .lock()
             .devices

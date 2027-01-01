@@ -1319,7 +1319,7 @@ impl Server {
         &self,
         command: &crate::cli::HostCommand,
     ) -> Result<Output, CliError> {
-        use super::super::machines::asks::{Asks, READY};
+        use super::super::machines::asks::Asks;
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
         Asks {
@@ -1331,7 +1331,6 @@ impl Server {
             },
             worktree: &|ticket| self.lanes.worktree_state(ticket),
             now: self.clock.now().0,
-            ready: READY,
         }
         .run(command)
     }

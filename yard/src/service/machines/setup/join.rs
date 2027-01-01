@@ -195,14 +195,18 @@ impl Host<'_> {
     pub(super) fn check_clones(&self, repos: &[String]) -> Result<Ended, Failure> {
         let mut words = vec!["check"];
         words.extend(repos.iter().map(String::as_str));
-        self.run(&shell(CLONES, &words), Input::new(""), CHECK_SECS, None)
+        let checked = self.run(&shell(CLONES, &words), Input::new(""), CHECK_SECS, None)?;
+        self.clear_checked_unit("clones", checked)
     }
 
     pub(super) fn clone(&self, inputs: &Inputs<'_>) -> Result<Ended, Failure> {
         let repos = inputs.repos.iter().map(String::as_str);
         self.unit("clones", &[("clones.sh", CLONES)], |file| {
-            let token = (inputs.token)()?;
-            let sent = self.put(CLONE_TOKEN_FILE, &token)?;
+            // A token reaches one repo, so one a line, in the repos' order.
+            let reads = json!({"contents": "read"});
+            let tokens = inputs.repos.iter().map(|repo| (inputs.token)(repo, &reads));
+            let tokens = tokens.collect::<Result<Vec<_>, _>>()?;
+            let sent = self.put(CLONE_TOKEN_FILE, &tokens.join("\n"))?;
             let mut words = vec![file("clones.sh"), "run".into(), CLONE_TOKEN_FILE.into()];
             words.extend(repos.map(String::from));
             Ok(match sent.code {
@@ -217,7 +221,27 @@ impl Host<'_> {
             return Ok(Ended::passed());
         };
         let check = shell(TOOLCHAIN, &["check", &actor::hash(script)]);
-        self.run(&check, Input::new(""), CHECK_SECS, None)
+        let checked = self.run(&check, Input::new(""), CHECK_SECS, None)?;
+        self.clear_checked_unit("toolchain", checked)
+    }
+
+    /// A successful check can precede a unit's exit. Do not advance until
+    /// it has stopped, and clear its result before a later attempt needs it.
+    fn clear_checked_unit(&self, step: &str, checked: Ended) -> Result<Ended, Failure> {
+        if checked.code != 0 {
+            return Ok(checked);
+        }
+        let polled = self.run(
+            &shell(UNIT, &["poll", step]),
+            Input::new(""),
+            CHECK_SECS,
+            None,
+        )?;
+        if polled.code == STILL_RUNNING {
+            Ok(polled)
+        } else {
+            Ok(checked)
+        }
     }
 
     pub(super) fn toolchain(&self, script: &str) -> Result<Ended, Failure> {

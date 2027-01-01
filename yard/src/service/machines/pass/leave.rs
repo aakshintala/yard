@@ -18,8 +18,9 @@ const DELETE: &str = "delete";
 const LEAVING: [&str; 4] = [TICKETS, TOKEN, NETWORK, DELETE];
 
 /// What the pass may have open about a machine, by the key [`Pass::tell`] takes.
-const TOLD: [&str; 10] = [
+const TOLD: [&str; 12] = [
     "start", "stop", "unasked", "disk", "price", "service", "limit", "cost", NETWORK, DELETE,
+    "setup", "signin",
 ];
 
 impl Pass<'_> {
@@ -47,6 +48,9 @@ impl Pass<'_> {
                     self.shared
                         .workers
                         .revoking(|| self.store.revoke_tokens(&revoke, "yardd"))?;
+                    // A ticket placed between step 1 and here was started by a
+                    // worker that is cut off now: no other can follow it.
+                    self.park_work(&row)?;
                 }
                 NETWORK => {
                     if !self.off_network(&row)? {

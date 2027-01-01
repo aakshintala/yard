@@ -29,7 +29,7 @@ pub(crate) struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub(crate) worker_token: Option<PathBuf>,
-    /// A rented host has no worker until renting is implemented.
+    /// Set for a host whose machine yard rents (machines.md section 5).
     #[serde(default)]
     pub(crate) rented: Option<super::rentals::RentedHost>,
     /// For a host that runs in `yardd`, the guards `worker.toml` sets for a

@@ -31,7 +31,7 @@
 - Role tokens: `yard token issue --identity role:<role> --bind-uid <uid> --expires-days 90`, run as admin.
   The owner puts the printed token in the role user's token file (mode 0600).
 - Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`.
-  For a rented host `yardd` issues it itself, under the person's yes to rent that machine, and again when the machine starts with under a day left on it (machines.md, "The worker token"; built, switched off).
+  For a rented host `yardd` issues it itself, under the person's yes to rent that machine, and again when the machine starts with under a day left on it (machines.md, "The worker token").
   It revokes that token when the machine leaves, and issues none for a machine that is leaving or gone.
   No command reaches that path, so no role gains `token issue`; the token's scope and its `audit` line name the question the yes answered, with the actor `yardd (yes <question>)`.
   The worker calls `yard token rotate` when less than 7 days remain; rotate stores the new token with `replaces` naming the caller's token and leaves the old one live, so a lost reply loses nothing.

@@ -308,12 +308,25 @@ impl Rental for Boat {
     fn price_details(&self, size: &str) -> Result<Price> {
         Ok(Price {
             hourly: self.price(size)?,
-            stopped_monthly: None,
-            plan: None,
+            // No call states these two. https://docs.boat.dev/pricing: a
+            // stopped sandbox costs no machine time, and plans start at $20.
+            stopped_monthly: Some(0.0),
+            plan: Some("$20 a month".into()),
         })
+    }
+    fn longest_deadline(&self) -> Result<Option<u64>> {
+        let v = self.request("GET", "/limits", &[], None, None)?;
+        // https://docs.boat.dev/long-running-tasks/auto-stop: at most 2 hours
+        // on a free trial, whose plan key is `trial`.
+        let trial = (v["sandboxPlanKey"] == "trial").then_some(2 * 60 * 60);
+        let gift = v["giftLimit"]["maxTtlSeconds"].as_u64();
+        let longest = self.facts().max_deadline_seconds;
+        Ok([longest, trial, gift].into_iter().flatten().min())
     }
     fn facts(&self) -> Facts {
         Facts {
+            // https://docs.boat.dev/ssh
+            terminal: "boat ssh".into(),
             disk_retention_days: Some(14),
             max_deadline_seconds: Some(30 * 24 * 60 * 60),
             start_charge: 0.0,
