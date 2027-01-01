@@ -230,6 +230,27 @@ fn inside(st: &State, id: u64) -> bool {
     st.acts.thread.row.is_some_and(|r| r.inside) || in_conversation(st, id)
 }
 
+/// The open thread's post menus use the same mark rule as its own menu. A standing
+/// conversation or a ticket's hosted comments have no topic unread action.
+pub(in crate::ui) fn post_unread(st: &State, id: u64) -> Option<Option<u64>> {
+    let open = st.nav.entries();
+    st.conversation_screens()
+        .filter(|(i, _)| open.contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id && t.comment.is_none() => match &t.read {
+                super::Read::Ready(th) if !standing(th) => Some(open_unread(t.opening_mark, th)),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
+fn open_unread(opening: u64, th: &client::Thread) -> Option<u64> {
+    (th.marked && th.mark > opening)
+        .then(|| th.posts.last().map(|p| p.id))
+        .flatten()
+}
+
 /// The post Mark read sends when the menu's thread is unread, or `None`, where it offers Mark
 /// unread. A row that is unread says by its own data. A row can be older than a mark made on
 /// another device, so otherwise the thread's read says: the open screen's, else the menu's own.
@@ -251,8 +272,7 @@ fn unread(st: &State, id: u64) -> Option<u64> {
             _ => None,
         });
     match screen {
-        Some((opening, th)) if th.marked && th.mark > opening => th.posts.last().map(|p| p.id),
-        Some(_) => None,
+        Some((opening, th)) => open_unread(opening, th),
         None => row.and_then(|_| st.acts.thread.follow.get(&id)?.marked),
     }
 }
