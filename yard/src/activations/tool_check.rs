@@ -445,13 +445,13 @@ fn record(
 }
 
 /// The number in a `--version` line: the line's first word, or its second
-/// when the first is the tool's own name (`fiber 1.2.0 (5cfc3f3)`).
-fn version_number<'a>(version: &'a str, tool: &str) -> &'a str {
+/// when the first is the tool's own name (`fiber 1.2.0 (5cfc3f3)`). `None`
+/// when the line has no such word (`fiber` alone).
+fn version_number<'a>(version: &'a str, tool: &str) -> Option<&'a str> {
     let mut words = version.split_whitespace();
-    match words.next() {
-        Some(first) if first == tool => words.next().unwrap_or(""),
-        Some(first) => first,
-        None => "",
+    match words.next()? {
+        first if first == tool => words.next(),
+        first => Some(first),
     }
 }
 
@@ -475,7 +475,7 @@ fn record_report(
     let same = |said: &String| {
         version == said
             || version.split_whitespace().next() == Some(said.as_str())
-            || version_number(version, tool) == said.as_str()
+            || version_number(version, tool) == Some(said.as_str())
     };
     let ran = report.version.as_ref();
     let other = report.driver != tool || ran.is_some_and(|said| !same(said));

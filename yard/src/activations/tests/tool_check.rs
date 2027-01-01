@@ -267,6 +267,32 @@ fn fiber_version_in_pass_report_starts_the_role() {
     assert!(started.contains(&id), "held: {:?}", tool.held(id));
 }
 
+/// Whether a fiber tool printing `printed` starts its queued role on `report`.
+fn fiber_starts(printed: &str, report: serde_json::Value) -> bool {
+    let mut tool = Tool::new();
+    let fiber = tool.h.config.harness.remove("claude").unwrap();
+    tool.h.config.harness.insert("fiber".into(), fiber);
+    tool.version(printed);
+    std::fs::write(tool.h._dir.path().join("report"), report.to_string()).unwrap();
+    let id = tool.queue();
+    tool.check().contains(&id)
+}
+
+#[test]
+fn a_fiber_report_of_another_version_or_tool_is_no_pass() {
+    let pass = |driver: &str, version: &str| json!({"driver": driver, "version": version, "result": "passed", "steps": []});
+    assert!(!fiber_starts(
+        "fiber 1.2.0 (5cfc3f3)",
+        pass("fiber", "1.2.1")
+    ));
+    assert!(!fiber_starts(
+        "fiber 1.2.0 (5cfc3f3)",
+        pass("claude", "1.2.0")
+    ));
+    // A line with no version after the name has nothing to match.
+    assert!(!fiber_starts("fiber", pass("fiber", "")));
+}
+
 #[test]
 fn a_report_of_another_version_is_no_pass() {
     let tool = Tool::new();

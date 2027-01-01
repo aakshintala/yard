@@ -1589,7 +1589,19 @@ fn report(
     checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
     let lane = worker.as_ref().map(|worker| worker.runner.as_path());
-    checks.extend(role_tools::checks(&config, lane));
+    // Read-only, and only once yardd has made the store (as `store_check` does).
+    let store = config
+        .database
+        .exists()
+        .then(|| {
+            crate::store::Store::open_read_only(
+                &config.database,
+                std::sync::Arc::new(crate::ports::clock::SystemClock),
+            )
+            .ok()
+        })
+        .flatten();
+    checks.extend(role_tools::checks(&config, lane, store.as_ref()));
     // Builds run in this host's runner, as its user: cargo is asked of it.
     if let Some(worker) = &worker {
         checks.extend(runner_cargo_checks(&config, &worker.runner));

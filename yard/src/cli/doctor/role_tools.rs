@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use super::Check;
 use crate::config::{Config, role_tools};
+use crate::store::Store;
 use crate::worker::protocol::{Message, ToolReport};
 use crate::worker::runner::probe_tool;
 
@@ -21,8 +22,10 @@ const WAIT: Duration = Duration::from_secs(60);
 /// One line per activating role and tool it can reach. A role with an
 /// `account` asks its own runner; another asks `lane`, this host's runner.
 /// Without either, doctor probes locally only when it runs as yardd's user.
-pub(super) fn checks(config: &Config, lane: Option<&Path>) -> Vec<Check> {
-    checks_with_daemon_user(config, lane, || daemon_user(config))
+/// `store`, when yardd has made one, says which tools have a passing
+/// activation check on this host.
+pub(super) fn checks(config: &Config, lane: Option<&Path>, store: Option<&Store>) -> Vec<Check> {
+    checks_with_daemon_user(config, lane, store, || daemon_user(config))
 }
 
 fn daemon_user(config: &Config) -> Result<u32, String> {
@@ -36,6 +39,7 @@ fn daemon_user(config: &Config) -> Result<u32, String> {
 fn checks_with_daemon_user(
     config: &Config,
     lane: Option<&Path>,
+    store: Option<&Store>,
     daemon_user: impl Fn() -> Result<u32, String>,
 ) -> Vec<Check> {
     let mut checks = Vec::new();
@@ -72,10 +76,42 @@ fn checks_with_daemon_user(
                     Err(why) => Err(format!("tool unknown: {why}")),
                 },
             };
-            checks.push(line(label, harness, program, &whose, report));
+            let mut check = line(label, harness, program, &whose, report);
+            // A role with an account checks on that account's machine; the
+            // others check on this host, whose passing checks `store` holds.
+            if role.account.is_none()
+                && let Some(extra) = unpassed_note(config, store, harness)
+            {
+                check.note = Some(match check.note.take() {
+                    Some(note) => format!("{note}; {extra}"),
+                    None => extra,
+                });
+            }
+            checks.push(check);
         }
     }
     checks
+}
+
+/// What doctor says when no activation check has passed `harness` on this
+/// host, so a role switched to it is held until one does. Nothing is said
+/// when no check is set, since none runs.
+fn unpassed_note(config: &Config, store: Option<&Store>, harness: &str) -> Option<String> {
+    let store = store?;
+    if !config
+        .jobs
+        .activation_check
+        .as_deref()
+        .is_some_and(|check| !check.is_empty())
+    {
+        return None;
+    }
+    let passed = store.tool_check(&config.service.host, harness).ok()?.passed;
+    passed.is_none().then(|| {
+        format!(
+            "no activation check has passed {harness} on this host: a role on it is held until one does"
+        )
+    })
 }
 
 fn line(
