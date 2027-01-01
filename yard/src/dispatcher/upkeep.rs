@@ -152,7 +152,7 @@ impl Dispatcher {
             .and_then(|jobs| match activating {
                 true => crate::activations::tick_on(&self.store, &self.config, &*jobs, &|host| {
                     (
-                        super::hosts::role_host_now(&self.config, &self.shared, host),
+                        super::hosts::role_host_now(&self.store, &self.config, &self.shared, host),
                         super::kinds::host_kind(&self.config, &self.shared, host),
                     )
                 })

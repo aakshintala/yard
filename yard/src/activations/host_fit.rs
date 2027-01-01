@@ -18,9 +18,15 @@ pub(crate) struct HostNow {
     pub(crate) unread: bool,
     /// Why it is past its memory limit, if it is.
     pub(crate) memory: Option<String>,
+    /// From when it counts as down for moving threads off it, in ms since
+    /// the epoch; `None` while it is not down. Time yardd did not run, a
+    /// deploy and a planned worker restart are left out (role-machines.md
+    /// section 5).
+    pub(crate) down_since: Option<i64>,
 }
 
 /// Every reason `host` cannot take a new role session now; empty when it can.
+/// `due` is how many sessions wait to start there and count against its cap.
 /// `tool` says what holds the role's tool on `host`, as `tool_check::holds`
 /// does. That asks the machine and may start a check there, so it is called
 /// only when nothing else refuses the host.
@@ -29,6 +35,7 @@ pub(crate) fn refusals(
     config: &Config,
     host: &str,
     now: &HostNow,
+    due: u32,
     tool: impl FnOnce() -> Result<Option<String>, StoreError>,
 ) -> Result<Vec<String>, StoreError> {
     let mut why = Vec::new();
@@ -46,9 +53,13 @@ pub(crate) fn refusals(
     }
     if let Some(cap) = config.hosts.get(host).and_then(|host| host.role_sessions) {
         let running = store.role_sessions_on(host)?;
-        if running >= cap {
+        if running.saturating_add(due) >= cap {
+            let due = match due {
+                0 => String::new(),
+                due => format!(", {due} more wait to start there"),
+            };
             why.push(format!(
-                "it runs {running} role sessions and its role_sessions cap is {cap}"
+                "it runs {running} role sessions{due} and its role_sessions cap is {cap}"
             ));
         }
     }

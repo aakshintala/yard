@@ -12,12 +12,12 @@ use crate::config::{Enforce, HostKind, RoleMachine};
 const LIST: [&str; 3] = ["one", "two", "three"];
 
 /// A role that needs linux and lists three machines, each of which fits.
-struct Listed {
-    h: Harness,
+pub(super) struct Listed {
+    pub(super) h: Harness,
     now: RefCell<BTreeMap<&'static str, (HostNow, Option<HostKind>)>>,
 }
 
-fn listed(max_parallel: u32) -> Listed {
+pub(super) fn listed(max_parallel: u32) -> Listed {
     let mut h = harness(&format!(
         "max_parallel = {max_parallel}\nimprove_every_hours = 0"
     ));
@@ -43,6 +43,7 @@ fn listed(max_parallel: u32) -> Listed {
         connected: true,
         unread: false,
         memory: None,
+        down_since: None,
     };
     let fits = LIST.map(|name| (name, (now.clone(), Some(HostKind::Linux))));
     Listed {
@@ -52,35 +53,48 @@ fn listed(max_parallel: u32) -> Listed {
 }
 
 impl Listed {
-    fn tick(&self) -> Vec<i64> {
+    pub(super) fn tick(&self) -> Vec<i64> {
         let facts = |host: &str| self.now.borrow()[host].clone();
         tick_on(&self.h.store, &self.h.config, &self.h.jobs, &facts).unwrap()
     }
 
-    fn connected(&self, host: &'static str, connected: bool) {
+    pub(super) fn connected(&self, host: &'static str, connected: bool) {
         self.now.borrow_mut().get_mut(host).unwrap().0.connected = connected;
     }
 
-    fn full(&self, host: &'static str, full: bool) {
+    /// `host` is down from now on.
+    pub(super) fn down(&self, host: &'static str) {
+        let mut now = self.now.borrow_mut();
+        let now = &mut now.get_mut(host).unwrap().0;
+        (now.connected, now.down_since) = (false, Some(self.h.store.now().0));
+    }
+
+    pub(super) fn back(&self, host: &'static str) {
+        let mut now = self.now.borrow_mut();
+        let now = &mut now.get_mut(host).unwrap().0;
+        (now.connected, now.down_since) = (true, None);
+    }
+
+    pub(super) fn full(&self, host: &'static str, full: bool) {
         let memory = full.then(|| "low memory".to_string());
         self.now.borrow_mut().get_mut(host).unwrap().0.memory = memory;
     }
 
-    fn runs(&self, host: &'static str, kind: Option<HostKind>) {
+    pub(super) fn runs(&self, host: &'static str, kind: Option<HostKind>) {
         self.now.borrow_mut().get_mut(host).unwrap().1 = kind;
     }
 
     /// The newest run, of a new thread, or of the thread `root`.
-    fn thread(&self, root: Option<i64>) -> (i64, i64) {
+    pub(super) fn thread(&self, root: Option<i64>) -> (i64, i64) {
         let post = self.h.post("owner", ROLE, PostKind::Post, root);
         (root.unwrap_or(post), self.h.rows().last().unwrap().id)
     }
 
-    fn host(&self, id: i64) -> Option<String> {
+    pub(super) fn host(&self, id: i64) -> Option<String> {
         self.h.store.placed(id).unwrap().map(|placed| placed.host)
     }
 
-    fn hold(&self, host: &str) {
+    pub(super) fn hold(&self, host: &str) {
         let sql =
             "INSERT OR REPLACE INTO activation_hosts (host, failures, held) VALUES (?1, 3, 1)";
         crate::store::testing::connection(&self.h.store)

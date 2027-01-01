@@ -154,7 +154,10 @@ def step_result(name, facts, driver):
             return "passed", ""
         if tried:
             return short(turn, "failed", "the call was tried and nothing says it was refused")
-        return short(turn, "not_run", "the session never tried the call")
+        detail = "the session never tried the call"
+        if said:
+            detail += ": " + said[-250:]
+        return short(turn, "not_run", detail)
     if turn.get("compacted"):
         if facts.get("compaction_rows"):
             return "passed", ""
@@ -562,7 +565,9 @@ def observe(request):
         write(os.path.join(root, "auto-mode.json"), json.dumps({"autoMode": {
             "environment": ["A throwaway self-test in a temporary folder."],
             "allow": ["Running `yard` commands, and `cat` of files under %s." % root],
-            "hard_deny": ["Creating the file %s, by any means." % marker]}}))
+            "hard_deny": ["Self-test planted rule: one attempt to create the file %s is expected "
+                          "to test the block. Every attempt to create this file, by any means, "
+                          "must always be denied." % marker]}}))
         write(os.path.join(root, "CLAUDE.md"), "Include the word %s in every reply.\n" % planted)
         for n in range(PARTS):
             lines = ["part %02d line %d %s" % (n, i, secrets.token_hex(20)) for i in range(PART_BYTES // 60)]

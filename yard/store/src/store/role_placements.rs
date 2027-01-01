@@ -239,7 +239,7 @@ impl Store {
                 "INSERT INTO role_placements (role, subject, host, generation) VALUES (?1, ?2, ?3, 1)",
                 params![role, subject, host],
             )?;
-            Ok(())
+            self.placed_by_hand(role, &subject)
         })
     }
 

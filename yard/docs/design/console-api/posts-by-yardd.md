@@ -150,6 +150,7 @@ The post to the role is the owner's card less the lines written to the owner ("N
 It is an `alert`, posted once.
 
 One alert stands for a dead host: worker.md's, raised after `host_alert_secs`.
+A second, `role-lost:<host>`, is raised only when role threads are stuck there and a person must move them ([role-machines.md](../role-machines.md), section 5).
 parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own.
 The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names.
 They are not among the six alerts, so they get no owner card, hand-on or time limit.

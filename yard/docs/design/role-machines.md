@@ -57,6 +57,9 @@ Fake-runner tests cover the holds, retries and alerts, and runner tests cover th
 Ticket t-3482 lets the administrator give a role a list of machines, and yardd places the role's new work on one of them (section 1, "A list of machines").
 Its tests use fake machines and a fake link; a run over real machines is outstanding.
 
+Ticket t-3460 lets yardd move a waiting thread of such a role off a machine that is down (section 5, "A machine that stays down").
+Its tests use fake machines and a fake link.
+
 Ticket t-3254 finishes ticket 4: it joins the parts above into the ordinary start path.
 `[roles.<name>.machines.<host>]` holds the role's account on each other host.
 The service supplies the router's remote routes from saved routes, or before one is saved from that mapping, for new starts and for jobs found after a restart.
@@ -91,6 +94,7 @@ A placement is resolved and persisted before launch; queued work keeps that plac
 Changing the default affects only subjects with no saved placement, never a running or returning thread.
 
 Only the owner or admin sets a default, sets an override or moves a subject.
+yardd moves one itself in a single case: a waiting thread of a role with a list, off a machine that is down (section 5, "A machine that stays down").
 A role may request a move on the board but cannot move itself.
 Choosing a host does not grant filesystem or login access: it must already have an approved role-account mapping and pass preflight.
 A role without a list gets no fallback host, even when its default is unavailable.
@@ -113,11 +117,12 @@ Only the administrator sets either, in the config.
 - **Waiting.** When no listed host fits, the work waits and its reason names each host and why, such as `waits for a machine: mac: it is not connected; box: low memory`.
   Every tick asks again, and it never runs on a host outside the list.
   Waiting work takes none of the role's limits, so it does not keep other threads from starting.
-- **Affinity.** A thread stays on its machine, also when that is full or no longer in the list: only `yard role move` moves it.
+- **Affinity.** A thread stays on its machine, also when that is full or no longer in the list: only `yard role move` moves it, or yardd when the machine is down (section 5).
   A full machine steers only new work elsewhere.
   Work already placed that cannot start, for example because its relay does not open, waits for its own machine.
 - **By hand.** `yard role host --subject` and `yard role move` choose only among the listed hosts.
   `yard role host <role> <host>` is refused, and says to edit the list.
+  yardd never moves a thread whose machine a person chose this way.
 - **Taking the list away.** Work still waiting then goes to the role's default host.
 
 Choosing when the work starts, not when it is queued, means a machine that fills or drops out meanwhile costs nothing.
@@ -293,7 +298,8 @@ An owner request must name the machine, role, folders, credentials and desktop a
 
 A queued message remains durably on the board with delivery state `waiting for machine`, the chosen machine, last seen time and reason (asleep/offline only when known, otherwise unreachable).
 It has not been delivered to a model.
-There is no automatic wake, timed migration or launch on yardd's host.
+There is no automatic wake, and no launch on yardd's host in place of the chosen machine.
+The one timed move is that of a waiting thread whose role has a list ("A machine that stays down" below).
 A missing runner or failed preflight shows `blocked` with its exact remedy, not running.
 A remote start held over five minutes raises one `[alerts] host` alert per role, machine and cause, naming the role, machine, reason, waiting-run count and one repair command or guide section.
 The startup-failure alert also quotes the last startup error.
@@ -318,18 +324,45 @@ Stop shows `stop pending` until that machine acknowledges termination.
 Revocation prevents yard writes but is not proof of process death.
 
 On reconnect yardd finds by immutable route and key, reconciles results and usage, then resumes queued messages under normal harness rules.
-A lost machine can be abandoned only by an owner/admin action warning that code might still run there; it revokes credentials and fences the old placement generation before a fresh start elsewhere.
+A lost machine with a session that may still run can be abandoned only by an owner/admin action warning that code might still run there; it revokes credentials and fences the old placement generation before a fresh start elsewhere.
 Late results are retained as history, never accepted as the new placement's result.
 Startup-failure holds become per-host; one broken tool installation no longer holds every machine.
 Daily usage and unknown running reservations remain counted while disconnected.
 
+### A machine that stays down
+
+This is only for a role with a `hosts` list; every other role's threads wait as above.
+
+- **When.** A machine is down for this once its worker has been gone for `[service] role_move_after_minutes`, 15 by default.
+  The count starts again when yardd starts and when a deploy ends, and stands still during a deploy.
+  A worker asked to restart has ten minutes to return before its machine counts as down.
+  A rented machine that sleeps is not down.
+- **What moves.** A thread with queued work, when no session or plain helper of it, and no slot or edit helper of it on that machine, could still be running there.
+  An activation is marked running before its launch, so a queued one has launched nothing.
+  The thread goes to the first other machine of the list that fits, by the rules for new work (section 1).
+  It is the move of section 6, without a stop to wait for, and the thread's event says that its files and unpushed work stay on the old machine.
+- **What does not.** A thread with no queued work stays until work arrives.
+  A thread with a running activation, an attached session, a pending move or an abandoned job not yet known to have ended may still run there, so yardd never moves it.
+  Nor does it move a thread whose machine a person chose, by `yard role host --subject` or `yard role move`.
+  A thread placed before yard recorded who chose counts as one of these for good, since a wrong guess would lose its conversation.
+  A full machine moves nothing: a move loses the conversation, and waiting does not.
+  For the same reason a move counts the placed work that waits to start on the other machine against its `role_sessions` cap, so two threads never leave for one free session.
+- **No machine fits.** The thread waits, and its reason names the machine that is down and why each other one cannot take it.
+  Each tick asks again.
+- **The alert.** The role `[alerts] host` names, by default the chief, gets one alert for each machine.
+  It says that an old session may still be running there, and its detail lists each thread that may still run or was placed by hand, with the exact `yard role move ... --abandon-lost --confirm` command.
+  A change of that list is added to the alert's topic.
+  It ends when the machine returns or no such thread is left.
+- **When the machine returns.** Nothing moves back, and new work uses the list's order again.
+
 ## 6. Moving a thread
 
 `yard role move <role> --subject <kind>:<id> --host <host>` is an owner/admin operation.
-It checks the target first, then stops the old session and its plain helpers, including kept ones, and waits for confirmed end and cleanup before changing placement.
+yardd makes the same move itself only for a waiting thread on a machine that is down (section 5, "A machine that stays down"), where there is nothing to stop.
+The command checks the target first, then stops the old session and its plain helpers, including kept ones, and waits for confirmed end and cleanup before changing placement.
 Explicitly placed slot/edit helpers follow their existing lifecycle and are listed as remaining on their original host; they are never silently moved.
 A disconnected source blocks a normal move.
-The explicit lost-machine abandonment above is the only override, with a warning recorded on the thread.
+The explicit lost-machine abandonment above is the only override for a thread that may still run there, with a warning recorded on the thread.
 Moving back is another move, not recovery of the old generation.
 
 A move always starts a fresh harness conversation with the full brief and a move note.

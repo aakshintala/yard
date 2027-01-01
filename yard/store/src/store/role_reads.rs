@@ -367,6 +367,23 @@ impl Store {
         )?)
     }
 
+    /// How many subjects of any role wait to start on `host`, where they are
+    /// placed, and have nothing running: each will take a session there.
+    pub fn role_sessions_due_on(&self, host: &str) -> Result<u32, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM (
+                 SELECT DISTINCT a.role, a.subject_kind, a.subject_id
+                 FROM activations a JOIN activation_placements p ON p.activation = a.id
+                 WHERE a.state = 'queued' AND p.host = ?1
+                   AND NOT EXISTS (SELECT 1 FROM activations r
+                                   WHERE r.state = 'running' AND r.role = a.role
+                                     AND r.subject_kind = a.subject_kind
+                                     AND r.subject_id IS a.subject_id))",
+            [host],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Human session routes omit all machine words for job readers.
     pub fn session_machine_words(&self, job: &str) -> Result<String, StoreError> {
         if matches!(

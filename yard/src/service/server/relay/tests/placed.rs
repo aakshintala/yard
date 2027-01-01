@@ -770,6 +770,7 @@ fn a_listed_role_starts_on_the_machine_that_answers_and_its_thread_stays() {
                 connected: host != "gone",
                 unread: false,
                 memory: full.get().then(|| "low memory".to_string()),
+                down_since: None,
             };
             (now, None)
         };
