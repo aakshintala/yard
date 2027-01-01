@@ -101,7 +101,7 @@ pub(super) fn labelled(
         };
         let item = col().w(slot).h(height).absolute(left, 0.0);
         let item = match marks {
-            Some(marks) => (marks.press)(item.key(format!("{at}.mark.{i}")), &bar.name, said),
+            Some(marks) => marks.press(item.key(format!("{at}.mark.{i}")), &bar.name, said),
             None => item.role("listitem").label(said),
         };
         let item = item

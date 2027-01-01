@@ -26,7 +26,7 @@ The app draws that line, not the page.
 
 A page cannot approve, answer, send or change anything.
 Presses do what the app has built in: search, sort, filter, fold, and open a thread or a ticket.
-A press on a bar may filter the parts that share its rows ("Pressing a bar to filter"); it changes only what this reader sees.
+A press on a bar, a donut slice or a table row may filter the parts that share its rows ("Pressing a bar, a slice or a row to filter"); it changes only what this reader sees.
 
 One more is built in: **Ask about this**, on every part.
 It puts the part's name in a message box for the owner to finish and send.
@@ -95,7 +95,7 @@ The pages were not drawn.
 ### Shared rows
 
 Parts can draw from one set of rows, so the app knows that they show the same figures and can make them filter each other with no new query.
-`yardd` checks, fills and prints such parts, and the app filters them ("Pressing a bar to filter").
+`yardd` checks, fills and prints such parts, and the app filters them ("Pressing a bar, a slice or a row to filter").
 
 ```json
 {"v":1,"title":"Spend",
@@ -319,28 +319,29 @@ Closed, it costs nothing.
 The live store was not measured.
 Its views need no migration; the migration for named pages took 2.3 ms on a 458 MB copy of a test store (t-3345).
 
-## Pressing a bar to filter
+## Pressing a bar, a slice or a row to filter
 
 Built for bars (t-3522): single, stacked, flat and dense ones, and a stacked chart's legend.
-Donut slices, a donut's legend and the rows of a table with `by` are not pressable yet; they are filtered.
+Built for donuts and tables (t-3523): a donut's slices and the lines of its legend, and the rows of a table with `by`.
 
-- A press holds the bar's `by` column, or for a legend entry the `split` column, to that value for every part with the same `of`.
+- A press holds the `by` column of the bar, slice or row, or for a legend entry the `split` column, to that value for every part with the same `of`.
   Parts on other rows, and parts with `"filter": false`, never change, and the marks of such a part cannot be pressed.
 - A part that groups by the held column keeps all its marks: the held one keeps its colour and the others dim.
   Every other part is summed again from the matching rows.
 - One value is held for each column, and holds on different columns combine.
   A press on another mark moves the hold; a press on the held one lets go.
 - A line above the first part that can filter shows each hold as a chip, pressed to let go of it, and "Show all".
-  With nothing held it reads "Press a bar to filter", at the same height.
-  A page with no bar to press has no such line.
+  With nothing held it reads "Press a bar or a row to filter", at the same height.
+  A page with nothing to press has no such line.
 - A panel that leaves rows out names the holds beside its title, or under it when there is no room.
   A heading names those of the charts and tables under it that have no title of their own, on a post as well.
 - Bars stay in place at 0 when no row matches, and the scale follows the filtered figures.
   A table with `by` drops values with no matching row, and says "No rows" when none is left; stats show 0.
 - Line charts are filtered but cannot be pressed.
 - The press area is a bar's whole slot at full plot height, or its whole row when flat.
+  A pointer presses the donut slice under it, and nothing in the ring's hole or its corners; a slice too thin to press is pressed in the legend.
   Rows, legend entries and chips are at least 28 points high on the Mac and 44 on iPhone and iPad.
-- To a screen reader each bar and legend entry is a button with its name and figures, and says whether it is pressed.
+- To a screen reader each bar, slice, legend entry and grouped table row is a button with its name and figures, and says whether it is pressed.
   Tab reaches it, and Space and Enter press it.
 - A table's own search, filters, sort and totals work on the rows it shows, filter no other part, and are kept through a press.
 - Columns of panels, table widths and the room for a stacked chart's readout go by the unfiltered page, so a press does not move a panel to another column.
@@ -365,6 +366,7 @@ A filled page that still holds a query or `from` where a figure belongs is refus
 
 Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and charts draw in the app's theme.
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
+A zero-total donut whose slices can be pressed keeps its legend under those words, so a name can still be held.
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a kit chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 The app's own labelled upright bars draw their figures directly from the page's numbers.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.

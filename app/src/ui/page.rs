@@ -1,7 +1,7 @@
 //! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
 //! the state that holds the [`PageView`]: the Pages screen (`pages.rs`), a post's page
 //! (`thread/pages.rs`) and the opt-in inspection window. Tables are in `page/table.rs`, diagrams in
-//! `page/graph.rs`, a part's name in `page/ask.rs` and what a pressed bar filters in
+//! `page/graph.rs`, a part's name in `page/ask.rs` and what a press filters in
 //! `page/holds.rs`.
 
 use std::collections::HashMap;
@@ -597,7 +597,14 @@ where
                 (None, None) => titled(label, unfilled(k), k),
                 (Some(slices), None) => titled(
                     label,
-                    donut::draw(slices, *format, self.zone, self.held(part, of, by), k),
+                    donut::draw(
+                        slices,
+                        *format,
+                        self.zone,
+                        self.marks(part, of, by).as_ref(),
+                        &at,
+                        k,
+                    ),
                     k,
                 ),
             },

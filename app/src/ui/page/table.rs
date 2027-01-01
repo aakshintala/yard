@@ -12,12 +12,22 @@ use rune_kit::{
     TextInput,
 };
 
+use super::holds::{pressable, target};
 use super::{Draw, figure_with_money, weak, wrapped};
 use crate::client::page::{Cell, Column, ColumnKind, Format, Part, Row};
 use crate::profile::Zone;
 
 /// The tallest a table's box gets before its rows scroll.
 const HEIGHT: f32 = 430.0;
+
+/// The height a row of `part` is taken to have until it is drawn.
+pub(super) fn row_height(part: &Part) -> f32 {
+    if pressable(part) {
+        target().max(32.0)
+    } else {
+        32.0
+    }
+}
 
 /// What the reader has done to one table.
 pub(super) struct TableUi {
@@ -392,10 +402,10 @@ where
             }
         }
 
-        // The rows of another value than the one their column is held to.
-        let held = self.held(part, of, by).and_then(|held| {
-            let i = columns.iter().position(|c| Some(&c.id) == by.as_ref())?;
-            Some((i, held.to_owned()))
+        // The rows of a grouped table, pressed to hold the value in its `by` column.
+        let marks = self.marks(part, of, by).and_then(|marks| {
+            let by = columns.iter().position(|c| Some(&c.id) == by.as_ref())?;
+            Some((by, marks))
         });
         let lines: Rc<[Line]> = lines(columns, rows, ui, group, totals, self.zone, &whole).into();
 
@@ -477,18 +487,19 @@ where
         let (keys, drawn) = (Rc::clone(&lines), Rc::clone(&lines));
         let (keys_at, kit) = (at.to_owned(), k.clone());
         let measure_at = at.to_owned();
+        let titles: Vec<String> = columns.iter().map(|c| c.title.clone()).collect();
         let body = col()
             .w_full()
             .key(format!("{at}.body"))
             .growth(GrowthSpec::default())
             .virtual_rows_key_with(
                 lines.len(),
-                32.0,
+                row_height(part),
                 move |_: &S, i, emit: &mut dyn FnMut(&str)| emit(&keys[i].key(&keys_at)),
                 move |_: &S, i| {
                     let k = &kit;
                     let line = &drawn[i];
-                    let (texts, strong) = match line {
+                    let (texts, mark) = match line {
                         Line::Group(name) => {
                             let name = if name.is_empty() { "None" } else { name };
                             return col().w_full().py(8.0).fill(k.c.layer_01).child(
@@ -497,10 +508,11 @@ where
                                     .color(k.c.text_base),
                             );
                         }
-                        Line::Row(_, texts) => (texts, false),
-                        Line::Totals(texts) => (texts, true),
+                        Line::Row(_, texts) => (texts, marks.as_ref()),
+                        Line::Totals(texts) => (texts, None),
                     };
-                    let dims = !strong && held.as_ref().is_some_and(|(i, held)| texts[*i] != *held);
+                    let strong = matches!(line, Line::Totals(_));
+                    let dims = mark.is_some_and(|(by, marks)| marks.dims(&texts[*by]));
                     let color = if dims { k.c.text_faint } else { k.c.text_base };
                     let mut all = row()
                         .w_full()
@@ -523,7 +535,16 @@ where
                         }
                         all = all.child(c.size_el(cell, None));
                     }
-                    all
+                    let Some((by, marks)) = mark else {
+                        return all;
+                    };
+                    let figures = titles.iter().zip(texts).enumerate();
+                    let figures: Vec<String> = figures
+                        .filter(|(i, _)| i != by)
+                        .map(|(_, (title, text))| format!("{title} {text}"))
+                        .collect();
+                    let said = format!("{}: {}", texts[*by], figures.join(", "));
+                    marks.press(all.min_h(target()).center_y(), &texts[*by], said)
                 },
             )
             .on_layout_tx(move |s: &mut S, [_, _, _, height], tx| {

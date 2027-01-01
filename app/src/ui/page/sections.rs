@@ -24,7 +24,7 @@ pub(super) fn prepare(parts: &[Part], at: &str, sections: &mut HashMap<String, (
                 let key = format!("{at}.{i}");
                 if let Part::Table { rows, .. } = &parts[i + 1] {
                     let count = rows.as_ref().map_or(0, Vec::len).min(21) as f32;
-                    let estimate = 72.0 + (count * 32.0).min(420.0);
+                    let estimate = 72.0 + (count * table::row_height(&parts[i + 1])).min(420.0);
                     let (column, height) = *sections
                         .entry(key)
                         .or_insert_with(|| (usize::from(heights[1] < heights[0]), estimate));
@@ -103,7 +103,7 @@ where
                     .table_content_heights
                     .get(&format!("{at}.{}", index + 1))
                     .copied()
-                    .unwrap_or(rows.len() as f32 * 32.0);
+                    .unwrap_or(rows.len() as f32 * table::row_height(&parts[index + 1]));
                 last_box[column] = Some((key, (content + self.k.text_size(30.0) - 430.0).max(0.0)));
             }
         }

@@ -42,6 +42,7 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
 }
 
 fn drawn_with_panels(page: &str, size: (f32, f32), dark: bool, panels: bool) -> Runtime<Shown> {
+    crate::ui::post_actions::set_phone(size.0 == PHONE.0);
     let page = check(page.as_bytes()).unwrap();
     let spec = AppSpec::<Shown>::new(
         "Page",
