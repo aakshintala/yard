@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 
 mod shared;
+pub(crate) use shared::{Hold, filters, narrows};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +69,9 @@ pub(crate) struct Stat {
     pub hint: Option<String>,
     pub format: Option<Format>,
     pub trend: Option<Trend>,
+    /// The sum of shared rows that `value` was written from.
+    #[serde(skip)]
+    shared: Option<shared::SharedSum>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

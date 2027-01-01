@@ -151,10 +151,11 @@ where
                 })
                 .on_layout_tx(move |s: &mut S, [_, _, _, height], tx| {
                     let view = get_mut(s);
+                    let held = !view.holds.is_empty();
                     let unchanged = view
                         .section_heights
                         .get(&measure_key)
-                        .is_some_and(|old| (old - height).abs() < 0.5)
+                        .is_some_and(|old| table::settled(*old, height, held))
                         && (view.table_growth.get(&measure_key).copied().unwrap_or(0.0) - extra)
                             .abs()
                             < 0.5;

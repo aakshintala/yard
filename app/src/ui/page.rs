@@ -1,31 +1,34 @@
 //! A checked page's parts (`yard/docs/design/pages.md`), drawn in the app's theme. Generic over
 //! the state that holds the [`PageView`]: the Pages screen (`pages.rs`), a post's page
 //! (`thread/pages.rs`) and the opt-in inspection window. Tables are in `page/table.rs`, diagrams in
-//! `page/graph.rs` and a part's name in `page/ask.rs`.
+//! `page/graph.rs`, a part's name in `page/ask.rs` and what a pressed bar filters in
+//! `page/holds.rs`.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::shape::Shape;
-use rune::{El, Tx, col, el, row};
+use rune::{El, Tx, col, row};
 use rune_kit::diff::{DiffState, DiffView, FileDiff};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{
     BarChart, Button, ButtonVariant, Collapsible, ControlSize, Kit, LineChart, Markdown, ZoomPan,
 };
 
-use crate::client::page::{Figure, Format, Page, Part, Stat, Trend};
+use crate::client::page::{Format, Hold, Page, Part};
 use crate::profile::Zone;
-use crate::ui::theme::{page_heading, page_number, page_title, select_tree};
-use present::{failed, fenced, figure_with_money, plain, titled, unfilled, weak, wrapped};
+use crate::ui::theme::{page_heading, page_title, select_tree};
+use present::{failed, fenced, figure_with_money, plain, unfilled, weak, wrapped};
 
 mod ask;
 mod bars;
 mod donut;
 mod graph;
+mod holds;
 mod present;
+mod press_bars;
 mod sections;
 mod stacked;
+mod stats;
 mod table;
 
 /// Under this width, in points, bars lie flat.
@@ -58,6 +61,10 @@ pub(crate) struct PageView {
     table_content_heights: HashMap<String, f32>,
     /// Hovered category in each chart.
     hovered: HashMap<String, usize>,
+    /// The values held, in the order they were pressed; one for each column.
+    holds: Vec<Hold>,
+    /// The parts that leave rows out for them, by their place, with the figures they then show.
+    filtered: HashMap<String, Part>,
     /// The place of the diagram that is full screen, and how it is zoomed.
     full: Option<String>,
     zoom: ZoomPan,
@@ -93,6 +100,8 @@ impl PageView {
             table_growth: HashMap::new(),
             table_content_heights: HashMap::new(),
             hovered: HashMap::new(),
+            holds: Vec::new(),
+            filtered: HashMap::new(),
             full: None,
             zoom: ZoomPan::default(),
             link: None,
@@ -155,6 +164,7 @@ impl PageView {
             &mut self.diffs,
             &mut self.tables,
         );
+        self.filter();
     }
 
     /// The diagram pressed, over the whole window of `size`: a layer for the host's root.
@@ -225,6 +235,14 @@ impl PageView {
     }
 }
 
+/// A panel's title, and how wide it is on one line.
+fn panel_title(title: &str, k: &Kit) -> (El, f32) {
+    let font = k.text(rune::TextStyle::new(15.0, 600.0).lh(20.0));
+    let width = rune::text::measure(title, &[], font, None).0;
+    let words = wrapped(title.to_owned()).font(font).color(k.c.text_base);
+    (words, width)
+}
+
 /// Calls `each` with every part and its place, through folds and timelines.
 fn walk<'a>(parts: &'a [Part], at: &str, each: &mut impl FnMut(&'a Part, &str)) {
     for (i, part) in parts.iter().enumerate() {
@@ -273,8 +291,11 @@ where
 {
     fn parts(&self, parts: &[Part], at: &str) -> Vec<El> {
         let mut result = Vec::new();
+        // The part each element starts with.
+        let mut starts = Vec::new();
         let mut i = 0;
         while i < parts.len() {
+            starts.push(i);
             if let Some((layout, end)) = self.table_sections(parts, at, i) {
                 result.push(layout);
                 i = end;
@@ -353,6 +374,11 @@ where
             };
             result.push(col().w_full().min_w(0.0).pt(before).child(content));
         }
+        if let Some(first) = self.hold_line_at(parts, at)
+            && let Some(before) = starts.iter().rposition(|start| *start <= first)
+        {
+            result.insert(before, col().w_full().pt(16.0).child(self.hold_line()));
+        }
         result
     }
 
@@ -388,32 +414,28 @@ where
             .radius(10.0)
             .key(format!("{at}.panel"));
         if let Some(title) = heading {
-            box_ = box_.child(
-                wrapped(title.to_owned())
-                    .font(self.k.text(rune::TextStyle::new(15.0, 600.0).lh(20.0)))
-                    .color(self.k.c.text_base)
-                    .role("heading"),
-            );
+            let (words, width) = panel_title(title, self.k);
+            box_ = box_.child(inner.held_title(part, words.role("heading"), width));
         }
         box_.child(inner.part_inner(part, at))
     }
 
     fn part_inner(&self, part: &Part, at: String) -> El {
         let k = self.k;
+        // Its figures with every row, which choose its layout so that a press does not.
+        let full = part;
+        let part = (self.get)(self.s).filtered.get(&at).unwrap_or(full);
         let titled = |label: &Option<String>, body: El, k: &Kit| {
-            if self.in_panel {
-                let mut all = col().w_full().gap(12.0);
-                if let Some(label) = label {
-                    all = all.child(
-                        wrapped(label.clone())
-                            .font(k.text(rune::TextStyle::new(15.0, 600.0).lh(20.0)))
-                            .color(k.c.text_base),
-                    );
-                }
-                all.child(body)
-            } else {
-                titled(label, body, k)
-            }
+            let title = label.as_ref().map(|label| {
+                let (title, width) = if self.in_panel {
+                    panel_title(label, k)
+                } else {
+                    let width = rune::text::measure(label, &[], k.ty.small, None).0;
+                    (weak(label, k), width)
+                };
+                self.held_title(full, title, width)
+            });
+            col().w_full().gap(12.0).children(title).child(body)
         };
         let el = match part {
             Part::Empty { title, text } => {
@@ -463,6 +485,9 @@ where
                 series,
                 format,
                 error,
+                of,
+                by,
+                split,
                 ..
             } => match (bars, labels.as_ref().zip(series.as_ref()), error) {
                 (_, _, Some(error)) => titled(label, failed(error, k), k),
@@ -473,22 +498,22 @@ where
                     label,
                     stacked::draw(
                         (labels, series),
+                        match full {
+                            Part::BarChart {
+                                series: Some(all), ..
+                            } => all,
+                            _ => series,
+                        },
                         *format,
                         self.zone,
                         horizontal == &Some(true) || self.width < NARROW,
                         (self.width, &at),
                         k,
-                        ((self.get)(self.s).hovered.get(&at).copied(), {
-                            let get_mut = self.get_mut;
-                            let key = at.clone();
-                            Rc::new(move |s: &mut S, index| {
-                                if let Some(index) = index {
-                                    get_mut(s).hovered.insert(key.clone(), index);
-                                } else {
-                                    get_mut(s).hovered.remove(&key);
-                                }
-                            })
-                        }),
+                        (
+                            (self.get)(self.s).hovered.get(&at).copied(),
+                            self.on_hover(&at),
+                        ),
+                        self.marks(part, of, by).zip(self.marks(part, of, split)),
                     ),
                     k,
                 ),
@@ -496,11 +521,36 @@ where
                 (Some(bars), None, None) if bars.is_empty() => {
                     titled(label, weak("No figures", k), k)
                 }
+                (Some(bars), None, None) if holds::pressable(part) => {
+                    let Part::BarChart {
+                        bars: Some(all), ..
+                    } = full
+                    else {
+                        unreachable!("filtering keeps a part's kind")
+                    };
+                    let flat = horizontal == &Some(true) || self.width < NARROW;
+                    let drawing = self.marks(part, of, by).map(|marks| {
+                        let chart = press_bars::Chart {
+                            bars,
+                            all,
+                            format: *format,
+                            zone: self.zone,
+                            width: self.width,
+                            at: &at,
+                            k,
+                            marks,
+                            hovered: (self.get)(self.s).hovered.get(&at).copied(),
+                            on_hover: self.on_hover(&at),
+                        };
+                        chart.draw(flat)
+                    });
+                    titled(label, col().w_full().children(drawing), k)
+                }
                 (Some(bars), None, None) => 'chart: {
                     if horizontal != &Some(true)
                         && self.width >= NARROW
                         && let Some(drawing) =
-                            bars::labelled(bars, *format, self.zone, self.width, &at, k)
+                            bars::labelled(bars, bars, *format, self.zone, self.width, &at, k, None)
                     {
                         break 'chart titled(label, drawing, k);
                     }
@@ -538,13 +588,17 @@ where
                 slices,
                 format,
                 error,
+                of,
+                by,
                 ..
             } => match (slices, error) {
                 (_, Some(error)) => titled(label, failed(error, k), k),
                 (None, None) => titled(label, unfilled(k), k),
-                (Some(slices), None) => {
-                    titled(label, donut::draw(slices, *format, self.zone, k), k)
-                }
+                (Some(slices), None) => titled(
+                    label,
+                    donut::draw(slices, *format, self.zone, self.held(part, of, by), k),
+                    k,
+                ),
             },
             Part::LineChart {
                 label,
@@ -632,7 +686,7 @@ where
             Part::Table { error, rows, .. } => match (rows, error) {
                 (_, Some(error)) => failed(error, k),
                 (None, None) => unfilled(k),
-                (Some(_), None) => self.table(part, &at),
+                (Some(_), None) => self.table(part, full, &at),
             },
             Part::Graph { nodes, edges, .. } => self.graph(nodes, edges, &at),
         };
@@ -686,85 +740,6 @@ where
             fold = fold.child(inner.children(self.parts(parts, at)));
         }
         fold.build(self.k)
-    }
-
-    fn stats(&self, items: &[Stat]) -> El {
-        let k = self.k;
-        let mut all = row().w_full().flex_wrap().gap(12.0);
-        let capacity = ((self.width + 12.0) / 172.0).floor().max(1.0) as usize;
-        let rows = items.len().div_ceil(capacity);
-        let columns = items.len().div_ceil(rows.max(1)).max(1) as f32;
-        let column_width = ((self.width - (columns - 1.0) * 12.0) / columns).max(0.0);
-        for item in items {
-            let whole = matches!(item.format, Some(Format::Money))
-                && (matches!(&item.value, Figure::Number(n) if n.abs() >= 100.0)
-                    || matches!(&item.trend, Some(Trend::Values(v)) if v.iter().any(|n| n.abs() >= 100.0)));
-            let value = match &item.value {
-                Figure::Text(t) => t.clone(),
-                Figure::Number(n) => figure_with_money(*n, item.format, self.zone, whole),
-                Figure::Query(_) | Figure::Shared(_) => "not filled".into(),
-            };
-            let mut stat = col()
-                .w(column_width)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(weak(&item.label, k));
-            let mut number = row()
-                .min_w(0.0)
-                .flex_wrap()
-                .gap(8.0)
-                .child(wrapped(value).font(page_number(k)).color(k.c.text_base));
-            if let Some(Trend::Values(values)) = &item.trend
-                && values.len() >= 2
-            {
-                let scale = values
-                    .iter()
-                    .fold(0.0_f64, |a, b| a.max(b.abs()))
-                    .max(f64::MIN_POSITIVE);
-                let scaled: Vec<f64> = values.iter().map(|v| v / scale).collect();
-                let min = scaled.iter().copied().fold(f64::INFINITY, f64::min);
-                let max = scaled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let points: Vec<[f32; 2]> = scaled
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        let x = 2.0 + 76.0 * i as f32 / (scaled.len() - 1) as f32;
-                        let y = if min == max {
-                            12.0
-                        } else {
-                            22.0 - (20.0 * (v - min) / (max - min)) as f32
-                        };
-                        [x, y]
-                    })
-                    .collect();
-                let label = format!(
-                    "{} trend: {}",
-                    item.label,
-                    values
-                        .iter()
-                        .map(|v| figure_with_money(*v, item.format, self.zone, whole))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-                number = number.child(
-                    el().w(80.0)
-                        .h(24.0)
-                        .key(format!("trend-{}", item.label))
-                        .label(label)
-                        .shape(Shape::new().view_box(80.0, 24.0).stroke(
-                            points,
-                            2.0,
-                            k.c.text_base,
-                        )),
-                );
-            }
-            stat = stat.child(number);
-            if let Some(hint) = &item.hint {
-                stat = stat.child(weak(hint, k));
-            }
-            all = all.child(stat);
-        }
-        all
     }
 
     /// Writes a chart's figures. Rune's charts hold them as `f32`, too coarse for a time,

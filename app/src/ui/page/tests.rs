@@ -121,6 +121,7 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
         .collect()
 }
 
+mod holds;
 mod layout;
 mod shared_rows;
 mod table_tests;
