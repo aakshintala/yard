@@ -5,8 +5,11 @@ new-channel-name "" 16 64 358 28 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 24 70 342 16 bg=#e0e0e0 ink=#202020 label="Name"
 new-channel-scope "" 16 100 358 28 bg=#e0e0e0 ink=#202020
 - "One thread for each flaky test, by its test id." 24 106 342 16 bg=#e0e0e0 ink=#202020 label="Scope: one line saying what belongs in it"
-channel-save "" 16 140 54 24 bg=#e0e0e0 ink=#a0a0a0 label="Save"
-- "Save" 28 142 30 20 bg=#e0e0e0 ink=#a0a0a0
+- "Who answers here" 0 128 390 36 bg=#e0e0e0 ink=#606060
+channel-answers-picker "" 0 164 390 40 bg=#e0e0e0 ink=#202020 label="Who answers here: Nobody set"
+- "Who answers here: Nobody set" 16 174 330 20 bg=#e0e0e0 ink=#202020
+channel-save "" 16 216 54 24 bg=#e0e0e0 ink=#a0a0a0 label="Save"
+- "Save" 28 218 30 20 bg=#e0e0e0 ink=#a0a0a0
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

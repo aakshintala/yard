@@ -118,18 +118,3 @@ fn a_rented_host_that_is_down_unasked_is_refused_until_left_out() {
     assert_eq!(deploy.without, ["broken"]);
     assert!(deploy.asleep.is_empty());
 }
-
-/// While renting is switched off, a row left from it changes no deploy: a
-/// host that is not connected is refused until a person leaves it out.
-#[test]
-fn a_deploy_treats_rented_hosts_as_any_while_renting_is_off() {
-    for wanted in [ASLEEP, UP] {
-        let world = renting(&format!("off-{wanted}"), &[("away", wanted)]);
-        world.server.shared.stop_renting();
-        world.refuses(&["start"], &["away", "not connected"]);
-        world.deploy(&["start", "--without", "away"]).unwrap();
-        let deploy = world.store.deploy().unwrap().unwrap();
-        assert_eq!(deploy.without, ["away"]);
-        assert!(deploy.asleep.is_empty(), "{wanted}");
-    }
-}

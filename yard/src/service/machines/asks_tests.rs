@@ -28,7 +28,6 @@ struct World {
     fake: Arc<Fake>,
     config: Config,
     now: i64,
-    ready: bool,
     worktree: Option<WorktreeState>,
 }
 
@@ -42,7 +41,6 @@ impl World {
             fake,
             config,
             now: 1_000,
-            ready: true,
             worktree: None,
         }
     }
@@ -60,7 +58,6 @@ impl World {
             rental: &|_| Some(self.fake.clone()),
             worktree: &|_| Ok(self.worktree.clone()),
             now: self.now,
-            ready: self.ready,
         }
         .run(&command)
         .map(|output| output.text)
@@ -97,29 +94,6 @@ impl World {
     fn machine(&self) -> RentedMachine {
         self.store.live_rented_machine("rented-1").unwrap().unwrap()
     }
-}
-
-#[test]
-fn renting_is_refused_until_it_is_turned_on() {
-    let mut world = World::new();
-    world.ready = false;
-    for args in [
-        &["rent", "rented-1"][..],
-        &["sleep", "rented-1"],
-        &["delete", "rented-1"],
-    ] {
-        assert_eq!(
-            world.run(args).unwrap_err(),
-            "Renting machines isn't ready yet"
-        );
-    }
-    assert_eq!(
-        world
-            .store
-            .open_machine_ask(KeepItem::Spend, "rented-1")
-            .unwrap(),
-        None
-    );
 }
 
 #[test]
@@ -303,7 +277,6 @@ fn delete_warning_does_not_read_unrelated_ticket_history() {
         rental: &|_| Some(world.fake.clone()),
         worktree: &|_| Ok(None),
         now: world.now,
-        ready: world.ready,
     };
     assert!(
         asks.lost_with(ticket, false)
@@ -318,13 +291,11 @@ fn delete_warning_does_not_read_unrelated_ticket_history() {
 
 #[test]
 fn list_prints_every_rented_host() {
-    let mut world = World::new();
-    world.ready = false;
+    let world = World::new();
     assert_eq!(
         world.run(&["list"]).unwrap(),
         "HOST      WANTED  STATE       REASON  SPENT  LIMIT  DISK KEPT UNTIL\n\
-         rented-1  -       not rented  -       $0.00  $40    -\n\
-         Renting machines isn't ready yet"
+         rented-1  -       not rented  -       $0.00  $40    -"
     );
     let mut world = World::rented();
     let mut machine = world.machine();

@@ -36,6 +36,7 @@ mod clean;
 pub mod forget;
 pub(crate) mod hub;
 mod reviewer;
+mod rules;
 pub mod stop;
 
 use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
@@ -298,7 +299,10 @@ pub(crate) fn attempt(
     on: &mut dyn FnMut(&Event),
 ) -> Outcome {
     if spec.startup.is_some() {
-        let checked = role_home(spec).and_then(|home| clean::check(&home, &spec.model));
+        let checked = role_home(spec).and_then(|home| {
+            clean::check(&home, &spec.model)?;
+            rules::install(&home)
+        });
         if let Err(error) = checked {
             return outcome(
                 crash(spec.resume.clone(), error),

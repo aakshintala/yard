@@ -21,7 +21,7 @@ use crate::values::clock::Clock;
 use crate::worker::protocol::{CacheCall, Message};
 
 use super::bounded::{Bounded, Calls, LIMIT};
-use super::pass::{Pass, PassError};
+use super::pass::{Pass, PassError, SettingUp};
 
 const EVERY: Duration = Duration::from_secs(30);
 /// How often a service is asked for machines yard has no record of.
@@ -37,6 +37,8 @@ pub(crate) struct Watcher {
     pub lanes: Arc<dyn Lanes>,
     pub rental: Box<RentalFor>,
     pub network: Box<NetworkFor>,
+    /// What sets a machine up; none in a test that makes no machine.
+    pub setup: Option<SettingUp>,
     /// How long a look waits for one answer of a service.
     pub limit: Duration,
     calls: Calls,
@@ -76,6 +78,7 @@ impl Watcher {
             lanes,
             rental,
             network,
+            setup: None,
             limit: LIMIT,
             calls: Calls::default(),
             running: Mutex::default(),
@@ -166,6 +169,7 @@ impl Watcher {
                 }))
             },
             network: (self.network)(&config),
+            setup: self.setup.as_ref(),
             stop_jobs: &|ticket, keys| {
                 let stopped = self.lanes.stop_jobs(ticket, Some(keys), &self.shared);
                 stopped.map_err(|error| error.to_string())

@@ -15,6 +15,8 @@ use crate::store::{Reason, Waiting, testing};
 mod idle_tests;
 #[path = "leave_tests.rs"]
 mod leave_tests;
+#[path = "setting_up_tests.rs"]
+mod setting_up_tests;
 #[path = "spend_tests.rs"]
 mod spend_tests;
 
@@ -102,6 +104,8 @@ struct World {
     prepares: AtomicI64,
     /// Whether the worker ends a job it is told to stop.
     ends_jobs: AtomicBool,
+    /// What sets the machine up, in a test that makes one.
+    setup: Option<SettingUp>,
 }
 
 impl World {
@@ -112,6 +116,15 @@ impl World {
         store
             .create_rented_machine(&row(HOST, wanted, why))
             .unwrap();
+        let world = World::on(store, config);
+        world
+            .fake
+            .insert_machine("yard-rented-1".into(), machine("m-rented-1", state));
+        world
+    }
+
+    /// No machine yet, here or at the service.
+    fn on(store: Store, config: Config) -> World {
         let world = World {
             store,
             config,
@@ -123,11 +136,9 @@ impl World {
             ready: AtomicBool::new(true),
             prepares: AtomicI64::new(0),
             ends_jobs: AtomicBool::new(false),
+            setup: None,
         };
         world.new_workers_clock();
-        world
-            .fake
-            .insert_machine("yard-rented-1".into(), machine("m-rented-1", state));
         world.fake.set_terms(Some(0.0), Some("$20 a month"));
         world.fake.set_time((START / 1000) as u64);
         world
@@ -158,6 +169,7 @@ impl World {
 
     fn with<T>(&self, run: impl FnOnce(&Pass<'_>) -> T) -> T {
         run(&Pass {
+            setup: self.setup.as_ref(),
             store: &self.store,
             config: &self.config,
             shared: &self.shared,
@@ -795,6 +807,7 @@ fn a_command_during_the_pass_wins() {
     };
     let asked = std::cell::Cell::new(false);
     let pass = Pass {
+        setup: None,
         store: &world.store,
         config: &world.config,
         shared: &world.shared,

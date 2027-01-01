@@ -47,5 +47,8 @@ new-channel-name "" 316 100 760 28 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 324 106 744 16 bg=#e0e0e0 ink=#202020 label="Name"
 new-channel-scope "" 316 136 760 28 bg=#e0e0e0 ink=#202020
 - "One thread for each flaky test, by its test id." 324 142 744 16 bg=#e0e0e0 ink=#202020 label="Scope: one line saying what belongs in it"
-channel-save "" 316 176 54 24 bg=#e0e0e0 ink=#a0a0a0 label="Save"
-- "Save" 328 178 30 20 bg=#e0e0e0 ink=#a0a0a0
+- "Who answers here" 300 164 792 36 bg=#e0e0e0 ink=#606060
+channel-answers-picker "" 300 200 792 40 bg=#e0e0e0 ink=#202020 label="Who answers here: Nobody set"
+- "Who answers here: Nobody set" 316 210 732 20 bg=#e0e0e0 ink=#202020
+channel-save "" 316 252 54 24 bg=#e0e0e0 ink=#a0a0a0 label="Save"
+- "Save" 328 254 30 20 bg=#e0e0e0 ink=#a0a0a0

@@ -461,6 +461,7 @@ It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope
 A channel stays current until hidden; the triage brief lists all unhidden channels together.
 Older apps continue to read `keeper: null` and `kind: "work"`.
 Nav includes `answers`, the stored role name or null, even when that role is no longer configured.
+Nav also gives `triage` as the configured triage role and `roles[role].takes_activations` using the same routing state as writes, so a client can explain the untagged recipient without guessing from role presence.
 An owner-created root in a channel, with no `to` and no tags, goes to its answering role when that role is configured and takes activations: it is subscribed and started as an ordinary addressed post, with no triage note or untriaged trouble.
 Any tag takes precedence; an unset or unavailable role, or General, uses the existing triage route.
 A move, reply, alert or role's own post does not use this setting, and the role gains no channel-management right.

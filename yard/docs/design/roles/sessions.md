@@ -503,6 +503,9 @@ Whatever is not in a session's context can be looked up, and the brief says wher
   The names are the ones `--schema` shows that caller, so a wrong guess costs one retry and no identity table is ever named there; the refusal of an identity table, and every other refusal and error, adds none (t-1798).
 - `yard find "<question>" [--ticket <id>] [--repo <r>]` (t-2099): one question, answered by a cheap model, `claude-haiku-5-5`, so the asking session pays only for the answer.
   It runs in the caller's `yard` command: the model works in a fresh clone at `origin/<base_branch>` of the repository the command is run in (else yardd's clone of `--repo`, or of its only repo, both of which yardd names to a caller with no config; with none, the records alone).
+  If that served repository has no such clone, find reuses or creates `~/clones/<owner>/<name>` in the caller's account, cloning public GitHub repositories without login to a temporary sibling and renaming it into place.
+  Concurrent finds reuse the published copy; a failed clone does not publish a partial one, and its error explains the failure and how to address it.
+  Role starts name the copy location and the `yard find "<question>" --repo <owner/name>` command; they do not clone repositories in advance.
   Run in a clone of a repository no config names, the find is refused.
   With neither `origin/<base_branch>` nor a local `<base_branch>` there, the find is refused: nothing else is read for it.
   The model has no user or project settings, tools that read files of that clone, and of the shell only `yard ticket show`, `read`, `search` and `query`, under `YARD_DELEGATED=1` and with the caller's config, if it has one.

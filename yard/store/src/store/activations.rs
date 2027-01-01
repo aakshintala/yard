@@ -518,17 +518,7 @@ impl Store {
     /// alerts `owner`, once (D-169-1, 2). An ordinary run on a stand-up's
     /// topic, one the owner's post started, never holds a stand-up turn: the
     /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
-    #[cfg(any(test, feature = "test-support"))]
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
-        self.startable_activations_on(None)
-    }
-
-    /// Select starts for the local engine before reserving parallel, ticket or
-    /// session capacity. Running rows always count, whatever their saved host.
-    pub fn startable_activations_on(
-        &self,
-        host: Option<&str>,
-    ) -> Result<Vec<Activation>, StoreError> {
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -554,13 +544,6 @@ impl Store {
             }
             // Its thread's old session might still run (role-machines.md 5).
             if row.state == ActivationState::Queued && self.held_by_move(&row)? {
-                continue;
-            }
-            if row.state == ActivationState::Queued
-                && let Some(host) = host
-                && !self.routing.remote_roles.is_on()
-                && self.activation_placement(row.id)?.host != host
-            {
                 continue;
             }
             // A queued commitment retry may have been settled since its bad
@@ -591,6 +574,16 @@ impl Store {
                     self.end_alert_batch(batch)?;
                 }
                 continue;
+            }
+            // A row for a machine the role may not use goes to the engine, which
+            // holds it with the reason; it takes no parallel, ticket or session
+            // capacity from one that can start.
+            if row.state == ActivationState::Queued && !self.routing.role_host.is_empty() {
+                let host = self.activation_placement(row.id)?.host;
+                if self.placement_host_allowed(&row.role, &host).is_err() {
+                    startable.push(row);
+                    continue;
+                }
             }
             let on = row.subject()?;
             let ordinary = row.standup.is_none() && self.standup_root_of(on)?.is_some();

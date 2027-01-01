@@ -498,7 +498,7 @@ fn a_broken_host_holds_only_its_queued_work_and_keeps_its_own_streak() {
     assert!(!store.activations_held_on("lane-host").unwrap());
     assert_eq!(
         store
-            .startable_activations_on(Some("lane-host"))
+            .startable_activations()
             .unwrap()
             .iter()
             .map(|row| row.id)
@@ -510,12 +510,7 @@ fn a_broken_host_holds_only_its_queued_work_and_keeps_its_own_streak() {
             .activation_host_ended_on("lane-host", EndReason::Failed, &failed)
             .unwrap();
     }
-    assert!(
-        store
-            .startable_activations_on(Some("lane-host"))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(store.startable_activations().unwrap().is_empty());
     store.resume_activations().unwrap();
     assert!(!store.activations_held_on("remote").unwrap());
     assert!(!store.activations_held_on("lane-host").unwrap());

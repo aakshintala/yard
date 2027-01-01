@@ -1419,9 +1419,10 @@ pub enum RoleCommand {
     },
     /// Choose the machine a role's new threads run on, or one thread's with
     /// `--subject` before its first session (docs/design/role-machines.md).
-    /// A thread that has a machine moves with `yard role move`. Only this
-    /// service's machine is taken: remote placement is not enabled. Owner or
-    /// admin only.
+    /// A thread that has a machine moves with `yard role move`. Another
+    /// machine is taken only with the role's account mapping for it, identity
+    /// enforcement on and a tool that passes on its job's environment. Owner
+    /// or admin only.
     Host {
         /// The role.
         role: String,

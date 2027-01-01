@@ -13,18 +13,15 @@ use crate::config::Config;
 use crate::config::shown_host;
 use crate::ports::git::WorktreeState;
 use crate::ports::rental::{Failure, Rental};
-use crate::store::machine_asks::{ASLEEP, DELETED, DeleteAsk, RentAsk, dollars};
+use crate::store::machine_asks::{ASLEEP, DELETED, DeleteAsk, RentAsk, UP, dollars};
 use crate::store::machines::{RentedMachine, utc_date};
 use crate::store::{KeepItem, NewPost, OWNER, PostKind, Store, StoreError, WIP_FAILED, WIP_SAVED};
 use crate::types::TicketId;
 
 use super::cost::{self, Money};
 use super::pass::idle::start_was_refused;
+use super::setup::setup_stopped;
 use super::{Change, NewYes, Request, new_yes};
-
-/// The one switch that keeps renting off outside tests. A later ticket of
-/// machines.md section 7 removes it.
-pub(crate) const READY: bool = cfg!(test);
 
 /// Why a machine sleeps once the jobs on it have ended, as `yard host sleep`
 /// without `--now` asks.
@@ -41,7 +38,6 @@ pub(crate) struct Asks<'a> {
     /// A ticket's worktree as it is now, on whichever host holds it.
     pub worktree: &'a dyn Fn(TicketId) -> Result<Option<WorktreeState>, ConductorError>,
     pub now: i64,
-    pub ready: bool,
 }
 
 fn refuse<T>(why: String) -> Result<T, CliError> {
@@ -92,9 +88,6 @@ fn compare(old: Option<f64>, new: Option<f64>) -> Change {
 
 impl Asks<'_> {
     pub(crate) fn run(&self, command: &HostCommand) -> Result<Output, CliError> {
-        if !self.ready && !matches!(command, HostCommand::List) {
-            return refuse("Renting machines isn't ready yet".into());
-        }
         match command {
             HostCommand::Rent { host } => self.rent(host, None),
             HostCommand::Sleep { host, now } => self.sleep(host, *now),
@@ -188,6 +181,15 @@ impl Asks<'_> {
         if let Some(live) = &live
             && new_yes(request) != Some(NewYes::Spend)
         {
+            if self.set_up_again(host)? {
+                return Ok(output(
+                    serde_json::json!({"host": host, "question": null, "covered_by": live.question, "resumed": true}),
+                    format!(
+                        "{shown}: its setup goes on, under the owner's yes to {}",
+                        live.question
+                    ),
+                ));
+            }
             return Ok(output(
                 serde_json::json!({"host": host, "question": null, "covered_by": live.question}),
                 format!(
@@ -247,6 +249,26 @@ impl Asks<'_> {
         }
     }
 
+    /// Go on with a setup that stopped, or with one whose start was refused.
+    /// The row is read and written in one transaction.
+    fn set_up_again(&self, host: &str) -> Result<bool, CliError> {
+        self.store.joined(|| {
+            let Some(mut machine) = self.store.live_rented_machine(host)? else {
+                return Ok(false);
+            };
+            let unfinished = machine.setup_step.is_some()
+                || machine.service_id.is_none()
+                || setup_stopped(&machine.why);
+            if machine.wanted != ASLEEP || machine.leaving_step.is_some() || !unfinished {
+                return Ok(false);
+            }
+            machine.wanted = UP.into();
+            machine.why = "yard host rent".into();
+            self.store.update_rented_machine(&machine)?;
+            Ok(true)
+        })
+    }
+
     /// Want `host` asleep. The row is read and written in one transaction, so
     /// the pass and this never write over each other. One already going to
     /// sleep keeps its reason, but `now` ends a wait for its jobs, and a
@@ -263,7 +285,8 @@ impl Asks<'_> {
             }
             let replaces = machine.wanted != ASLEEP
                 || (now && machine.why == SLEEP_WHEN_DONE)
-                || start_was_refused(&machine.why);
+                || start_was_refused(&machine.why)
+                || setup_stopped(&machine.why);
             if replaces {
                 machine.wanted = ASLEEP.into();
                 machine.why = match now {
@@ -412,10 +435,7 @@ impl Asks<'_> {
                     "reason": reason, "spent": spent, "limit": limit, "disk_kept_until": disk})
             })
             .collect::<Vec<_>>();
-        let mut text = table(&rows);
-        if !self.ready {
-            text.push_str("\nRenting machines isn't ready yet");
-        }
+        let text = table(&rows);
         Ok(output(value.into(), text))
     }
 

@@ -184,7 +184,7 @@ impl Engine {
         }
         if deploy.confirmed_at.is_none() && deploy.ending.is_none() {
             // One put to sleep since the start is not there to answer.
-            let mut asleep = super::checks::asleep(&config, store, &self.shared)?;
+            let mut asleep = super::checks::asleep(&config, store)?;
             asleep.retain(|host| deploy.caps.contains_key(host));
             if store.leave_out_asleep(deploy.id, &asleep)? {
                 let Some(now) = store.deploy()?.filter(|now| now.id == deploy.id) else {

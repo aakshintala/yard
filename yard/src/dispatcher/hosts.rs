@@ -1,7 +1,6 @@
 //! Hosts' caps, connections and marks, tickets in flight, and placement.
 
 use super::*;
-use crate::service::machines::asks::READY;
 
 /// The caps of `host`: the store's, else the config's, each lowered to
 /// the host's own ceiling: its worker's `capacity`, or for a host that runs
@@ -154,14 +153,33 @@ pub fn apply_review_job_cap(shared: &Shared) {
 
 /// Whether `host` can take calls now: a host with no `worker_token` runs in
 /// this process and always can; any other needs its worker connected. A
-/// rented host takes none until renting is ready, nor while its machine
-/// rests. A host not in `[hosts]` never can.
+/// rented host takes none while its machine rests. A host not in `[hosts]` never can.
 pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
     config
         .hosts
         .get(host)
-        .is_some_and(|h| h.rented.is_none() || (READY && !shared.rests(host)))
+        .is_some_and(|h| h.rented.is_none() || !shared.rests(host))
         && (!config.remote(host) || shared.workers.get(host).is_some())
+}
+
+/// What [`host_fit::refusals`](crate::activations::host_fit::refusals) asks
+/// of `host` as it is now. `yardd` runs its own host's roles itself, so they
+/// need no worker of that host connected.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "picking a machine from a role's list will ask it")
+)]
+pub(crate) fn role_host_now(
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> crate::activations::host_fit::HostNow {
+    let slots = shared.slots(host);
+    crate::activations::host_fit::HostNow {
+        connected: host == config.service.host || connected(config, shared, host),
+        unread: slots.unread(),
+        memory: slots.passed(Limit::Memory),
+    }
 }
 
 /// The tickets with a model job holding a job slot on any host, the review
@@ -723,6 +741,10 @@ pub fn placement(
             && super::own_work::has_own_work(store, config, shared, ticket, host)?
         {
             own_work.push(host.clone());
+            continue;
+        }
+        // Read now: a yes to delete may have landed since the tick began.
+        if placed_on.is_none() && super::sleeping::rests_now(store, config, host)? {
             continue;
         }
         if placed_on.is_none()

@@ -7,14 +7,18 @@ file-save "" 16 52 60 24 bg=#e0e0e0 ink=#202020 label="Share"
 file-browser "" 76 52 126 24 bg=#e0e0e0 ink=#202020 label="Open in browser"
 - "Open in browser" 88 54 102 20 bg=#e0e0e0 ink=#202020
 file-body "" 0 77 390 701 bg=#e0e0e0 ink=#202020
-file-text "" 0 77 390 191 bg=#e0e0e0 ink=#202020
-- "Rollout" 16 85 358 24 bg=#e0e0e0 ink=#202020
-- "The plan is in the notes." 16 121 358 22 bg=#e0e0e0 ink=#202020
-- "•" 16 155 32 22 bg=#e0e0e0 ink=#606060
-- "one" 48 155 326 22 bg=#e0e0e0 ink=#202020
-- "•" 16 182 32 22 bg=#e0e0e0 ink=#606060
-- "two" 48 182 326 22 bg=#e0e0e0 ink=#202020
-- "yardd --help" 28 228 290 20 bg=#e0e0e0 ink=#606060
+file-text "" 0 77 390 293 bg=#e0e0e0 ink=#202020
+- "Rollout" 16 101 358 24 bg=#e0e0e0 ink=#202020
+- "The plan is in the notes." 16 137 358 22 bg=#e0e0e0 ink=#202020
+- "Step" 27 178 31 22 bg=#e0e0e0 ink=#202020
+- "Owner" 77 178 58 22 bg=#e0e0e0 ink=#202020
+- "Ship" 27 213 31 22 bg=#e0e0e0 ink=#202020
+- "the chief" 77 213 58 22 bg=#e0e0e0 ink=#202020
+- "•" 16 258 32 22 bg=#e0e0e0 ink=#606060
+- "one" 48 258 326 22 bg=#e0e0e0 ink=#202020
+- "•" 16 284 32 22 bg=#e0e0e0 ink=#606060
+- "two" 48 284 326 22 bg=#e0e0e0 ink=#202020
+- "yardd --help" 28 330 290 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
@@ -27,4 +31,4 @@ bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
-- "the notes" 108 121 62 23 bg=#e0e0e0 ink=#2080e0 label="the notes"
+- "the notes" 108 137 62 23 bg=#e0e0e0 ink=#2080e0 label="the notes"

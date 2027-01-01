@@ -207,9 +207,9 @@ class RentedSetupTests(unittest.TestCase):
         self.assertEqual(list((self.root / "usr/local/bin").iterdir()), [])
         self.assertNotIn(TOKEN, self.said)
 
-    def put(self, name):
+    def put(self, name, text=TOKEN):
         path = f"/run/yard-setup/{name}"
-        self.shell("put-secret.sh", str(self.root) + path, stdin=TOKEN)
+        self.shell("put-secret.sh", str(self.root) + path, stdin=text)
         return path
 
     def made(self):
@@ -287,6 +287,7 @@ class RentedSetupTests(unittest.TestCase):
         self.shell("unit.sh", "poll", "clones", code=3)
         self.shell("unit.sh", "start", "clones", "/run/yard-setup/clones/clones.sh", "run")
         self.assertIn("--unit=yard-setup-clones.service", self.made()[-1])
+        self.assertIn("--property=RuntimeMaxSec=1h", self.made()[-1])
         self.shell("unit.sh", "poll", "clones", code=75)
         unit.write_text("active/exited\n")
         self.shell("unit.sh", "poll", "clones")
@@ -299,7 +300,9 @@ class RentedSetupTests(unittest.TestCase):
         self.shell("users.sh", "act", EMAIL)
         self.shell("clones.sh", "check", "owner/one", code=1)
         for repos in (["owner/one"], ["owner/one", "owner/two"]):
-            self.shell("clones.sh", "run", self.put("clone-token"), *repos)
+            # One token a line; a repo already cloned needs none that works.
+            tokens = "another\n" * (len(repos) - 1) + TOKEN
+            self.shell("clones.sh", "run", self.put("clone-token", tokens), *repos)
             self.assertFalse((self.root / "run/yard-setup/clone-token").exists())
             self.shell("clones.sh", "check", *repos)
         self.assertEqual([line for line in self.made() if line.startswith("clone")],

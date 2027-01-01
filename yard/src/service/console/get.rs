@@ -18,6 +18,8 @@ macro_rules! routes {
 
 routes! {
     Home => "/",
+    WebSettings => "/settings",
+    WebSettingsScript => "/settings.js",
     Association => "/.well-known/apple-app-site-association",
     Enrol => "/enrol",
     EnrolScript => "/enrol.js",
@@ -148,6 +150,14 @@ impl Console {
             Route::Pages => self.pages(),
             Route::Page => self.page(path.strip_prefix(PAGES).unwrap_or_default()),
             Route::Home => Answer::asset("text/html; charset=utf-8", HOME),
+            Route::WebSettings => Answer::asset(
+                "text/html; charset=utf-8",
+                include_str!("../../../console/settings.html"),
+            ),
+            Route::WebSettingsScript => Answer::asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../../../console/settings.js"),
+            ),
             Route::Association => self.app_site_association(),
             Route::Enrol => Answer::asset("text/html; charset=utf-8", ENROL),
             Route::EnrolScript => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
@@ -322,6 +332,11 @@ impl Console {
                     // Whether the app offers Pages (pages.md): asked here, so
                     // Home needs no read of its own for one row.
                     nav["pages"] = config.pages_on().into();
+                    // Use the same routing snapshot as the post write, not merely role presence.
+                    nav["triage"] = config.triage().into();
+                    for (name, role) in nav["roles"].as_object_mut().into_iter().flatten() {
+                        role["takes_activations"] = store.role_takes_activations(name).into();
+                    }
                     Ok(Some(super::picks::nav(&config, nav)))
                 })
             }

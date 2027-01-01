@@ -75,8 +75,10 @@ The store does not call a service or calculate costs.
     Last, a server on a private socket in that directory answers `ticket list`, one `ticket show`, `read` and `status`.
   - What it leaves out is never built, rather than checked at each call: the dispatcher, the deliverer, the pushes, the console and worker listeners, GitHub and the lanes.
     So it does not check the install's own files either (keys, worker tokens, the installed binary); a real start still may refuse on those.
-  - The limit is five minutes for all of it: finding, measuring and unpacking the copy, the start, and the clean-up.
-    The command cuts itself off five seconds before that, to clean up and report in time; a deploy kills one that still runs at five minutes, with all it started.
+  - The limit is five minutes without progress, for all of it: finding, measuring and unpacking the copy, the start, and the clean-up.
+    Progress is a process of the rehearsal coming or going, or using the processor (`src/service/rehearse/progress.rs`), so a copy that is slow only because the host is busy is not failed while it moves.
+    The command cuts itself off after 295 s without progress, to clean up and report in time; a deploy kills one that makes no progress for five minutes, with all it started.
+    Either ends one that runs on past four times that on the clock, however it moves.
     What touches a disk runs beside the watch on the limit and on stop signals, so a disk that stalls holds back neither.
     The start is a process in a group of its own; at the limit, on a stop signal, or when the rehearsal itself dies, the group is killed.
     After that the rehearsal has ten seconds for the processes to end and ten to remove the directory; past them it answers all the same and says what is left.

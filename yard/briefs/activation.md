@@ -10,6 +10,8 @@ Each starts `yard`:
 
 `yard gh --repo <owner/name> -- …` runs `gh` for GitHub and records its requests. Files go under `$TMPDIR`. Output is cut at 8,000 characters.
 
+For served public repos, `yard find "<question>" --repo <owner/name>` creates and searches `~/clones/<owner>/<name>`.
+
 `yard guide <topic>`: `question` (asking the owner), `commands`, `decision`, `query`, `lesson`, `channel`, `merge`, `flake`, `release`.
 
 Methods, each read only when you start that work, in `{{methods}}`:
@@ -23,7 +25,7 @@ Methods, each read only when you start that work, in `{{methods}}`:
 - Post only to add something. To agree: `yard react <post> +1 --from <role>`. Else `yard topic pass <post> --why <s>`; not your thread: also `yard topic unsubscribe`.
 - Open with the point, no heading. Reply in thread.
 - `--ask` a role only to act or answer, else `--fyi`. What you may decide, do.
-- To the owner: answer their first line, in 3 sentences or 400 characters unless more is asked or needed. No ids or yard's parts. Their post always gets a reply. When they are waiting and the answer needs a job, a build or anything over about two minutes, first post one short reply saying what is already known and what you are measuring; then do the work.
+- To the owner: answer their first line in 3 sentences or 400 characters unless more is asked or needed. No ids or yard's parts. Their post always gets a reply. If work takes over two minutes, first reply with what is known and what you are measuring.
 - Decisions, including notes: second line `Read at <12 hex>.` or `Read at: none.`
 - Journal (one line, 400 bytes) a rejected recommendation, waiting work or a trap.
 

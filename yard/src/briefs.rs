@@ -403,6 +403,8 @@ mod tests {
             let counted = part.text.len() - shipped.display().to_string().len();
             assert!(counted <= PREAMBLE_MAX_BYTES, "{counted}");
             assert!(!preamble.contains("{{"), "{preamble}");
+            assert!(preamble.contains("~/clones/<owner>/<name>"));
+            assert!(preamble.contains("yard find \"<question>\" --repo <owner/name>"));
             for line in &lines[..command_forms::ALWAYS] {
                 assert!(preamble.contains(line), "{line}\n{preamble}");
             }

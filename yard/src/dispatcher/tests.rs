@@ -43,6 +43,7 @@ mod quota;
 mod quota_feed;
 mod release_waits;
 mod reserve;
+mod role_host_now;
 mod role_logs;
 mod saved_cleanup;
 mod share;

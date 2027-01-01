@@ -1,6 +1,7 @@
 //! Tests of `[models]`, harnesses and `[roles]`.
 
 use super::*;
+use crate::testing::TempDir;
 
 #[test]
 fn a_step_loads_as_one_table_a_list_or_a_table_of_the_three_tiers() {
@@ -985,29 +986,65 @@ fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
     )
     .unwrap_err();
     assert!(unknown.to_string().contains("names no configured host"));
-    let remote = base.replace(
-        "[hosts.lane-host]",
-        "[hosts.remote]\nlanes = 0\nbuilds = 0\n\n[hosts.lane-host]",
+}
+
+/// role-machines.md section 1: another machine is taken for a role only with
+/// the role's mapping for it, enforcement on and tools that pass on their
+/// job's environment. Each refusal says why, at load and at placement.
+#[test]
+fn a_role_is_placed_on_another_machine_only_with_what_that_needs() {
+    let dir = TempDir::new("config", "remote-role");
+    let base = crate::config::testing::full("yard.db")
+        + &crate::config::testing::authority(&dir)
+        + "standup_chair = \"flywheel\"\n";
+    let charter = dir.join("charter.md");
+    let may_decide = crate::config::testing::MAY_DECIDE;
+    std::fs::write(&charter, format!("# Flywheel\n\nLand.\n{may_decide}")).unwrap();
+    let role = format!(
+        "\n[roles.flywheel]\ncharter = {:?}\nmax_tokens_per_day = 100000000\n\
+         model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+         \n[hosts.remote]\nlanes = 0\nbuilds = 0\n",
+        charter.display().to_string(),
     );
-    // An account mapping for the host does not enable placement on it.
     let mapping = format!(
         "\n[roles.flywheel.machines.remote]\naccount = \"yard-role-flywheel\"\nuid = 12001\n\
          runner = \"/run/yard-role-flywheel/runner.sock\"\npolicy_digest = \"{}\"\n",
         "a".repeat(64)
     );
-    for mapping in ["", &mapping] {
-        let role = format!("{remote}\n[roles.flywheel]\n");
-        Config::parse(&format!("{role}{mapping}"), Path::new("")).unwrap();
-        let refused = Config::parse(
-            &format!("{role}host = \"remote\"\n{mapping}"),
-            Path::new(""),
-        )
-        .unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .contains("remote placement is not enabled"),
-            "{refused}"
-        );
+    let parse = |mapping: &str, enforce, carries: bool| {
+        let text = format!("{base}{role}{mapping}");
+        let mut config = crate::config::testing::parse(&text, &dir).unwrap();
+        config.identity.enforce = enforce;
+        config.harness.get_mut("claude").unwrap().carries_env = carries;
+        config
+    };
+    use crate::config::Enforce;
+    for (mapping, enforce, carries, reason) in [
+        ("", Enforce::On, true, "no account mapping for host remote"),
+        (&mapping, Enforce::Warn, true, "identity enforcement is off"),
+        (
+            &mapping,
+            Enforce::On,
+            false,
+            "does not pass its job's environment",
+        ),
+    ] {
+        let config = parse(mapping, enforce, carries);
+        let why = config.remote_role_refusal("flywheel", "remote").unwrap();
+        assert!(why.contains(reason), "{why}");
+        let routed = config.park_routing().remote_hosts;
+        assert_eq!(routed[&("flywheel".into(), "remote".into())], Err(why));
     }
+    let config = parse(&mapping, Enforce::On, true);
+    assert_eq!(config.remote_role_refusal("flywheel", "remote"), None);
+    // Config load refuses a configured host the same way.
+    let text = format!("{base}{role}");
+    let text = text.replacen("[hosts.remote]", "host = \"remote\"\n\n[hosts.remote]", 1);
+    let error = crate::config::testing::parse(&text, &dir).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("[roles.flywheel] role flywheel has no account mapping"),
+        "{error}"
+    );
 }

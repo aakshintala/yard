@@ -649,7 +649,7 @@ pub(crate) mod tests {
     #[test]
     fn a_reload_that_changes_a_remote_account_waits_for_the_work_on_that_machine() {
         use crate::ports::job_runner::{JobState, Usage};
-        use crate::store::{Ended, Exit, RemoteRoles};
+        use crate::store::{Ended, Exit};
 
         let dir = TempDir::new("reload", "remote-account");
         let mapping = |host: &str, account: &str, uid: u32, runner: &str, digest: &str| {
@@ -675,7 +675,9 @@ pub(crate) mod tests {
         let clock = Arc::new(crate::ports::clock::SystemClock);
         let store = Store::open_configured(&live.get(), clock).unwrap();
         let mut routing = live.get().park_routing();
-        routing.remote_roles = RemoteRoles::ON;
+        routing
+            .remote_hosts
+            .insert(("surveyor".into(), "remote".into()), Ok(()));
         let store = store.with_routing(routing);
         store
             .set_role_host(&Actor::Admin, "surveyor", "remote")

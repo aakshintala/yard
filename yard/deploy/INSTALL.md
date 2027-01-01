@@ -395,7 +395,7 @@ yardd's host runs its lanes through a worker (`docs/design/worker.md`, section 7
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: a job's supervisor listens for a decision or a note on a socket in `/run/yard-runner/runner.send/` (mode 0750, group `yard-worker`), which the worker reaches, and the supervisor takes one only from a user other than `yard-lane`; the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
-A rented host is set up by yard. For a host with `rented` settings, `yardd` does this section's steps itself, with the scripts in `deploy/rented/`; you do two things: add the private network's rules it prints, and sign `yard-lane` in to each model tool through the terminal command it gives, within an hour, or it stops the machine; for a tool yard cannot check, run `touch ~/.yard-signed-in` there once signed in (`docs/design/machines.md`, "First-time setup"). It issues that host's worker token under your yes to rent it, so you run no `yard token issue`. Renting is not ready yet: `yard host rent` says so. The steps below are for a host you own.
+A rented host is set up by yard. For a host with `rented` settings, `yardd` does this section's steps itself, with the scripts in `deploy/rented/`; you do two things: add the private network's rules it prints, and sign `yard-lane` in to each model tool through the terminal command it gives, within an hour, or it stops the machine; for a tool yard cannot check, run `touch ~/.yard-signed-in` there once signed in (`docs/design/machines.md`, "First-time setup"). It issues that host's worker token under your yes to rent it, so you run no `yard token issue`. "A rented lane host", at the end of this section, takes you from no account to a running machine. The steps below are for a host you own.
 
 Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease. It keeps its bare repositories in `/var/lib/yard-worker/bare`, which only it can enter: every push and remote branch delete runs there, never in a lane's worktree or clone, so no hook or config a lane plants sees the worker's token. The worker makes that directory, mode 0700, at its first start, and will not start when a directory above it is one another user could write. An existing `worker.toml` that sets no `bare` gets `bare` in the directory of its `lease`, which is `/var/lib/yard-worker/bare` when `lease` is the line below, so it starts unchanged. Without a `lease` line it would get `<state>/bare`, which a `state` of `/var/lib/yard-lane/jobs` puts where the worker cannot go: set `bare` or `lease` before you upgrade.
 
@@ -640,6 +640,243 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
     ```
 
     On `yardd`'s host, `yard status` shows `<host>` connected, with no disk condition.
+
+### A rented lane host
+
+Yard can rent a machine from boat.dev and use it as a lane host (`docs/design/machines.md`).
+It puts the machine to sleep when no ticket needs it and wakes it for the next one.
+Follow this subsection top to bottom; sections 1 to 8 come first, because `yardd` runs on a machine of your own.
+None of the steps above is needed for the rented host: yard does them itself.
+Nobody has yet followed these steps with a real account; they were tested against stand-ins for both services.
+
+Know these things before you start:
+
+- **The service can read the disk.** Whoever runs the service can read everything on the machine, and its disk holds your repos, the worker token, the machine's place on your private network and the model sign-ins you make there. Rent only if you trust the service that far.
+- **A ticket that needs a Mac still needs one.** A rented machine runs Linux, so a ticket marked for a Mac waits for your Mac (section 11).
+- **Keys expire.** A boat.dev key lasts 30 days unless you choose another time, and at most 365. Once it has expired yard can no longer start, stop or delete the machine, so put its last day in your calendar.
+- **Yard never buys a plan or changes one.** You do that, and you end it yourself.
+
+What it costs, as boat.dev stated it in December 2026 ([its pricing page](https://boat.dev/pricing) has today's figures):
+
+| What | Price |
+|---|---|
+| The plan | From $20 a month; also $100, $250, $500, $1000 and $2000 |
+| Size `small` | $0.018 an hour while it runs |
+| Size `default`: 4 processors, 8 GB of memory, 51 GB of disk | $0.036 an hour while it runs |
+| Size `large` | $0.072 an hour while it runs; needs the $100 plan or a larger one |
+| Size `xlarge` | $0.200 an hour while it runs; needs the $250 plan or a larger one |
+| A machine that sleeps | Nothing beyond the plan |
+
+A free trial lasts 7 days, asks for a card, and lets a machine run for at most 2 hours at a time.
+A sleeping machine's disk is kept for at least 14 days; yard wakes the machine for a few minutes before then, so the disk stays.
+The model tools are paid for as anywhere else.
+
+Every `yard` command below is run on `yardd`'s host, as its user and over its socket, because the commands that rent are refused over the network.
+Define this once in the shell you use; `YARD_URL=socket` keeps the command on the socket although step 2 sets `[client] url`:
+
+```sh
+yardcmd() { (cd / && sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml YARD_URL=socket yard "$@"); }
+```
+
+Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard ...` commands of this guide need `YARD_URL=socket` too.
+
+1. What `yardd` itself needs. Setup copies these to the machine or reads them, and stops before it makes a machine if one of the first three is missing.
+   - A git identity for `yard` (section 6): `(cd / && sudo -u yard -H git config --global user.email)` prints an address.
+   - A `yardd` built from a git checkout, as section 1 builds it.
+   - Yard's own repo among the `[repos]` tables, with `[service] own_repo = "<owner>/<name>"` naming it: the machine fetches the build of the commit `yardd` runs from that repo's `yard` workflow, with a short-lived token from your GitHub App. GitHub keeps a build for 30 days, so update `yardd` first if it is older.
+   - One role with `chief = true` and `activations = false`, in whose name yard asks you. `yard role add` cannot make one. If you have none, write `/etc/yard/roles.d/chief.toml` as `docs/design/setup.md` says under "Token, charter, authority".
+   - A passkey, since only you can say yes to spending money. Step 2 makes one if you have none.
+
+2. The private network. The machine reaches `yardd` over Tailscale, so neither needs a public address.
+   1. Make an account at <https://tailscale.com> if you have none. Install Tailscale on `yardd`'s host and on the phone or laptop you will answer from (<https://tailscale.com/download>), and sign both in to that account. On `yardd`'s host that is `sudo tailscale up`.
+   2. Run `tailscale ip -4` and `tailscale status` on `yardd`'s host. The first prints `<yardd's address>`; the second lists the other device's address, `<another device>` below.
+   3. In Tailscale's admin console, under DNS, turn on MagicDNS and HTTPS certificates. `yardd`'s host then has a name such as `box.example.ts.net`.
+   4. In `/etc/yard/yard.toml` set the keys below, adding each to its table if the table is there already: a second table of the same name fails the load. `<name>` is the full name of `yardd`'s host from the step before.
+
+      ```toml
+      [service]
+      worker_listen = "<yardd's address>:7879"
+
+      [client]
+      url = "https://<name>"
+
+      [console]
+      listen = "127.0.0.1:7878"
+      origin = "https://<name>"
+      rp_id = "<name>"
+      ```
+
+      If `yardd`'s own host has a worker, its `/etc/yard/worker.toml` names that address in its `yardd` key; change it there too, and restart `yard-worker` after `yardd`.
+   5. Restart `yardd` and put HTTPS in front of its network API:
+
+      ```sh
+      sudo systemctl restart yardd
+      sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
+      ```
+
+   6. If `yardcmd owner list` shows no passkey, run `yardcmd owner enroll --label phone`. It prints a code that is good for 10 minutes. Open `https://<name>/enrol` on the phone or laptop, type the code, and sign in to the console with the passkey it makes.
+
+3. Tailscale's rules. In the admin console, open Access controls and edit the policy so that it holds the text below, with the two addresses filled in. Merge each part into the one of the same name that is already there.
+
+   ```json
+   {
+     "tagOwners": { "tag:yard-rented": ["autogroup:admin"] },
+     "grants": [
+       { "src": ["tag:yard-rented"], "dst": ["<yardd's address>"], "ip": ["tcp:7879", "tcp:443"] }
+     ],
+     "tests": [
+       { "src": "tag:yard-rented",
+         "accept": ["<yardd's address>:7879", "<yardd's address>:443"],
+         "deny": ["<yardd's address>:22", "<another device>:22"] }
+     ]
+   }
+   ```
+
+   Rules only add access, and a new network's policy usually has one rule from `*` to everything, which would let the rented machine reach all your devices.
+   In every rule whose source (`src`) is `*`, change the source to `autogroup:member`, which means your own devices.
+   Tailscale refuses to save a policy whose `tests` fail, so a policy that saves has closed that hole.
+   Yard never edits the policy.
+   Setup checks from the machine that the rules hold, and stops with the text to add if they don't.
+
+4. Tailscale's key. It must come after step 3, since a tag can be chosen only once the policy names it. In the admin console's settings, make an OAuth client ([Tailscale's page on them](https://tailscale.com/docs/features/oauth-clients)) with write access to the scopes `auth_keys` and `devices:core`, each with the tag `tag:yard-rented` and no other scope. Tailscale shows the client's secret once. Put both in a file of exactly two lines on `yardd`'s host, the client ID first and the secret second. This opens an editor on an empty file only root can read, then gives `yard` a copy only it can read:
+
+   ```sh
+   sudo install -m 0600 /dev/null /root/tailnet.key
+   sudo nano /root/tailnet.key          # line 1: the client ID; line 2: the secret
+   sudo install -o yard -g yard -m 0400 /root/tailnet.key /etc/yard/tailnet.key
+   sudo rm /root/tailnet.key
+   ```
+
+5. The boat.dev account, plan and key.
+   1. Sign up at <https://boat.dev> with GitHub, Google or a code sent by email.
+   2. Choose a plan there. The $20 plan runs sizes `small` and `default`.
+   3. Open <https://boat.dev/dashboard?tab=api-keys> and make a key with these scopes and no others: `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete-own`, `exec` and `account.read`. Choose how long it lasts, and note the day it ends ([boat.dev's page on keys](https://docs.boat.dev/api-keys)).
+   4. Put the key, alone on one line, in a file on `yardd`'s host:
+
+      ```sh
+      sudo install -m 0600 /dev/null /root/boat.key
+      sudo nano /root/boat.key
+      sudo install -o yard -g yard -m 0400 /root/boat.key /etc/yard/boat.key
+      sudo rm /root/boat.key
+      ```
+
+   5. On the computer you will sign in to the model tools from, install boat.dev's own command, open a new terminal and sign in ([its quickstart](https://docs.boat.dev/quickstart)). Step 9 needs it.
+
+      ```sh
+      curl -fsSL https://boat.dev/install | sh
+      boat login
+      ```
+
+   Yard reads both key files at each use and copies them nowhere.
+   To replace a key, make a new one, install it over the old file the same way, and then end the old one on the service's page.
+   A new boat.dev key may not be allowed to delete a machine an older key made: yard then says so, and you delete that machine on boat.dev's dashboard.
+
+6. The toolchain script, if your repos' checks need more than a plain Ubuntu machine has: compilers, test tools, a database. Write it as `/etc/yard/rented-toolchain.sh`, beside `yard.toml`. Setup runs it on the machine as root, for at most an hour, and runs it again when its text changes, so it must be safe to run twice. It starts with a `#!` line and installs programs where every user finds them, such as `/usr/local/bin`. It is kept on the machine, so put no secret in it. It is also a good place to install the model tools. For a repo that needs `make` and a C compiler:
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   export DEBIAN_FRONTEND=noninteractive
+   apt-get update
+   apt-get install -y build-essential
+   ```
+
+   Make it readable by `yard`: `sudo chmod 644 /etc/yard/rented-toolchain.sh`.
+
+7. The config. Add this to `/etc/yard/yard.toml`. `rented-1` is the name you choose for the host; write no `worker_token` for it, because `yardd` issues that itself. Leave the `toolchain` line out if you wrote no script.
+
+   ```toml
+   [rentals.boat]
+   kind = "boat"
+   key_path = "/etc/yard/boat.key"
+
+   [network]
+   kind = "tailscale"
+   tag = "tag:yard-rented"
+   key_path = "/etc/yard/tailnet.key"
+
+   [hosts.rented-1]
+   lanes = 2                            # tickets it works on at once
+   builds = 1                           # builds it runs at once
+
+   [hosts.rented-1.rented]
+   rental = "boat"
+   size = "default"
+   monthly_limit_usd = 40               # the plan's price counts, so at least that
+   idle_minutes = 20                    # asleep after this long with nothing to do
+   toolchain = "rented-toolchain.sh"
+   ```
+
+   On a free trial also set `worker_lease_secs = 6600` under `[service]`: a machine's deadline is that and 10 minutes more, and the trial allows 2 hours.
+   Then restart `yardd` and check. Nothing is rented yet.
+
+   ```sh
+   sudo systemctl restart yardd
+   yardcmd doctor
+   ```
+
+   These lines are about renting, and each must pass:
+
+   | Line | When it fails |
+   |---|---|
+   | `[rentals.boat] key`, `[network] key` | The file is missing, or others than `yard` can read it: install it again as in steps 4 and 5 |
+   | `[rentals.boat] answers`, `[network] answers` | The service did not answer, or refused the key: it has expired, or lacks a scope |
+   | `worker_lease_secs within [rentals.boat]'s longest deadline` | Set `worker_lease_secs` to the number it gives, or less |
+   | `[hosts.rented-1.rented] price` | The service states no price for that `size`: check its name |
+
+   A key given by `key_credential`, a file name in the unit's credentials, can't be seen by `yard doctor`, which then says `cannot check`; `key_path` avoids that.
+
+8. The yes.
+
+   ```sh
+   yardcmd host rent rented-1
+   ```
+
+   It prints the number of a question, `P-<number>`, and rents nothing.
+   Open the question in the console at `https://<name>`.
+   It states the price, the plan, the limit and what the service can read.
+   Choose `Yes, rent it`.
+   Yard then makes the machine and sets it up; `yardcmd host list` shows the machine's state.
+   Setup takes a while, mostly to clone your repos and run your script.
+   A step that fails three times stops the machine, and yard tells you the step and its last error line.
+   Put that right and run `yardcmd host rent rented-1` again: it goes on where it stopped and asks nothing new.
+
+9. The model tools. When all else is done, yard tells you in the console that the machine waits for you to sign in, and gives the command that opens a terminal on it, `boat ssh <id>`. You have an hour. After that yard stops the machine, and `yardcmd host rent rented-1` starts it again with a new hour.
+   1. On the computer of step 5, run that command.
+   2. Become the user the jobs run as: `sudo -iu yard-lane`.
+   3. Install each model tool your config has a `[harness.<name>]` table for, unless your script did. Follow the tool's own install page, and check that the program is in `~/.local/bin`, `~/.cargo/bin` or `/usr/local/bin`: nothing else is looked in.
+   4. Sign in to each, with the tool's own command, as section 4 does for `yardd`'s host. Yard never copies a sign-in from another machine.
+   5. If yard's message names a tool it cannot check, run `touch ~/.yard-signed-in` once you have signed in to it.
+
+   Yard notices by itself, makes its last checks and tells you the host is set up.
+   `yardcmd host list` then says `connected`, and the host takes tickets from then on, and none before.
+
+10. From day to day you do nothing. Yard puts the machine to sleep after `idle_minutes` with nothing to do, wakes it for a ticket, stops it before the month's cost passes the limit, and leaves a sleeping machine out of a deploy and updates it when it wakes. To do it by hand:
+
+    ```sh
+    yardcmd host list                     # state, and what this month has cost
+    yardcmd host sleep rented-1           # once its jobs end; with --now, at once
+    ```
+
+    To raise the limit, change the config, restart `yardd` and run `yardcmd host rent rented-1`, which asks you again. For another size, delete the machine (step 11), change `size`, restart `yardd` and rent again.
+
+11. To delete it, run:
+
+    ```sh
+    yardcmd host delete rented-1
+    ```
+
+    This too only asks: the question lists the tickets placed there and any work that is not pushed, because the disk is lost.
+    Choose `Yes, delete it` in the console.
+    Yard parks those tickets, ends the machine's token, takes it off the private network and has the service delete it.
+    `yardcmd host list` says `leaving` until it is gone, then `not rented`.
+    If the service refuses, yard tells you what to delete on the service's own page.
+
+    To stop renting altogether, do the rest yourself, after the machine is gone and not before, since yard needs the keys to delete it:
+    remove `[hosts.rented-1]`, `[hosts.rented-1.rented]`, `[network]` and `[rentals.boat]` from `yard.toml` and restart `yardd`;
+    delete `/etc/yard/boat.key` and `/etc/yard/tailnet.key`;
+    end the key on boat.dev's dashboard and the OAuth client in Tailscale's settings;
+    and cancel the boat.dev plan, which costs the same whether or not you have a machine.
 
 ## 10. Paths, owners and modes
 
@@ -929,110 +1166,160 @@ It adds both services to the helper's `services` and puts the gate on them, so a
 
 ## A new target machine's role account
 
-This is ticket 2's opt-in provisioning foundation from
-[role-machines.md section 4](../docs/design/role-machines.md#4-accounts-and-access),
-not permission to enable remote placement. Tickets 3–7 and the chosen harness's
-role support must land first. Existing local roles and the shared account keep
-their existing setup below. Do not copy conversations, homes or logins to a new
-target machine. Every provisioning step requires administrator/owner approval.
+This sets up a second machine for one role ([role-machines.md section 4](../docs/design/role-machines.md#4-accounts-and-access)).
+`yardd` accepts that machine for the role only when all of these hold, and otherwise refuses it with the reason and never picks another machine:
 
-`deploy/provision-role.py` runs as root on Linux or macOS. It refuses to adopt
-an existing account or overwrite a mapping. It creates a dedicated account,
-private home and jobs/tmp/session/clones/worktrees (0700), a runner socket
-accessible only to that account and the selected service peer, and protected
-root-owned configuration and policy. It installs no tool or login and grants
-no sudo, admin, worker token, store or signing access. Explicit repo credentials
-and tool logins require a separate owner grant. A harness that requires the
-person's unlocked Keychain or desktop remains unavailable, not a fallback to
-that person's login.
+- the role has an account mapping for the host, `[roles.<name>.machines.<host>]`, which the command below writes;
+- `[identity] enforce = "on"`;
+- the role's model runs on a tool that passes its job's environment to its commands.
+  Claude does; Fiber does not.
 
-Prepare root-owned non-writable parent directories: `/etc/yard` and `/var/lib`
-on Linux; `/Library/Yard`, `/Library/Yard/config`, `/Library/Yard/run` on a Mac.
-The service peer must already have its own non-root account. Supply **existing**
-protected locations: every owner home, another role's home, the store, keys
-and worker tokens. A missing location is not proof of protection. On a worker
-without a local store/key, use administrator-created private canary files for
-those probes, never copy the actual store or key onto that worker. All actual
-sensitive locations on that machine must also be included. For the first role,
-create a separate private administrator-owned canary directory for the
-other-role-home probe; replace it with the real second role home when present.
-These probes check actual reads as the role account; world-readable owner files
-must be protected by the administrator before provisioning can pass.
+Before you start:
 
-From `yard/`, replace the example paths with the approved machine-local ones:
+- Enforcement needs more on `yardd`'s host: every role with activations on has its own `account` and runner there ("A role's own runner", below), and `yardd`'s host has a worker.
+  So the role you place away also keeps an account on `yardd`'s host, where a move brings it back.
+- The second machine needs a worker and runner for that host ("A lane host with `yardd` elsewhere", section 9).
+  Its `[hosts.<host>]` table may set `lanes = 0` and `builds = 0` if it runs no tickets.
+  `yardd` needs `[service] worker_listen` for that worker to connect to.
+- The second machine needs `/usr/local/bin/yardd` beside `/usr/local/bin/yard`, from the same build, root's and writable by nobody else.
+  No service runs it there: the check of the role's tool starts one of its own for a moment.
+  A lane host set up by hand has none, so copy it there; `yard-update.py` keeps it up to date from then on.
+- No home, login or token on the second machine may be readable by every account there; the command names each one that is.
+- You need SSH to the second machine as a user with sudo there, and sudo on `yardd`'s machine.
+  Yard gets neither: the command runs as you, and leaves no key or sudo rule behind.
+- Put the role's approved policy on `yardd`'s machine, in `/etc/yard/role-policy/<name>/`: `settings.json`, the tool settings its sessions run with, and `system.md`, its fixed brief.
+  Both are root's and writable by nobody else, and so is every folder above them.
+  Yard writes both for each session of the role, in `.activations/<name>/policy/<job key>/` beside its charter, and removes them when the session ends.
+  Copy them from a running session, read them, and install what you approve:
+
+  ```sh
+  sudo install -d -m 0755 /etc/yard/role-policy /etc/yard/role-policy/<name>
+  sudo install -m 0644 settings.json system.md /etc/yard/role-policy/<name>/
+  ```
+- `yardd` needs a `.activations` folder beside the role's charter file that its user can write.
+  `roles.d` is already `yard`'s; for a charter in a folder `yard` cannot write, such as `/etc/yard`, make it: `sudo install -d -o yard -g yard -m 0750 <charter folder>/.activations`.
+
+Existing local roles and the shared account keep their setup.
+Do not copy conversations, homes or logins to the new machine.
+Every provisioning step requires administrator/owner approval.
+
+### Adding the role
+
+From `yard/` on `yardd`'s machine, as its administrator and not with `sudo`:
 
 ```sh
-sudo python3 deploy/provision-role.py --role <name> --service-user yard-worker \
-  --owner-home <protected-owner-home> --other-role-home <protected-other-role-home> \
-  --store <protected-store-or-canary> --key <protected-key-or-canary> \
-  --worker-token <protected-worker-token> --settings <approved-settings.json> \
-  --system <approved-fixed-brief.md>
+python3 deploy/role-machine.py add <host> --role <name>
+python3 deploy/role-machine.py add <host> --role <name> --confirm
 ```
 
-Provisioning requires `--activation-check` with the command that checks a harness's tool, as a JSON list; without it the script refuses before creating the account because the role would otherwise be held:
+The first makes every check, prints what it would do and changes nothing.
+The second does it.
+Give `--role` more than once to add several roles with one restart of the worker.
+`--ssh <destination>` says how your SSH reaches the machine when that is not the host's name in `yard.toml`.
+The command asks for your sudo password on each machine when sudo wants one, and does not keep it.
 
-```sh
-  --activation-check '["/usr/bin/python3", "-I", "<checkout>/yard/eval/canary.py", "role"]'
-```
+With `--confirm` it does these in order, on Linux or macOS:
 
-The role's runner runs it in the role's account before the role starts on a new version of its tool (`docs/design/harness.md`, "When a tool updates").
-Its program must be an absolute path, and that program and every absolute path in the list must exist, be root-owned and not be writable by others.
-The role's account must be able to read the checkout, and the check needs `cargo` on the runner's `PATH` and the role's own sign-in to the tool.
-It is written as `activation_check` under `[role.target]` in the runner's `.toml`.
+1. On the second machine, as root, it makes the account `yard-role-<name>`, its private home, its policy and its runner's configuration, through `deploy/provision-role.py`.
+2. It starts the role's runner, now and at every boot, and waits until it listens.
+3. It restarts that machine's worker once, if the worker has to pick up a new group; its jobs go on.
+4. It asks each tool the role's models reach whether it is signed in there.
+5. It adds `[roles.<name>.machines.<host>]` to the role's file on `yardd`'s machine, runs `yard config check`, then `yard config reload`.
+   If either fails, it puts the old file back, and has `yardd` read it again if the reload was what failed.
+
+It signs in to nothing and does not place the role: it names each missing sign-in, and its threads stay where they are.
+
+If it stops part way, set right what it names and run the same command again.
+It keeps what is finished and does the rest.
+It notes what it made in `role-machine/<name>.json` under `/etc/yard`, or under `/Library/Yard/config` on a Mac.
+An account of that name without this note is never adopted, and neither is one made by hand with `provision-role.py`.
+An unfinished attempt is cleared and made afresh only while its home is empty.
+
+It refuses, before it changes anything, and names the section of this guide that helps:
+
+- a host that has no worker, is rented, or is `yardd`'s own;
+- a role with no `account` of its own on `yardd`'s machine;
+- `[identity] enforce` that is not `"on"`;
+- a role whose models run on a tool that is not supported away from `yardd`'s machine;
+- a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
+- a second machine that does not meet "Before you start".
+
+### What the account may reach
+
+`deploy/provision-role.py` runs as root there.
+It creates a dedicated account, private home and jobs/tmp/session/clones/worktrees (0700), a runner socket accessible only to that account and the worker's user, and protected root-owned configuration and policy.
+It installs no tool or login and grants no sudo, admin, worker token, store or signing access.
+Explicit repo credentials and tool logins require a separate owner grant.
+A harness that requires the person's unlocked Keychain or desktop remains unavailable, not a fallback to that person's login.
+
+It tries to read each protected place as the role, and fails if one can be read.
+`role-machine.py` names them: root's home and each person's, the lane's and worker's homes, the worker's token, other roles' homes, and `/etc/yard/credentials` where there is one.
+A worker machine has no store or signing key, so private files of root's in `role-canaries` beside the configuration stand in for them; the real ones are never copied there.
+A sensitive place elsewhere on that machine is yours to protect.
+
+The configuration is `/etc/yard/target-role-<name>.toml`, with the mapping in the `.json` beside it; on a Mac both are under `/Library/Yard/config`.
+The role's runner reads that `.toml` and no other copy.
+The mapping binds the role to the machine's uid/gid, private home, runner socket and worker uid.
+Uids need not agree across machines.
+
+On Linux the runner is `yard-target-role-runner@<name>`.
+On a Mac it is the **system-domain LaunchDaemon** `com.yard.target-role.<name>`, not the person's LaunchAgent.
+Both start with an empty login environment and the role's own HOME/PATH.
+The runner also discards inherited environment at startup and verifies its actual account, private directories, protected configuration and policy.
+No staff/admin group, Keychain, browser session, connector or SSH agent is inherited.
+
+`activation_check` under `[role.target]` in the `.toml` is the command that checks a tool in the role's account before the role starts on a new version of it (`docs/design/harness.md`, "When a tool updates").
+`role-machine.py` installs the check with all it reads in `role-check/<digest>` beside the configuration and sets the command.
+Each version of it has its own folder, which is never changed: a role added later may bring another, and the earlier roles keep theirs.
+It needs the role's own sign-in to the tool.
 For an older account provisioned without it, the administrator adds that line and restarts the runner.
 Until then a role placed there is held, and the reason says so, unless `[jobs] activation_check = []` disables the version and pass requirement.
+
 On yardd's machine, for an activated role with a target machine mapping, yardd's startup and config-reload checks create `.activations/<role>` beside its charter and verify it is writable.
 `yard doctor` checks whether the directory can be made or written without creating it, even when run as root.
 A failure names the path; repair its permissions for yardd before starting or reloading.
 
-Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
-additional protected locations. Settings and fixed brief come from the trusted
-service/administrator, never the role. Provisioning prints the mapping file and
-policy digest, never credential contents. On Linux these are
-`/etc/yard/target-role-<name>.json` and the adjacent `.toml`; on a Mac they are
-under `/Library/Yard/config`. The mapping binds stable role identity to the
-machine's uid/gid, private home, runner socket and service peer uid. Uids need
-not agree across machines. It is administrator-controlled, not a placement
-setting. Partial provisioning fails closed and may leave an account/files for
-an administrator to inspect; the installer never automatically deletes them.
-
-Restart the service peer to pick up its membership in the role's private socket
-group. On Linux, `sudo systemctl daemon-reload` then
-`sudo systemctl enable --now yard-target-role-runner@<name>`. On a Mac, use
-`sudo launchctl bootstrap system /Library/LaunchDaemons/com.yard.target-role.<name>.plist`.
-This is a **system-domain LaunchDaemon**, not the person's LaunchAgent. Both
-start with an empty login environment and the role's own HOME/PATH. The runner
-also discards inherited environment at startup and verifies its actual account,
-private directories, protected configuration and policy. No staff/admin group,
-Keychain, browser session, connector or SSH agent is inherited.
-
-Before any use, and again after account/group/file changes, run:
+After account, group or file changes on the second machine, check the account there again:
 
 ```sh
 sudo python3 deploy/provision-role.py --check <protected-mapping.json>
 ```
 
-It refuses changed uid/gid/home, group sharing, login shell/password, sudo,
-nonprivate directories, missing protected evidence, or any protected read that
-succeeds. No production account or login was exercised by the hermetic tests;
-run this native check on each approved Linux/Mac target before rollout.
+It refuses changed uid/gid/home, group sharing, login shell/password, sudo, nonprivate directories, missing protected evidence, or any protected read that succeeds.
+The tests use fake machines, so the first run on each kind of machine is also its real check.
 
-Install a new approved policy without editing an existing bundle:
+Install a new approved policy there without editing an existing bundle:
 
 ```sh
 sudo python3 deploy/provision-role.py --install-policy <protected-mapping.json> \
   --settings <approved-settings.json> --system <approved-fixed-brief.md>
 ```
 
-The printed lowercase SHA-256 identifies settings then fixed brief, each prefixed
-by its u64 big-endian byte length. Files live in the root-owned policy directory
-under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
-nor parents may be role-writable or symlinks. A `role_launch` order must name the
-mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
-calls are refused. On yardd's host the administrator copies the role's account,
-its uid, the runner socket and this digest to
-`[roles.<name>.machines.<host>]` in `yard.toml`. yardd still refuses to place a
-role on another host, so the entry has no effect yet.
+Then set the digest it prints as the mapping's `policy_digest` on `yardd`'s machine and run `yard config reload`; `add` does not change the policy of a role already added.
+The printed lowercase SHA-256 identifies settings then fixed brief, each prefixed by its u64 big-endian byte length.
+Files live in the root-owned policy directory under `<digest>/settings.json` and `<digest>/system.md`, mode 0444.
+Neither files nor parents may be role-writable or symlinks.
+A `role_launch` order must name the mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git calls are refused.
+
+### Placing the role there
+
+1. Sign each tool the command named in as the role's account on the second machine, with a login the owner approved for it.
+   The program must be on the runner's `PATH`, `/usr/local/bin:/usr/bin:/bin`.
+
+   ```sh
+   (cd / && sudo -u yard-role-<name> -H <harness> login)
+   ```
+
+2. Place the role, as an admin or the owner.
+   `role host` sets where its new threads start, and `role move` moves one existing thread.
+
+   ```sh
+   yard role host <name> <host>
+   yard role move <name> --subject topic:<n> --host <host> --confirm
+   ```
+
+A moved thread starts a new conversation on the other machine from the board's memory; its old files stay where they were.
+While the machine is unreachable its threads wait for it.
 
 ## A role's own runner
 

@@ -16,9 +16,9 @@ use super::waits::{self, Unplaced};
 use crate::config::{Config, HostKind};
 use crate::service::Shared;
 use crate::service::deploy::HostUpdate;
-use crate::service::machines::asks::READY;
 use crate::service::machines::cost::Money;
 use crate::service::machines::pass::{KEEP_DISK, start_was_refused};
+use crate::service::machines::setup::setup_stopped;
 use crate::store::machine_asks::{DELETED, UP};
 use crate::store::machines::RentedMachine;
 use crate::store::{KeepItem, Reason, Store, StoreError, Ticket};
@@ -37,6 +37,16 @@ pub(crate) fn rests(machine: &RentedMachine) -> bool {
         || machine.setup_step.is_some()
         || machine.leaving_step.is_some()
         || machine.why == KEEP_DISK
+}
+
+/// Whether a rented host's machine rests by its row as it is now, or has no
+/// row left.
+pub(super) fn rests_now(store: &Store, config: &Config, host: &str) -> Result<bool, StoreError> {
+    if !rented(config, host) {
+        return Ok(false);
+    }
+    let machine = store.live_rented_machine(host)?;
+    Ok(machine.is_none_or(|machine| rests(&machine)))
 }
 
 /// Read which rented hosts rest. Done at the start of a tick; the pass over
@@ -67,6 +77,7 @@ pub(crate) fn may_wake(
         && machine.wanted != DELETED
         && machine.leaving_step.is_none()
         && !start_was_refused(&machine.why)
+        && !setup_stopped(&machine.why)
         && shared.helpers.update_of(&machine.host) != Some(HostUpdate::Failed)
         && !store.machine_watch(machine.id)?.held
         && store
@@ -142,13 +153,14 @@ fn sleeper(
     host: &str,
     repo: &str,
 ) -> Result<Option<Sleeper>, StoreError> {
-    if !READY || !rented(config, host) || super::hosts::connected(config, shared, host) {
+    if !rented(config, host) || super::hosts::connected(config, shared, host) {
         return Ok(None);
     }
     let Some(machine) = store.live_rented_machine(host)? else {
         return Ok(None);
     };
-    if !may_wake(store, shared, &machine)? {
+    // Its setup has steps left: no start of the machine ends in a lane.
+    if machine.setup_step.is_some() || !may_wake(store, shared, &machine)? {
         return Ok(None);
     }
     let watch = store.machine_watch(machine.id)?;
@@ -202,7 +214,7 @@ pub(super) fn sleeping_host(
     ticket: &Ticket,
     rule: &KindRule,
 ) -> Result<Option<Result<String, Unplaced>>, StoreError> {
-    if !READY || !config.hosts.values().any(|host| host.rented.is_some()) {
+    if !config.hosts.values().any(|host| host.rented.is_some()) {
         return Ok(None);
     }
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;

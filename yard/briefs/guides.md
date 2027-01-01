@@ -52,7 +52,7 @@ A rule for every activation is a charter edit: a decision to another role. A yar
 - `yard query --full` leaves values uncut.
 - Cut output names its file: read it there. A failed command keeps only its start, no file: if it may fail or changes state, write its output to `$TMPDIR` and read its end. Never rerun a state change for more.
 - The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
-- A small fact, cheaply (not for a lane): `yard find "which command closes a journal line?" --ticket 7`; read its quoted lines yourself before a ruling.
+- A small fact, cheaply (not for a lane): `yard find "which command closes a journal line?" --ticket 7`; read its quoted lines yourself before a ruling. For a served public repo, `yard find "<question>" --repo <owner/name>` makes a missing copy under `~/clones/<owner>/<name>`.
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key.
 

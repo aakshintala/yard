@@ -1,13 +1,13 @@
 # Design: role sessions on worker machines
 
-Status: placement-record foundation built and tested by t-2832; opt-in target account/runner provisioning and protected-policy boundary built by t-2833; the normal start path reaches another machine since t-3254, behind a gate that only tests open, so remote execution is not enabled (t-2809).
+Status: placement-record foundation built and tested by t-2832; opt-in target account/runner provisioning and protected-policy boundary built by t-2833; the normal start path reaches another machine since t-3254; t-2838 lifted the gate and added the opt-in two-machine journey, whose run on real machines is outstanding.
 Ticket 1 adds configured role defaults, durable thread-root placements and queued snapshots, owner/admin-only storage gates and immutable local job route records.
 A reload does not move queued or returning work; a changed account/runner is refused by the activation engine.
-All nonlocal placements remain refused.
-Tickets 2–7 and the selected tool's role support must land before remote placement is exposed or enabled.
+A nonlocal placement needs an account mapping for that host, identity enforcement on and a tool that passes on its job's environment; the first such tool is Claude.
 Extends roles.md section 7.
 Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
+Ticket t-3484 adds `deploy/role-machine.py add`, one administrator command for both machines (section 4); it is tested against fake machines, and its first run on a real Linux host and a real Mac is outstanding.
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
@@ -57,14 +57,12 @@ Ticket t-3254 finishes ticket 4: it joins the parts above into the ordinary star
 The service supplies the router's remote routes from saved routes, or before one is saved from that mapping, for new starts and for jobs found after a restart.
 The relay is opened before launch and again on later ticks after a lost link or a restart.
 Section 2, "As built", has the rules.
-One gate value refuses remote placement in config, in placement and in route binding; real config always loads it off, and no key, environment variable or command turns it on.
-Remote placement therefore remains disabled until ticket 7 (t-2838) lifts the gate.
+Config load, placement and route binding refuse a remote host that lacks any of the status's conditions, with the reason, and never choose another host.
 
 Ticket t-3058 (ticket 6, slice 1) builds the owner/admin controls: `yard role host`, `yard role move` and `yard activation resume --host`, and the signed console routes for the first two.
 A move is a durable request: it stays `stop pending` until the engine has confirmed the old session's and plain helpers' stops, and holds the thread's queued work meanwhile.
 Abandoning a lost machine fences its generation, revokes its credentials, warns on the thread and keeps late results as history.
 contracts.md, "Placement commands and moves", has the rules as built.
-While remote placement is disabled the only target is the service's own machine, so a move brings back a thread placed when the service ran under another host name.
 
 Ticket t-3059 (ticket 6, slice 2) adds the role/thread, activation and session read projections and human/JSON command reads, including `yard role list/show` and `yard job list`.
 Selected placements remain separate from started immutable routes, pending/uncertain delivery and stop-pending states are explicit, helpers retain their own routes, and System/status show per-host members and holds.
@@ -75,7 +73,6 @@ Doctor accepts role/host selectors and reports unknown readiness rather than ass
 Historical heartbeat information remains null when unavailable.
 Contracts, "Role machine reads", and console-api.md own the fields.
 The app's views (t-3060) and its controls for a default, an override and a move (t-3256) are built; [app.md](app.md), Role machines.
-Remote placement stays disabled.
 
 ## 1. Placement
 
@@ -119,7 +116,7 @@ The worker does not execute code in a role's account itself.
 
 As built (t-3254):
 
-- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, copied from what `deploy/provision-role.py` printed on that host.
+- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, written by `deploy/role-machine.py add` from what it set up on that host (section 4).
   A role never sets it.
 - A start is held, with the reason, when the host has no mapping, identity enforcement is off, the mapping changed after the run's route was saved, the host has no live link, or the relay cannot be opened, which includes a runner socket owned by another uid.
   It is tried again at later ticks.
@@ -178,6 +175,28 @@ On Linux use the existing systemd account-runner setup; on a Mac use a launchd d
 No person's home, Keychain, browser session, connectors, SSH agent or login environment is inherited.
 A harness needing an unavailable unlocked Keychain or interactive desktop login is unavailable on that account, not permission to use the person's login.
 Needed signing or app credentials require a separate explicit owner grant; placement grants none.
+
+As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role to a worker machine from yardd's machine; `deploy/INSTALL.md`, "A new target machine's role account", is its guide.
+
+- It wraps `deploy/provision-role.py` and reaches the other machine with the administrator's own SSH and sudo.
+  yardd, workers and roles get no SSH key and no new power, and nothing of the command stays installed there to call.
+- Without `--confirm` it makes every check, prints its plan and changes nothing.
+- It checks every role it was given before it changes anything for one.
+  It refuses a host without a worker, a rented host, yardd's own host, a role with no account of its own on yardd's machine, enforcement that is not on, and a tool not supported away from yardd's machine.
+  The last is asked of `yard doctor` on a private copy of the configuration with the mapping in it, so the rule stays in one place.
+- The policy is the administrator's: two root-owned files on yardd's machine, approved before the command runs.
+  The digest in the mapping is of those files.
+- The configuration comes last, once the runner listens and the worker has the role's group, so yardd never learns of an account that is not ready.
+  Only the mapping's table is added to the file the role is written in.
+  A failed `yard config check` or `yard config reload`, or an interruption, puts the old file back unless someone else changed it meanwhile; after a failed reload yardd is told to read the old one.
+- A protected note is written on the target before its account is made.
+  A second run reads it and goes on from the first step not done; an account without a note is never adopted.
+  An attempt that stopped before its mapping was written is cleared only while its home is empty.
+- It installs the activation check with all it reads, under a folder named by the digest of its files, and the role's command names that folder.
+  A role added later with another version gets its own folder, so the roles already there keep the check they have.
+- Its `yard` commands go to yardd's own socket (`YARD_URL=socket`), even when `[client] url` names the network API.
+- It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
+- It does not place the role: `yard role host` and `yard role move` do that, as before.
 
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
@@ -256,6 +275,10 @@ A slot/edit helper retains its explicit host/lane rules and shows that distinct 
 Unknown active jobs keep reservations until reconciled or explicitly abandoned.
 A host with zero lanes may still run roles; zero build capacity means build requests wait.
 Role launches obey that host's memory admission checks and per-host startup hold, not its lane count.
+`[hosts.<name>] role_sessions` is an optional cap on the role sessions running on a host at once, all roles together; unset means no cap.
+A host can take a new role session when it is connected, has no startup hold, is not past its memory limit or its cap, and is ready for the role's tool.
+Ticket t-3481 builds that assessment, which gives every reason a host is refused; `docs/contracts/roles.md`, "Whether a machine can take a role session", has the rules.
+No placement or start uses it or the cap yet: the next slices of t-3459 pick a machine by it.
 
 ## 9. What the person sees and changes
 
@@ -301,8 +324,7 @@ Each ticket updates its owning contracts and this design's implementation status
 | 5, last part (t-3255, built). Target activation check | `src/activations/`, `src/ports/job_runner/`, `src/worker/runner/`, `docs/design/harness.md`: run the activation check in the role's account on the target and record its pass for that host, account, policy digest, tool and version | t-3254 | Fake-link tests: a pass recorded on one host does not start a role on another, and a failed check holds the start; prevents a session running where its tool was never checked |
 | 6. Placement controls and visible states | `src/cli/`, `src/pages/`, `src/service/`, `app/` existing role/thread/System views, `docs/design/console-api.md`, `docs/design/app.md`, `docs/contracts.md`: commands, API and Mac/iPhone displays | 4, 5; read app instructions before implementation | In-memory API/command tests enforce owner/admin move, pending stop and lost-host fencing; app fixture tests show intended versus actual host and pending message; prevents false running/delivery claims |
 | 6, last part (t-3256, built). App controls | `app/` role and thread views, `docs/design/app.md`: set a default or an override and move a role from the Mac and iPhone app | the rest of 6; read app instructions before implementation | App fixture tests show a move as pending until its stop is confirmed; prevents a false claim that a role moved |
-| 7. Opt-in integration and operator guide (t-2838); lifts the gate | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures; removes the gate value t-3254 added | 6, t-3254, the target activation check and the app controls; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
+| 7. Opt-in integration and operator guide (t-2838); lifts the gate | `deploy/INSTALL.md`, `docs/journeys.md`, `docs/journey-tests.md`, targeted `tests/` coverage and harness fixtures; removed the gate value t-3254 added | 6, t-3254, the target activation check and the app controls; owner-approved test-machine accounts and logins | One opt-in two-machine journey: start, post, disconnect/reconnect, stop, move fresh, retain board memory and old files; verify existing local role unchanged. Proves the joined path without migrating production roles |
 
-Ticket 7 lifts the gate, and nothing before it does.
-Enable remote placement only when tickets 1–7, with the rows between them, and the selected harness's role support have landed.
+Ticket 7 lifted the gate, when the tickets before it and Claude's role support had landed.
 The owner's machine/account provisioning and login remain manual; this design authorizes no production rollout by itself.

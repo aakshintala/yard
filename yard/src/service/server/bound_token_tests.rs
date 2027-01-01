@@ -156,6 +156,79 @@ impl World {
 }
 
 #[test]
+fn an_unnamed_role_gets_only_read_access_and_each_request_is_logged() {
+    let stub = Stub::start(vec![
+        reply(
+            "GET /repos/example/widgets/installation",
+            200,
+            r#"{"id":42,"app_slug":"agents","permissions":{"contents":"write"}}"#,
+        ),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            r#"{"token":"ghs_read","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"read"}}"#,
+        ),
+    ]);
+    let key = key_file("unnamed-role-read");
+    let world = world("on", &stub.url, &key);
+    let store = Store::open_configured(&world.config, Arc::new(SystemClock)).unwrap();
+    let activation = crate::store::testing::running_activation(&store, "surveyor");
+    crate::store::testing::execute(
+        &store,
+        "UPDATE activations SET subject_kind = 'post', subject_id = 1 WHERE id = ?1",
+        [activation],
+    );
+    store
+        .issue_activation_token_for(
+            activation,
+            "surveyor",
+            &actor::hash(UNBOUND),
+            Timestamp(i64::MAX),
+            None,
+        )
+        .unwrap();
+    assert_eq!(world.password(UNBOUND, true).as_deref(), Some("ghs_read"));
+    let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+    assert_eq!(sent["permissions"], serde_json::json!({"contents":"read"}));
+    assert_eq!(sent["repositories"], serde_json::json!(["widgets"]));
+    for args in [
+        vec!["gh-token", "--repo", "example/widgets"],
+        vec!["gh-token", "--repo", "example/widgets", "--workflows"],
+        vec!["gh-token", "--repo", "example/missing", "--read-only"],
+    ] {
+        let mut argv = vec!["yard"];
+        argv.extend(args);
+        let request = Request {
+            command: crate::cli::Cli::try_parse_from(argv).unwrap().command,
+            stdin: String::new(),
+            token: Some(UNBOUND.into()),
+        };
+        assert!(ask_url(&world.url, &request).is_err());
+    }
+    let calls: Vec<_> = store
+        .github_calls(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|(_, call)| call)
+        .filter(|call| call.method == "gh-token")
+        .collect();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call.outcome.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["refused", "granted", "refused", "refused", "refused"]
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.actor.as_deref() == Some("surveyor"))
+    );
+    let _ = std::fs::remove_file(key);
+}
+
+#[test]
 fn a_bound_session_token_serves_its_accounts_git_and_no_one_else_under_every_enforce_value() {
     let stub = Stub::serve(|line| match line {
         "GET /repos/example/widgets/installation" => reply(

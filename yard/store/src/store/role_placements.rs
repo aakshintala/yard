@@ -1,6 +1,6 @@
 //! Durable role defaults, subject placements and immutable job routes
-//! (role-machines.md section 1). Remote placement is behind
-//! `ParkRouting::remote_roles`, which only tests turn on.
+//! (role-machines.md section 1). Another machine is taken only as
+//! `ParkRouting::remote_hosts` allows it.
 //!
 //! Edit for: placement resolution, owner/admin gates and route snapshots.
 //! Moves are in `role_moves.rs`.
@@ -132,22 +132,27 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn local_placement_host(&self, host: &str) -> Result<(), StoreError> {
-        if host.is_empty() || (host != self.routing.role_host && !self.routing.remote_roles.is_on())
-        {
-            return Err(StoreError::Activation(
-                "remote role placement is not enabled; no fallback host is chosen".into(),
-            ));
+    /// Refuse a machine `role` may not be placed on, saying why. No other
+    /// machine is chosen in its place.
+    pub(super) fn placement_host_allowed(&self, role: &str, host: &str) -> Result<(), StoreError> {
+        if !host.is_empty() && host == self.routing.role_host {
+            return Ok(());
         }
-        Ok(())
+        let key = (role.to_string(), host.to_string());
+        let why = match self.routing.remote_hosts.get(&key) {
+            Some(Ok(())) => return Ok(()),
+            Some(Err(why)) => why.clone(),
+            None => format!("host {host:?} names no configured host"),
+        };
+        Err(StoreError::Activation(why))
     }
 
     /// `yard role host`: the machine for subjects with no saved placement.
-    /// No role grant bypasses the gate.
+    /// No role grant bypasses what a machine needs.
     pub fn set_role_host(&self, actor: &Actor, role: &str, host: &str) -> Result<(), StoreError> {
         authorized(actor)?;
-        self.local_placement_host(host)?;
         self.known_role(role)?;
+        self.placement_host_allowed(role, host)?;
         self.conn.execute(
             "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
              ON CONFLICT(role) DO UPDATE SET host = excluded.host",
@@ -179,8 +184,8 @@ impl Store {
         host: &str,
     ) -> Result<(), StoreError> {
         authorized(actor)?;
-        self.local_placement_host(host)?;
         self.known_role(role)?;
+        self.placement_host_allowed(role, host)?;
         let subject = self.placement_subject(subject)?.ok_or_else(|| {
             StoreError::Activation("only threads have placement overrides".into())
         })?;
@@ -305,14 +310,6 @@ impl Store {
         // Existing local routes remain observable after the service default
         // changes. Only a new binding must be local to the current service;
         // the full saved-route comparison below still refuses redirection.
-        if self.role_route(row.id)?.is_none()
-            && placement.host != service_host
-            && !self.routing.remote_roles.is_on()
-        {
-            return Err(StoreError::Activation(
-                "saved role placement is not local; remote execution is not enabled".into(),
-            ));
-        }
         if placement.host != service_host && self.role_route(row.id)?.is_none() {
             // A local account is never saved as another machine's.
             if mapping.remote.is_none() {
@@ -321,6 +318,7 @@ impl Store {
                     row.role, placement.host
                 )));
             }
+            self.placement_host_allowed(&row.role, &placement.host)?;
         }
         let route = RoleRoute {
             key: row.job_key(),

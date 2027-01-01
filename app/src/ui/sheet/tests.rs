@@ -684,6 +684,9 @@ fn on_a_wide_window_the_sheet_opens_beside_the_page_until_the_name_close_or_esca
     let fake = talked();
     for size in [NARROWEST_WIDE, MAC] {
         let mut rt = direct_page(&fake, size);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
         let before = conversation(&rt);
         assert!(!before.is_empty());
         for shut in ["channel-about", "sheet-close", "escape"] {

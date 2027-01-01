@@ -291,6 +291,7 @@ mod tests {
             slug: slug.into(),
             name: slug.into(),
             scope: String::new(),
+            answers: None,
             open,
             needs_you: 0,
             unread: 0,

@@ -19,7 +19,7 @@
 - `[network]` and `[hosts.<name>.rented]` configure rented lane hosts as specified in machines.md section 5.
   They require a known rental and private network, a worker listener, a positive finite monthly limit and an idle time of at least one minute; the service host and a host with a worker token cannot be rented.
   Keys are validated but not read at load.
-  Renting is not ready: rented hosts receive no tickets or down alerts, and doctor reports that and key-file faults.
+  Doctor checks that only `yardd`'s user can read each key, that each service answers, that each host's price can be read, and that `worker_lease_secs` and 10 minutes more fit the account's longest deadline.
 - `[rentals.<name>]` and `[check_machines]` configure opt-in check machines as in machines.md, Check-machine settings.
   Loading checks references, limits and credential file names but never reads a rental key; with `enabled` true, a listed repo's check that would wait goes to a machine (machines.md, Sending a check).
   Machine-only `env` (default empty) never enters local `check_env`; `need_free_gb` (default 32, nonzero decimal GB) is the preparation floor.
@@ -235,6 +235,8 @@
   It takes a restart of the worker.
   A host that runs in process takes it in `[hosts.<name>]`.
 - `[hosts.<name>] ci_released` (default half the host's lane cap in effect, rounded down), for any host, a worker's too: the most of its tickets that may wait on GitHub's checks without a lane; 0 lets none give its lane up (`docs/design/worker.md`, section 6a).
+- `[hosts.<name>] role_sessions` (default none: no cap), for any host, a worker's too: the most role sessions that may run on it at once, all roles together; 0 lets none start.
+  Only the assessment in `roles.md`, "Whether a machine can take a role session", reads it: no placement or start obeys it yet (`docs/design/role-machines.md`, section 8).
 - `yard config reload` (admin only, under every `enforce` value; it needs `yardd`; `docs/design/settings.md`) makes `yardd` read its config file again and puts it in force in one step.
   The file is loaded and given a start's checks (the places it names, its key credentials, its worker tokens, review trust); a failure is printed and changes nothing.
   A file that changes `database`, `[service] socket`, `[service] worker_listen`, `[console] listen` or `[console] time_zone`, or that adds or removes the whole `[github]` table (named `github`; this comes before the key checks), is refused, naming the key and saying a restart is needed.

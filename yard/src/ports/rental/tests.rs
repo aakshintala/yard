@@ -32,9 +32,13 @@ fn shared(port: &dyn Rental, finish_stop: impl Fn(&str)) {
     assert_eq!(port.read("missing"), Err(Failure::Gone));
     let limits = port.limits().unwrap();
     assert_eq!(limits.hours_remaining, Some(100.0));
+    assert_eq!(port.longest_deadline(), Ok(Some(2_592_000)));
     assert_eq!(limits.period_end.as_deref(), Some("2027-01-01"));
     assert_eq!(port.price("small").unwrap(), Some(0.018));
-    assert_eq!(port.price_details("small").unwrap().hourly, Some(0.018));
+    let price = port.price_details("small").unwrap();
+    assert_eq!(price.hourly, Some(0.018));
+    assert_eq!(price.stopped_monthly, Some(0.0));
+    assert_eq!(price.plan.as_deref(), Some("$20 a month"));
     assert_eq!(port.facts().disk_retention_days, Some(14));
     assert_eq!(port.price("large").unwrap(), Some(0.072));
     assert_eq!(
@@ -96,6 +100,7 @@ fn shared(port: &dyn Rental, finish_stop: impl Fn(&str)) {
 #[test]
 fn fake_contract() {
     let fake = Fake::default();
+    fake.set_terms(Some(0.0), Some("$20 a month"));
     fake.set_file("/tmp/result", "result");
     fake.lose_next_make_answer();
     assert_eq!(fake.make(&request()), Err(Failure::NoAnswer));
@@ -417,7 +422,10 @@ fn boat_contract_and_failures() {
                     serde_json::json!({"message":"bad boat_refused_secret"}),
                 )
             } else if line.starts_with("GET /limits") && headers.contains("boat_no_rate") {
-                (200, serde_json::json!({"overagePrices":{}}))
+                (
+                    200,
+                    serde_json::json!({"overagePrices":{},"sandboxPlanKey":"trial","giftLimit":null}),
+                )
             } else if line.starts_with("GET /limits") {
                 (
                     200,
@@ -463,6 +471,7 @@ fn boat_contract_and_failures() {
     std::fs::write(&key_path, "boat_no_rate").unwrap();
     assert_eq!(boat.price("small"), Ok(None));
     assert_eq!(boat.price("large"), Ok(None));
+    assert_eq!(boat.longest_deadline(), Ok(Some(7_200)));
     done.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }
