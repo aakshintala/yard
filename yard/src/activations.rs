@@ -30,6 +30,7 @@ use crate::types::TicketId;
 mod brief;
 pub(crate) mod edit;
 mod helpers;
+pub(crate) mod host_fit;
 mod moves;
 mod remote;
 mod start;

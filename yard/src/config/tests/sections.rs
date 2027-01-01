@@ -751,6 +751,21 @@ fn a_hosts_ci_released_is_half_its_lanes_unless_set() {
     }
 }
 
+/// A cap the owner sets must not be lost, and no host is capped unasked.
+#[test]
+fn a_hosts_role_sessions_cap_is_kept_and_absent_by_default() {
+    let text = testing::full("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.hosts["lane-host"].role_sessions, None);
+    let text = text.replacen(
+        "[hosts.lane-host]\n",
+        "[hosts.lane-host]\nrole_sessions = 0\n",
+        1,
+    );
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.hosts["lane-host"].role_sessions, Some(0));
+}
+
 #[test]
 fn the_owners_time_zone_is_a_name_or_absent() {
     let text = testing::full("yard.db");

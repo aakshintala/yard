@@ -252,6 +252,10 @@ A slot/edit helper retains its explicit host/lane rules and shows that distinct 
 Unknown active jobs keep reservations until reconciled or explicitly abandoned.
 A host with zero lanes may still run roles; zero build capacity means build requests wait.
 Role launches obey that host's memory admission checks and per-host startup hold, not its lane count.
+`[hosts.<name>] role_sessions` is an optional cap on the role sessions running on a host at once, all roles together; unset means no cap.
+A host can take a new role session when it is connected, has no startup hold, is not past its memory limit or its cap, and is ready for the role's tool.
+Ticket t-3481 builds that assessment, which gives every reason a host is refused; `docs/contracts/roles.md`, "Whether a machine can take a role session", has the rules.
+No placement or start uses it or the cap yet: the next slices of t-3459 pick a machine by it.
 
 ## 9. What the person sees and changes
 

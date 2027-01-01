@@ -20,6 +20,7 @@ mod failures;
 mod hand_up;
 mod handoff;
 mod helpers;
+mod host_fit;
 mod kept;
 mod limits;
 mod met;
