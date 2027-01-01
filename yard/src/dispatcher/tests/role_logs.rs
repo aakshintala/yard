@@ -44,8 +44,15 @@ fn unchanged_empty_runner_mark_is_not_retried() {
     }
 }
 
+fn reports(dispatcher: &Dispatcher) -> usize {
+    dispatcher
+        .unreadable_marks
+        .reports
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
 #[test]
-fn an_empty_runner_mark_beside_a_good_run_is_reported_once_and_read_again_when_changed() {
+fn an_empty_runner_mark_beside_a_good_run_is_reported_once() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     let (config, _dir) = config("empty-mark-beside-good");
@@ -80,7 +87,7 @@ fn an_empty_runner_mark_beside_a_good_run_is_reported_once_and_read_again_when_c
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
-    // First pass: the empty mark is reported and the good run is stored.
+    // First pass: the empty mark is reported once and the good run is stored.
     dispatcher.keep_session_log();
     dispatcher
         .role_logs
@@ -92,11 +99,35 @@ fn an_empty_runner_mark_beside_a_good_run_is_reported_once_and_read_again_when_c
     serving.join().unwrap();
     assert!(store.session_log_whole(ok).unwrap());
     assert!(!store.session_log_whole(empty).unwrap());
-    // Second pass: the unchanged empty mark is not read, so it is not reported again.
+    assert_eq!(reports(&dispatcher), 1);
+    // Second pass: the unchanged empty mark is skipped, so nothing is reported again.
     dispatcher.keep_session_log();
     assert!(dispatcher.role_logs.borrow().is_none());
-    // A rewritten mark is read again.
-    std::fs::write(empty_dir.join("runner"), "{").unwrap();
+    assert_eq!(reports(&dispatcher), 1);
+}
+
+#[test]
+fn a_mark_rewritten_in_place_with_its_old_time_is_read_again() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("mark-rewritten-same-size");
+    let key = "t-0-activation-1000-1";
+    let local = config.jobs.state.join(key);
+    std::fs::create_dir_all(&local).unwrap();
+    let socket = config.jobs.state.join("same-size.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let valid = serde_json::json!({"account":account,"socket":socket}).to_string();
+    // Same length as the valid mark, so only the bytes differ.
+    let broken = format!("{} ", &valid[..valid.len() - 1]);
+    let runner = local.join("runner");
+    std::fs::write(&runner, &broken).unwrap();
+    std::fs::write(local.join("exit"), "ended").unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
     dispatcher.keep_session_log();
     dispatcher
         .role_logs
@@ -105,7 +136,99 @@ fn an_empty_runner_mark_beside_a_good_run_is_reported_once_and_read_again_when_c
         .unwrap()
         .join()
         .unwrap();
-    assert!(!store.session_log_whole(empty).unwrap());
+    assert!(!store.session_log_whole(key).unwrap());
+    assert_eq!(reports(&dispatcher), 1);
+    // Rewrite the mark as a valid one of the same size, then restore its old write time.
+    let saved = std::fs::metadata(&runner).unwrap().modified().unwrap();
+    std::fs::write(&runner, &valid).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&runner)
+        .unwrap()
+        .set_modified(saved)
+        .unwrap();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    assert!(store.session_log_whole(key).unwrap());
+    assert_eq!(reports(&dispatcher), 1);
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_is_tried_again_on_the_next_pass() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("mark-unreadable");
+    let key = "t-0-activation-1000-1";
+    let local = config.jobs.state.join(key);
+    std::fs::create_dir_all(&local).unwrap();
+    let socket = config.jobs.state.join("unreadable.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let runner = local.join("runner");
+    std::fs::write(
+        &runner,
+        serde_json::json!({"account":account,"socket":socket}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(local.join("exit"), "ended").unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::read(&runner).is_err(),
+        "the test needs a mark it cannot read"
+    );
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(!store.session_log_whole(key).unwrap());
+    // The mark is readable again, so the next pass must read it.
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    assert!(store.session_log_whole(key).unwrap());
+    assert_eq!(reports(&dispatcher), 0);
 }
 
 #[test]

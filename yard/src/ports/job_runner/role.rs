@@ -135,11 +135,12 @@ pub(crate) struct RoleJobRunner<'a> {
 }
 
 impl RoleAccount {
-    /// The socket recorded for a job, independent of current configuration.
-    pub(crate) fn marked_socket(dir: &Path) -> Result<PathBuf, PortError> {
-        read_mark(&dir.join(MARK))?
+    /// The socket a job's runner mark names, from the mark's bytes. A mark that
+    /// is not JSON of the mark's shape, an empty one for instance, fails.
+    pub(crate) fn marked_socket(path: &Path, bytes: &[u8]) -> Result<PathBuf, PortError> {
+        serde_json::from_slice::<Mark>(bytes)
             .map(|mark| mark.to.socket)
-            .ok_or_else(|| failed("the job has no runner mark".to_string()))
+            .map_err(|error| failed(format!("{}: {error}", path.display())))
     }
 
     /// Read one batch through the job's immutable runner mark.
