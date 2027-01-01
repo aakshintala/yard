@@ -44,6 +44,22 @@ fn answer(store: &Store, sender: &str, question: i64, body: &str) -> Result<i64,
 }
 
 #[test]
+fn rent_yes_with_host_redaction_records_the_asked_host() {
+    let store = store().with_redactor(crate::values::redact::Known::new(
+        vec![],
+        None,
+        vec!["rented-1".into()],
+    ));
+    let question = ask(&store, rent().question()).unwrap();
+    answer(&store, OWNER, question, "A. Yes, rent it").unwrap();
+    assert!(
+        store.live_rented_machine("rented-1").unwrap().is_some(),
+        "asked host missing; masked row: {:?}",
+        store.live_rented_machine("[host]").unwrap()
+    );
+}
+
+#[test]
 fn the_rent_question_says_what_the_yes_covers() {
     let q = QuestionBody::parse(&rent().question()).unwrap();
     assert_eq!(q.title, "Rent a machine for yard?");
