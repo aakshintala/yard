@@ -34,7 +34,7 @@ mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
-mod reads;
+pub(crate) mod reads;
 pub mod rehearse;
 pub(crate) mod reload;
 pub(crate) mod repo_look;
