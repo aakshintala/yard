@@ -167,10 +167,20 @@ pub struct Commitment {
     pub count_read_at: Option<Timestamp>,
 }
 
+/// The closing text of a commitment its role closed `done` by reading a kept
+/// helper job (`helper_read` in `activations/helpers.rs`).
+pub const CLOSED_BY_READ: &str = "its role read it";
+
 impl Commitment {
     /// `C-<id>`.
     pub fn name(&self) -> String {
         format!("C-{}", self.id)
+    }
+
+    /// Closed `done` because its role read the helper job: a `done` or a
+    /// hand-up naming it changes nothing.
+    pub fn closed_by_read(&self) -> bool {
+        self.state == CommitmentState::Done && self.closed_text.as_deref() == Some(CLOSED_BY_READ)
     }
 }
 
@@ -614,8 +624,18 @@ impl Store {
             (CommitmentState::Done | CommitmentState::Dropped, Some(text)) => check_text(text)?,
             _ => return Err(StoreError::BlankCommitmentText),
         }
+        // Only `settle_kept` writes the read text: a commitment closed by hand
+        // with it would look closed by a read (t-3448).
+        if state == CommitmentState::Done && text == Some(CLOSED_BY_READ) {
+            return Err(StoreError::ReservedCommitmentText);
+        }
         let tx = self.transaction()?;
         let commitment = self.commitment(id)?;
+        // Already done by its role's read of a helper job: `done` again is
+        // a no-op, not a refusal (t-3448).
+        if state == CommitmentState::Done && commitment.closed_by_read() {
+            return Ok(commitment);
+        }
         if !matches!(
             commitment.state,
             CommitmentState::Open | CommitmentState::Fired

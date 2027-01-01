@@ -921,7 +921,13 @@ fn run_query_try(
                 let missing = matches!(&error, rusqlite::Error::SqlInputError { msg, .. } if msg.starts_with("no such column: "))
                     || matches!(&error, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.starts_with("no such column: "));
                 if let Some(first) = first_error {
-                    return Err(first);
+                    // The alias retry's column error names the column that is
+                    // really missing, after its aliases are resolved. Any other
+                    // retry error keeps the first error's column.
+                    return Err(match missing {
+                        true => refusal(error),
+                        false => first,
+                    });
                 }
                 let first = refusal(error);
                 if missing
@@ -1084,6 +1090,13 @@ mod tests {
             .unwrap()
             .rows;
         assert_eq!(rows, [[serde_json::json!(ticket.0)]]);
+    }
+
+    #[test]
+    fn query_reports_unknown_column_after_resolving_alias() {
+        let (store, _files) = on_disk("alias-unknown-column");
+        let why = refusal(&store, "select id,status,step from tickets where id=3319");
+        assert!(why.contains("no such column: step"), "{why}");
     }
 
     #[test]

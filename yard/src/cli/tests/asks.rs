@@ -373,3 +373,45 @@ fn an_answer_to_a_post_in_no_topic_is_a_plain_reply_to_the_name_it_gives() {
     .unwrap_err();
     assert!(err.to_string().contains("give one --to or none"), "{err}");
 }
+
+#[test]
+fn a_reply_to_yardds_own_post_needs_no_fyi_to_yardd_and_another_name_is_still_refused() {
+    // t-3448: yardd reads a reply to its own post without `--fyi yardd`, and
+    // says so; any other name that is not a configured role is refused.
+    let world = World::new("ask-yardd");
+    let alert = world
+        .store
+        .new_post(&NewPost {
+            sender: crate::store::YARDD.into(),
+            addressee: Some("surveyor".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "alert".into(),
+        })
+        .unwrap();
+    let told = says(
+        &world,
+        &["--reply-to", &alert.id.to_string(), "--fyi", "yardd"],
+    )
+    .unwrap();
+    assert_eq!(
+        told.notes[0],
+        "yardd needs no --fyi: it reads a reply to its own post"
+    );
+    let stored = world.store.post(told.text.parse().unwrap()).unwrap();
+    assert!(stored.fyi.is_empty(), "{:?}", stored.fyi);
+
+    let other = says(&world, &["--to", "all"]).unwrap().text;
+    let refused = says(&world, &["--reply-to", &other, "--fyi", "yardd"])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("yardd"), "{refused}");
+    let nobody = says(
+        &world,
+        &["--reply-to", &alert.id.to_string(), "--fyi", "nobody"],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(nobody.contains("nobody"), "{nobody}");
+}
