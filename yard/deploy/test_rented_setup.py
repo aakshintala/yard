@@ -60,8 +60,8 @@ esac""",
     else echo "${FAKE_ACTIVE:-inactive}"; fi ;;
   stop | reset-failed) rm "$FAKE/unit" ;;
   is-active)
-    case $3 in user@*.service) [ -e "$FAKE/$3" ] ;; *) [ -e "$FAKE/started" ] ;; esac ;;
-  is-enabled) [ -e "$FAKE/started" ] ;;
+    case $3 in yard-disk-settled.service) exit 1 ;; user@*.service) [ -e "$FAKE/$3" ] ;; *) [ -e "$FAKE/started" ] ;; esac ;;
+  is-enabled) case $3 in yard-disk-settled.service) exit 1 ;; *) [ -e "$FAKE/started" ] ;; esac ;;
   start) case $2 in user@*.service) touch "$FAKE/$2" ;; esac ;;
   enable) touch "$FAKE/started"; echo "enable $*" >>"$FAKE/made" ;;
   restart) echo "$*" >>"$FAKE/made" ;;
@@ -316,6 +316,12 @@ class RentedSetupTests(unittest.TestCase):
 
         self.assertIn("there is no /etc/yard/worker.toml", run("check", 1))
         run("act")
+        # A newly installed oneshot may be neither active nor enabled.
+        for state in ("is-active", "is-enabled"):
+            result = subprocess.run([str(self.temp / "bin/systemctl"), state, "--quiet",
+                                     "yard-disk-settled.service"],
+                                    env={**os.environ, "FAKE": str(self.fake)}, check=False)
+            self.assertNotEqual(result.returncode, 0, state)
         run("check")
         dropin = self.root / "etc/systemd/system/yard-runner.service.d/lane-user.conf"
         self.assertEqual(dropin.read_text(), "[Unit]\nWants=user@1002.service\nAfter=user@1002.service\n")
