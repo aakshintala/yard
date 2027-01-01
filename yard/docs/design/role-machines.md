@@ -7,6 +7,7 @@ A nonlocal placement needs an account mapping for that host, identity enforcemen
 Extends roles.md section 7.
 Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
+Ticket t-3484 adds `deploy/role-machine.py add`, one administrator command for both machines (section 4); it is tested against fake machines, and its first run on a real Linux host and a real Mac is outstanding.
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
@@ -115,7 +116,7 @@ The worker does not execute code in a role's account itself.
 
 As built (t-3254):
 
-- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, copied from what `deploy/provision-role.py` printed on that host.
+- The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, written by `deploy/role-machine.py add` from what it set up on that host (section 4).
   A role never sets it.
 - A start is held, with the reason, when the host has no mapping, identity enforcement is off, the mapping changed after the run's route was saved, the host has no live link, or the relay cannot be opened, which includes a runner socket owned by another uid.
   It is tried again at later ticks.
@@ -174,6 +175,25 @@ On Linux use the existing systemd account-runner setup; on a Mac use a launchd d
 No person's home, Keychain, browser session, connectors, SSH agent or login environment is inherited.
 A harness needing an unavailable unlocked Keychain or interactive desktop login is unavailable on that account, not permission to use the person's login.
 Needed signing or app credentials require a separate explicit owner grant; placement grants none.
+
+As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role to a worker machine from yardd's machine; `deploy/INSTALL.md`, "A new target machine's role account", is its guide.
+
+- It wraps `deploy/provision-role.py` and reaches the other machine with the administrator's own SSH and sudo.
+  yardd, workers and roles get no SSH key and no new power, and nothing of the command stays installed there to call.
+- Without `--confirm` it makes every check, prints its plan and changes nothing.
+- It checks every role it was given before it changes anything for one.
+  It refuses a host without a worker, a rented host, yardd's own host, a role with no account of its own on yardd's machine, enforcement that is not on, and a tool not supported away from yardd's machine.
+  The last is asked of `yard doctor` on a private copy of the configuration with the mapping in it, so the rule stays in one place.
+- The policy is the administrator's: two root-owned files on yardd's machine, approved before the command runs.
+  The digest in the mapping is of those files.
+- The configuration comes last, once the runner listens and the worker has the role's group, so yardd never learns of an account that is not ready.
+  Only the mapping's table is added to the file the role is written in.
+  A failed `yard config check` or `yard config reload`, or an interruption, puts the old file back unless someone else changed it meanwhile; after a failed reload yardd is told to read the old one.
+- A protected note is written on the target before its account is made.
+  A second run reads it and goes on from the first step not done; an account without a note is never adopted.
+  An attempt that stopped before its mapping was written is cleared only while its home is empty.
+- It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
+- It does not place the role: `yard role host` and `yard role move` do that, as before.
 
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
