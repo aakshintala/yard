@@ -56,6 +56,7 @@ class RemoveTests(unittest.TestCase):
                 self.assert_setup_gone()
                 self.assertEqual(self.far.path(self.at.home + "/clones/work.txt").read_text(), "mine")
                 self.assertEqual(self.far.group(ACCOUNT).gr_mem, [])
+                self.assertEqual(self.far.held, set())
                 self.assertEqual(self.far.signed_out_as, "yard-role-beta")
                 self.assertIn("The account %s and its files in %s are kept" % (ACCOUNT, self.at.home), said)
                 # Again: nothing is left to do. Adding over the kept files is refused.
@@ -142,11 +143,14 @@ class RemoveTests(unittest.TestCase):
                 self.assertEqual(self.home.loaded, loaded)
 
     def test_a_second_run_finishes_what_any_failed_step_left(self):
-        steps = {"linux": ("systemctl disable", "/bin/rm", "gpasswd", "userdel", "groupdel"),
-                 "darwin": ("launchctl bootout system", "/bin/rm", "dseditgroup", "-delete /Users", "-delete /Groups")}
+        steps = {"linux": ("systemctl disable", "/bin/rm", "gpasswd", "systemctl restart yard-worker",
+                           "userdel", "groupdel"),
+                 "darwin": ("launchctl bootout system", "/bin/rm", "dseditgroup", "launchctl kickstart",
+                            "-delete /Users", "-delete /Groups")}
         for platform, step in ((p, s) for p in steps for s in steps[p]):
             with self.subTest(platform=platform, step=step):
                 self.added(platform)
+                self.assertEqual(self.far.held, {ACCOUNT})
                 self.far.fail = step
                 code, said = self.remove("--delete-files")
                 self.assertEqual(code, 1, said)
@@ -156,6 +160,15 @@ class RemoveTests(unittest.TestCase):
                 self.assert_setup_gone()
                 self.assertFalse(self.there(self.at.home))
                 self.assertIsNone(self.far.group(ACCOUNT))
+                self.assertEqual(self.far.held, set())
+                self.assertEqual(self.add()[0], 0)
+
+    def test_a_stopped_worker_is_not_started(self):
+        self.added()
+        self.far.running.discard("yard-worker")
+        code, said = self.remove("--delete-files")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("yard-worker", self.far.running)
 
     def test_nothing_is_cleaned_while_the_account_runs_something_or_stays_signed_in(self):
         self.added()

@@ -1382,6 +1382,7 @@ With `--confirm` it works in this order:
 3. It removes the tools' sign-ins from the account's home, `~/.config/yard/harness.env` included, and asks each tool that can say whether it is still signed in.
    This does not revoke a login or key at its provider; do that there if it must stop working everywhere.
 4. It removes the role's settings, policy, mapping and socket folder, and takes the worker out of the role's group.
+   It then restarts the worker, whose jobs go on, because a running worker keeps the group until it restarts; a stopped worker is not started.
 
 It keeps the account and every other file in its home, and says so.
 Add `--delete-files` to delete the account and its whole home too; this cannot be undone.

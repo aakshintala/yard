@@ -231,10 +231,10 @@ class Command:
     def no(self, text, guide=GUIDE):
         self.problems.append("%s. See INSTALL.md, \"%s\"." % (text.rstrip("."), guide))
 
-    def step(self, text, op, role):
+    def step(self, text, op, role, **args):
         self.say(text)
         try:
-            return self.there(op, role)
+            return self.there(op, role, **args)
         except Stop as why:
             raise Stop("%s\nStopped at: %s\nRun the same command again to go on from here." % (why, text))
 
@@ -737,6 +737,7 @@ class Remove(Command):
                 self.say("  nothing of it is on the machine")
                 continue
             self.say("  stop and remove its runner, sign its tools out, and remove its settings and policy")
+            self.say("  take the worker out of its group and restart the worker if it was in it (its jobs go on)")
             if self.options.delete_files:
                 self.say("  DELETE the account %s and everything in %s" % (there["account"], there["home"]))
             else:
@@ -769,6 +770,8 @@ class Remove(Command):
             raise Stop("still signed in as %s on %s: %s. Sign out there as that account, then run the same "
                        "command again." % (there["account"], self.host, ", ".join(left)))
         copies = self.step("Removing the settings and policy of role %s" % role, "clean", role)
+        if self.step("Checking the worker's groups", "restart_worker", role, removing=True):
+            self.say("Restarted the worker on %s" % self.host)
         if self.options.delete_files:
             self.step("Deleting the account of role %s" % role, "delete", role)
         self.say("Role %s is removed from %s." % (role, self.host))

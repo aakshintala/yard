@@ -642,4 +642,21 @@ fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
     assert_eq!(on["threads"], serde_json::json!([format!("topic:{idle}")]));
     assert_eq!(on["moves"], serde_json::json!([]));
     assert_eq!(on["lost"], serde_json::json!([]));
+
+    crate::store::testing::connection(&store)
+        .execute_batch(
+            "INSERT INTO role_moves (id, role, subject, from_host, from_generation, to_host, requested_by, requested_at, state) VALUES
+             (101, 'flywheel', 'topic:901', 'previous-host', 1, 'lane-host', 'owner', 1, 'pending'),
+             (102, 'flywheel', 'topic:902', 'third-host', 1, 'previous-host', 'owner', 1, 'pending'),
+             (103, 'flywheel', 'topic:903', 'third-host', 1, 'lane-host', 'owner', 1, 'pending'),
+             (104, 'flywheel', 'topic:904', 'previous-host', 1, 'lane-host', 'owner', 1, 'done'),
+             (105, 'other', 'topic:905', 'previous-host', 1, 'lane-host', 'owner', 1, 'pending');
+             INSERT INTO role_lost_jobs (key, move, reconciled_at) VALUES
+             ('lost-here', 104, NULL), ('reconciled', 104, 5),
+             ('lost-elsewhere', 103, NULL), ('of-another-role', 105, NULL);",
+        )
+        .unwrap();
+    let on = show("previous-host").value[0]["on_host"].clone();
+    assert_eq!(on["moves"], serde_json::json!(["topic:901", "topic:902"]));
+    assert_eq!(on["lost"], serde_json::json!(["lost-here"]));
 }

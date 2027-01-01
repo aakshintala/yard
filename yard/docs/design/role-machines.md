@@ -229,6 +229,9 @@ As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete
   Sessions outlive their runner on Linux, so the process check is what shows none is left.
 - The account and the rest of its home are kept, and it says so, unless `--delete-files` is given.
   `add` refuses a role whose account was kept this way, because its files were not made by that setup; `--delete-files` may be given later to clear them.
+- The worker leaves the role's group and is then restarted, since a running process keeps the groups it started with.
+  The account and group are deleted only after that, because the system may give the group's number to another group.
+  The note records the restart as due before the membership changes, so an interrupted removal still makes it.
 - Each step can be repeated, and its own note on that machine goes last, so the same command finishes an interrupted removal.
 - The tool check and canaries every role there shares stay, and so does the Linux unit template.
 
