@@ -3,10 +3,48 @@
 use super::*;
 
 #[test]
-fn a_time_column_without_width_keeps_its_default_size() {
-    let page = r#"{"v":1,"title":"Times","parts":[{"type":"table","id":"times","columns":[{"id":"name","title":"Name"},{"id":"time","title":"Time","format":"time"}],"rows":[["Example",1796294400000]]}]}"#;
+fn a_time_column_is_measured_instead_of_using_the_page_width() {
+    let page = r#"{"v":1,"title":"Times","parts":[{"type":"table","id":"times","columns":[{"id":"name","title":"Name"},{"id":"time","title":"Time","format":"time","width":20}],"rows":[["Example",1796294400000]]}]}"#;
     let rt = drawn(page, MAC, false);
-    assert!((keyed(&rt, "time").unwrap().rect[2] - 112.0).abs() < 1.0);
+    let wider = drawn(&page.replace("\"width\":20", "\"width\":400"), MAC, false);
+    assert_eq!(
+        keyed(&rt, "time").unwrap().rect[2],
+        keyed(&wider, "time").unwrap().rect[2]
+    );
+    assert!(texts(&rt).contains("3 Dec"));
+}
+
+#[test]
+fn content_columns_share_gaps_and_long_names_wrap() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"table","id":"t","columns":[{"id":"n","title":"Name"},{"id":"a","title":"A","kind":"number"},{"id":"b","title":"B","kind":"number"},{"id":"c","title":"C","kind":"number"}],"rows":[["a particularly long model name that wraps",11,22,33]]}]}"#;
+    let wide = drawn(page, (800.0, 600.0), false);
+    let rects = [
+        "a particularly long model name that wraps",
+        "11",
+        "22",
+        "33",
+    ]
+    .map(|s| top(&wide, s));
+    let gaps = [
+        rects[1][0] - rects[0][0] - rects[0][2],
+        rects[2][0] - rects[1][0] - rects[1][2],
+        rects[3][0] - rects[2][0] - rects[2][2],
+    ];
+    assert!(
+        (gaps[0] - gaps[1]).abs() < 2.0 && (gaps[1] - gaps[2]).abs() < 2.0,
+        "{gaps:?}"
+    );
+    let narrow = drawn(page, (280.0, 600.0), false);
+    assert!(top(&narrow, "a particularly long model name that wraps")[3] > rects[0][3]);
+}
+
+#[test]
+fn wide_content_still_scrolls_sideways() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"table","id":"t","columns":[{"id":"n","title":"Name"},{"id":"a","title":"A very long first heading","kind":"number"},{"id":"b","title":"A very long second heading","kind":"number"}],"rows":[["row name",11,22]]}]}"#;
+    let mut rt = drawn(page, (280.0, 600.0), false);
+    let before = top(&rt, "row name")[0];
+    scroll(&mut rt, "page.0.scroll", 40.0, 0.0);
+    assert!(top(&rt, "row name")[0] < before);
 }
 
 #[test]

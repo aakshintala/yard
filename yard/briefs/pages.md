@@ -25,7 +25,9 @@ The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to
 - `timeline`: `items` (objects with text `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
 - `diff`: `id`, optional `path`, `old`, `new`. `graph`: `id`, `nodes` (each `id`, `title`, optional `subtitle`) and `edges` (each `from`, `to`, optional `label`); endpoints must name nodes. No positions.
 
-In the app, the first text column takes spare table width; other columns keep their base widths, and consecutive single-table sections may share two columns when they fit.
+In the Pages place and full-screen view, every chart and table has its own quiet panel, with its title inside; a page inside a post has no panels.
+A section containing only a table or an unlabelled chart gives the panel its heading; other headings stay outside, and big numbers stay outside panels.
+Table columns fit their headings and cells without a width setting, sharing spare space equally between column gaps.
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 

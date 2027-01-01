@@ -7,22 +7,23 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::shape::Shape;
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row};
 use rune_kit::diff::{DiffState, DiffView, FileDiff};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{
-    BarChart, Button, ButtonVariant, Callout, Collapsible, ControlSize, Kit, LineChart, Markdown,
-    ZoomPan,
+    BarChart, Button, ButtonVariant, Collapsible, ControlSize, Kit, LineChart, Markdown, ZoomPan,
 };
 
 use crate::client::page::{Figure, Format, Page, Part, Stat, Trend};
 use crate::profile::Zone;
-use crate::time::format_local;
 use crate::ui::theme::{page_heading, page_number, page_title, select_tree};
+use present::{failed, fenced, figure_with_money, plain, titled, unfilled, weak, wrapped};
 
 mod ask;
+mod bars;
 mod donut;
 mod graph;
+mod present;
 mod sections;
 mod stacked;
 mod table;
@@ -53,6 +54,10 @@ pub(crate) struct PageView {
     sections: HashMap<String, (usize, f32)>,
     /// Last laid-out heights, for placing subsequent sections without overlaps.
     section_heights: HashMap<String, f32>,
+    table_growth: HashMap<String, f32>,
+    table_content_heights: HashMap<String, f32>,
+    /// Hovered category in each chart.
+    hovered: HashMap<String, usize>,
     /// The place of the diagram that is full screen, and how it is zoomed.
     full: Option<String>,
     zoom: ZoomPan,
@@ -69,6 +74,9 @@ struct Draw<'a, S, F, G> {
     width: f32,
     zone: Zone,
     ask: Option<&'a Ask<S>>,
+    panels: bool,
+    in_panel: bool,
+    table_extra: f32,
 }
 
 impl PageView {
@@ -82,6 +90,9 @@ impl PageView {
             tables: HashMap::new(),
             sections: HashMap::new(),
             section_heights: HashMap::new(),
+            table_growth: HashMap::new(),
+            table_content_heights: HashMap::new(),
+            hovered: HashMap::new(),
             full: None,
             zoom: ZoomPan::default(),
             link: None,
@@ -178,6 +189,7 @@ impl PageView {
         zone: Zone,
         ask: Option<&Ask<S>>,
         show_title: bool,
+        panels: bool,
     ) -> El
     where
         F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
@@ -192,6 +204,9 @@ impl PageView {
             width,
             zone,
             ask,
+            panels,
+            in_panel: false,
+            table_extra: 0.0,
         };
         let page = &get(s).page;
         let mut root = col().w_full().max_w(1200.0).min_w(0.0);
@@ -265,11 +280,42 @@ where
                 i = end;
                 continue;
             }
+            if self.panels
+                && matches!(parts.get(i), Some(Part::Heading { .. }))
+                && (matches!(parts.get(i + 1), Some(Part::Table { .. }))
+                    || matches!(
+                        parts.get(i + 1),
+                        Some(
+                            Part::BarChart { label: None, .. }
+                                | Part::LineChart { label: None, .. }
+                                | Part::DonutChart { label: None, .. }
+                        )
+                    ))
+                && (i + 2 == parts.len() || matches!(parts.get(i + 2), Some(Part::Heading { .. })))
+            {
+                let Part::Heading { text } = &parts[i] else {
+                    unreachable!()
+                };
+                let content = self.panel(&parts[i + 1], format!("{at}.{}", i + 1), Some(text));
+                result.push(col().w_full().pt(16.0).child(content));
+                i += 2;
+                continue;
+            }
             let part = &parts[i];
             let before = if matches!(part, Part::Heading { .. }) {
                 32.0
             } else if i > 0 && matches!(parts[i - 1], Part::Heading { .. }) {
                 8.0
+            } else if self.panels
+                && matches!(
+                    part,
+                    Part::Table { .. }
+                        | Part::BarChart { .. }
+                        | Part::LineChart { .. }
+                        | Part::DonutChart { .. }
+                )
+            {
+                16.0
             } else {
                 20.0
             };
@@ -311,7 +357,64 @@ where
     }
 
     fn part(&self, part: &Part, at: String) -> El {
+        self.panel(part, at, None)
+    }
+
+    fn panel(&self, part: &Part, at: String, heading: Option<&str>) -> El {
+        let panel = self.panels
+            && matches!(
+                part,
+                Part::Table { .. }
+                    | Part::BarChart { .. }
+                    | Part::LineChart { .. }
+                    | Part::DonutChart { .. }
+            );
+        if !panel {
+            return self.part_inner(part, at);
+        }
+        let inner = Draw {
+            width: (self.width - 32.0).max(0.0),
+            panels: false,
+            in_panel: true,
+            ..*self
+        };
+        let mut box_ = col()
+            .w_full()
+            .min_w(0.0)
+            .padding(16.0)
+            .gap(8.0)
+            .fill(self.k.c.layer_01)
+            .border(1.0, self.k.c.border_muted)
+            .radius(10.0)
+            .key(format!("{at}.panel"));
+        if let Some(title) = heading {
+            box_ = box_.child(
+                wrapped(title.to_owned())
+                    .font(self.k.text(rune::TextStyle::new(15.0, 600.0).lh(20.0)))
+                    .color(self.k.c.text_base)
+                    .role("heading"),
+            );
+        }
+        box_.child(inner.part_inner(part, at))
+    }
+
+    fn part_inner(&self, part: &Part, at: String) -> El {
         let k = self.k;
+        let titled = |label: &Option<String>, body: El, k: &Kit| {
+            if self.in_panel {
+                let mut all = col().w_full().gap(12.0);
+                if let Some(label) = label {
+                    all = all.child(
+                        wrapped(label.clone())
+                            .font(k.text(rune::TextStyle::new(15.0, 600.0).lh(20.0)))
+                            .color(k.c.text_base),
+                    );
+                }
+                all.child(body)
+            } else {
+                titled(label, body, k)
+            }
+        };
         let el = match part {
             Part::Empty { title, text } => {
                 let label = match text {
@@ -373,9 +476,19 @@ where
                         *format,
                         self.zone,
                         horizontal == &Some(true) || self.width < NARROW,
-                        self.width,
-                        &at,
+                        (self.width, &at),
                         k,
+                        ((self.get)(self.s).hovered.get(&at).copied(), {
+                            let get_mut = self.get_mut;
+                            let key = at.clone();
+                            Rc::new(move |s: &mut S, index| {
+                                if let Some(index) = index {
+                                    get_mut(s).hovered.insert(key.clone(), index);
+                                } else {
+                                    get_mut(s).hovered.remove(&key);
+                                }
+                            })
+                        }),
                     ),
                     k,
                 ),
@@ -384,11 +497,30 @@ where
                     titled(label, weak("No figures", k), k)
                 }
                 (Some(bars), None, None) => 'chart: {
+                    if horizontal != &Some(true)
+                        && self.width >= NARROW
+                        && let Some(drawing) =
+                            bars::labelled(bars, *format, self.zone, self.width, &at, k)
+                    {
+                        break 'chart titled(label, drawing, k);
+                    }
                     let Some(format) = self.formatter(*format, bars.iter().map(|b| b.value)) else {
                         break 'chart titled(label, failed(TOO_CLOSE, k), k);
                     };
+                    let hover_at = at.clone();
+                    let get_mut = self.get_mut;
                     let mut chart = BarChart::new(at.clone())
                         .bars(bars.iter().map(|b| (b.name.clone(), b.value as f32)))
+                        .height(if self.width >= 600.0 { 200.0 } else { 160.0 })
+                        .hovered((self.get)(self.s).hovered.get(&at).copied())
+                        .on_hover(move |s: &mut S, index| {
+                            let hovered = &mut get_mut(s).hovered;
+                            if let Some(index) = index {
+                                hovered.insert(hover_at.clone(), index);
+                            } else {
+                                hovered.remove(&hover_at);
+                            }
+                        })
                         .format(format);
                     if let Some(label) = label {
                         chart = chart.label(label.clone());
@@ -431,8 +563,19 @@ where
                     let Some(format) = self.formatter(*format, values) else {
                         break 'chart titled(label, failed(TOO_CLOSE, k), k);
                     };
+                    let hover_at = at.clone();
+                    let get_mut = self.get_mut;
                     let mut chart = LineChart::new(at.clone())
                         .labels(labels.clone())
+                        .hovered((self.get)(self.s).hovered.get(&at).copied())
+                        .on_hover(move |s: &mut S, index| {
+                            let hovered = &mut get_mut(s).hovered;
+                            if let Some(index) = index {
+                                hovered.insert(hover_at.clone(), index);
+                            } else {
+                                hovered.remove(&hover_at);
+                            }
+                        })
                         .format(format);
                     for s in series {
                         let values: Vec<f32> = s.values.iter().map(|v| *v as f32).collect();
@@ -648,107 +791,6 @@ where
             let value = own.get(&v.to_bits()).copied();
             figure_with_money(value.unwrap_or(f64::from(v)), format, zone, whole)
         })
-    }
-}
-
-/// Text that wraps to the width it has, so it never runs off a phone.
-fn wrapped(t: impl Into<String>) -> El {
-    text(t.into()).wrap()
-}
-
-fn weak(t: &str, k: &Kit) -> El {
-    wrapped(t.to_owned()).font(k.ty.small).color(k.c.text_weak)
-}
-
-/// What a part shows in its own place when it cannot be drawn.
-fn failed(reason: &str, k: &Kit) -> El {
-    Callout::danger().description(reason.to_owned()).build(k)
-}
-
-fn unfilled(k: &Kit) -> El {
-    failed("No figures: this page has not been filled", k)
-}
-
-/// `body` under a chart's label.
-fn titled(label: &Option<String>, body: El, k: &Kit) -> El {
-    let mut all = col().w_full().gap(12.0);
-    if let Some(label) = label {
-        all = all.child(weak(label, k));
-    }
-    all.child(body)
-}
-
-/// `code` as a Markdown block, fenced by more backticks than it holds in a row.
-fn fenced(code: &str, lang: Option<&str>) -> String {
-    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest.max(2) + 1);
-    let lang: String = lang
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || "+-#".contains(*c))
-        .collect();
-    format!("{fence}{lang}\n{code}\n{fence}")
-}
-
-/// A number as its format reads: money in US dollars, percent of 100, duration in
-/// milliseconds, and time in epoch milliseconds, shown in the device's zone.
-fn figure_with_money(n: f64, format: Option<Format>, zone: Zone, whole: bool) -> String {
-    match format {
-        Some(Format::Money) => {
-            let sign = if n < 0.0 { "-" } else { "" };
-            if whole && n != 0.0 && n.abs().round() == 0.0 {
-                format!("{sign}<$1")
-            } else {
-                let amount = if whole {
-                    format!("{:.0}", n.abs().round())
-                } else {
-                    format!("{:.2}", n.abs())
-                };
-                format!("{sign}${}", commas(&amount))
-            }
-        }
-        Some(Format::Percent) => format!("{}%", plain(n)),
-        Some(Format::Duration) => duration(n),
-        Some(Format::Time) => format_local(zone(n as i64)),
-        Some(Format::Number) | None => commas(&plain(n)),
-    }
-}
-
-fn commas(s: &str) -> String {
-    let (integer, fraction) = s.split_once('.').map_or((s, None), |(a, b)| (a, Some(b)));
-    let (sign, digits) = integer
-        .strip_prefix('-')
-        .map_or(("", integer), |d| ("-", d));
-    let mut out = String::from(sign);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if let Some(fraction) = fraction {
-        out.push('.');
-        out.push_str(fraction);
-    }
-    out
-}
-
-/// `n` to two places at most.
-fn plain(n: f64) -> String {
-    let s = format!("{n:.2}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-fn duration(ms: f64) -> String {
-    if ms.abs() < 1000.0 {
-        return format!("{} ms", plain(ms));
-    }
-    let sign = if ms < 0.0 { "-" } else { "" };
-    let s = (ms.abs() / 1000.0).round() as u64;
-    match s {
-        0..60 => format!("{sign}{s} s"),
-        60..3600 => format!("{sign}{} min {} s", s / 60, s % 60),
-        _ => format!("{sign}{} h {} min", s / 3600, s % 3600 / 60),
     }
 }
 

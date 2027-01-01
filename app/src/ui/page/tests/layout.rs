@@ -43,11 +43,11 @@ fn spend_page_sample_renders_at_requested_widths() {
     }
     let page = page.to_string();
     for (name, size, dark) in [
-        ("1440-light", (1440.0, 900.0), false),
-        ("1018-light", (1018.0, 800.0), false),
-        ("700-light", (700.0, 800.0), false),
-        ("phone-light", PHONE, false),
-        ("1440-dark", (1440.0, 900.0), true),
+        ("1440-light", (1440.0, 2000.0), false),
+        ("1018-light", (1018.0, 2000.0), false),
+        ("700-light", (700.0, 2000.0), false),
+        ("phone-light", (PHONE.0, 2000.0), false),
+        ("1440-dark", (1440.0, 2000.0), true),
     ] {
         let mut rt = drawn(&page, size, dark);
         assert!(
@@ -117,7 +117,31 @@ fn table_sections_balance_without_changing_reading_order_or_moving_on_refresh() 
         assert!(pos("Section 0") < pos("Section 1") && pos("Section 1") < pos("Section 2"));
     }
     let rt = drawn(&page([1, 1, 1], 500), (940.0, 1200.0), false);
-    assert_eq!(top(&rt, "Section 0")[0], top(&rt, "Section 1")[0]);
+    assert!(top(&rt, "Section 0")[0] < top(&rt, "Section 1")[0]);
+}
+
+#[test]
+fn boxed_table_grows_to_the_other_column_or_its_last_row() {
+    let page = |count| {
+        let mut parts = Vec::new();
+        for (i, rows) in [count, 5, 13].into_iter().enumerate() {
+            parts.push(serde_json::json!({"type":"heading", "text":format!("Section {i}")}));
+            parts.push(serde_json::json!({"type":"table", "id":format!("t{i}"), "columns":[{"id":"name","title":"Name"}], "rows":(0..rows).map(|n| vec![format!("item {i}-{n}")]).collect::<Vec<_>>() }));
+        }
+        serde_json::json!({"v":1,"title":"T","parts":parts}).to_string()
+    };
+    let rt = drawn(&page(40), (1000.0, 1400.0), false);
+    let left = keyed(&rt, "page.1.panel").unwrap().rect;
+    let right = keyed(&rt, "page.5.panel").unwrap().rect;
+    assert!(
+        (left[1] + left[3] - right[1] - right[3]).abs() < 2.0,
+        "{left:?} {right:?}"
+    );
+    let rt = drawn(&page(21), (1000.0, 1400.0), false);
+    let left = keyed(&rt, "page.1.panel").unwrap().rect;
+    let right = keyed(&rt, "page.5.panel").unwrap().rect;
+    assert!(left[1] + left[3] < right[1] + right[3]);
+    assert!(has(&rt, "item 0-20"));
 }
 
 #[test]
@@ -132,9 +156,9 @@ fn page_layout_keeps_charts_in_reading_order_and_numbers_distinct() {
 ]}"#;
     for size in [PHONE, MAC, (695.0, 844.0), (696.0, 844.0)] {
         let rt = drawn(page, size, false);
-        let first = keyed(&rt, "page.3").unwrap().rect;
-        let second = keyed(&rt, "page.4").unwrap().rect;
-        let third = keyed(&rt, "page.5").unwrap().rect;
+        let first = keyed(&rt, "page.3.panel").unwrap().rect;
+        let second = keyed(&rt, "page.4.panel").unwrap().rect;
+        let third = keyed(&rt, "page.5.panel").unwrap().rect;
         assert!((first[0] - 0.0).abs() < 1.0, "{first:?}");
         assert!(first[2] <= 1200.5, "{first:?}");
         assert!((third[2] - size.0.min(1200.0)).abs() < 1.0, "{third:?}");
@@ -180,7 +204,10 @@ fn page_layout_keeps_charts_in_reading_order_and_numbers_distinct() {
 {"type":"donut_chart","id":"d","label":"Event second","slices":[]}]}]}]}"#;
     for size in [PHONE, MAC] {
         let rt = drawn(nested, size, false);
-        for (a, b) in [("page.0.0", "page.0.1"), ("page.1.0.0", "page.1.0.1")] {
+        for (a, b) in [
+            ("page.0.0.panel", "page.0.1.panel"),
+            ("page.1.0.0.panel", "page.1.0.1.panel"),
+        ] {
             let a = keyed(&rt, a).unwrap().rect;
             let b = keyed(&rt, b).unwrap().rect;
             if size == MAC {
