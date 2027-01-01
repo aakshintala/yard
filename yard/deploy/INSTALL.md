@@ -1269,7 +1269,8 @@ The runner also discards inherited environment at startup and verifies its actua
 No staff/admin group, Keychain, browser session, connector or SSH agent is inherited.
 
 `activation_check` under `[role.target]` in the `.toml` is the command that checks a tool in the role's account before the role starts on a new version of it (`docs/design/harness.md`, "When a tool updates").
-`role-machine.py` installs the check's program in `role-check` beside the configuration and sets the command.
+`role-machine.py` installs the check with all it reads in `role-check/<digest>` beside the configuration and sets the command.
+Each version of it has its own folder, which is never changed: a role added later may bring another, and the earlier roles keep theirs.
 It needs the role's own sign-in to the tool.
 For an older account provisioned without it, the administrator adds that line and restarts the runner.
 Until then a role placed there is held, and the reason says so, unless `[jobs] activation_check = []` disables the version and pass requirement.

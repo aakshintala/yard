@@ -8,6 +8,7 @@ it stays installed. It runs on the system's python3, which is 3.9 on a Mac.
 can be repeated: it looks at what is there and does only the rest.
 """
 import grp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -309,10 +310,34 @@ class Target:
         self.folder(at.canaries, 0o700)
         for name in ("store", "key", "other-role"):
             self.write(at.canaries + "/" + name, "No role may read this.\n", 0o600)
-        self.folder(at.check, 0o755)
-        self.folder(at.check + "/canary", 0o755)
-        for name in ("canary.py", "role_check.py", "canary/config.json"):
-            self.write(at.check + "/" + name, self.files[name], 0o644)
+        if self.state() != "provisioned":  # A finished role keeps the version it has.
+            self.install_check()
+
+    def check_folder(self):
+        """Where the tool check this call brought goes: its digest names it, so
+        a role set up with another version keeps its own."""
+        return self.at.check + "/" + hashlib.sha256(
+            json.dumps(self.files["role-check"], sort_keys=True).encode()).hexdigest()
+
+    def install_check(self):
+        """The tool check's files, laid out as in the repo. A version is put
+        there whole, in one step, and never written again."""
+        final = self.m.path(self.check_folder())
+        if final.exists():
+            return
+        self.folder(self.at.check, 0o755)
+        temp = tempfile.mkdtemp(dir=str(final.parent), prefix=".role-machine.")
+        try:
+            self.m.own(temp, 0, 0)
+            os.chmod(temp, 0o755)
+            for name, text in self.files["role-check"].items():
+                for parent in list(Path(name).parents)[-2::-1]:
+                    self.folder(temp + "/" + str(parent), 0o755)
+                self.write(temp + "/" + name, text, 0o644)
+            os.rename(temp, str(final))
+        except BaseException:
+            shutil.rmtree(temp)
+            raise
 
     def provision_role(self, *args):
         """Run provision-role.py as it is run by hand, from a folder that is then removed."""
@@ -349,7 +374,8 @@ class Target:
             named += [("--other-role-home", v) for v in places["roles"]]
             named += [("--key", v) for v in places["keys"]]
             named += [("--worker-token", v) for v in places["tokens"]]
-            check = ["/usr/bin/python3", "-I", at.check + "/canary.py", "role", "--program-dir", BIN]
+            check = ["/usr/bin/python3", "-I", self.check_folder() + "/eval/canary.py",
+                     "role", "--program-dir", BIN]
             self.provision_role("--role", self.role, "--service-user", WORKER,
                                 *[part for pair in named for part in pair],
                                 "--store", places["store"], *policy,
@@ -542,10 +568,12 @@ def yardd_runs(machine):
 
 
 def yard(machine, config, args):
-    """A yard command as yardd's user, as an administrator runs it there."""
+    """A yard command as yardd's user, as an administrator runs it there. It
+    goes to yardd's own socket, whatever `[client] url` says."""
     code, user = machine.run(["systemctl", "show", "--property=User", "--value", "yardd"])
     user = user.strip() if code == 0 and user.strip() else "yard"
-    return machine.run(["sudo", "-u", user, "env", "YARD_CONFIG=" + config, BIN + "/yard", *args])
+    return machine.run(["sudo", "-u", user, "env", "YARD_URL=socket", "YARD_CONFIG=" + config,
+                        BIN + "/yard", *args])
 
 
 def serve(call, machine=None):

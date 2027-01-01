@@ -192,6 +192,9 @@ As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role
 - A protected note is written on the target before its account is made.
   A second run reads it and goes on from the first step not done; an account without a note is never adopted.
   An attempt that stopped before its mapping was written is cleared only while its home is empty.
+- It installs the activation check with all it reads, under a folder named by the digest of its files, and the role's command names that folder.
+  A role added later with another version gets its own folder, so the roles already there keep the check they have.
+- Its `yard` commands go to yardd's own socket (`YARD_URL=socket`), even when `[client] url` names the network API.
 - It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
 - It does not place the role: `yard role host` and `yard role move` do that, as before.
 

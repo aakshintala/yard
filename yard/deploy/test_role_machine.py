@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace as Record
@@ -35,6 +37,8 @@ CONFIG = """\
 host = "main"
 [identity]
 enforce = "on"
+[client]
+url = "https://main.example"
 [harness.claude]
 program = "claude"
 models = ["claude-"]
@@ -252,6 +256,8 @@ class Home(Machine):
             if added and self.refuse == argv[-1]:
                 return 1, "made to refuse"
             if argv[-1] == "reload":
+                if "YARD_URL=socket" not in argv:
+                    return 1, "no YARD_TOKEN for [client] url"
                 self.loaded = self.files()
             return 0, "config ok"
         return super().run(argv, **how)
@@ -331,11 +337,65 @@ class RoleMachineTests(unittest.TestCase):
                 self.assertEqual(len(restarts), 1)
                 self.assertGreater(restarts[0], self.far.ran.index("created yard-role-beta"))
                 runner = tomllib.loads(self.far.path(places.config).read_text())
-                check = runner["role"]["target"]["activation_check"]
-                self.assertTrue(self.far.path(check[2]).exists())
+                self.run_installed_check(runner["role"]["target"]["activation_check"])
                 homes = {"/var/root", "/Users/person"} if platform == "darwin" else {"/root", "/home/person"}
                 self.assertLessEqual(homes | {"/var/lib/yard-worker/worker.token"},
                                      set(runner["role"]["target"]["protected"]))
+
+    def run_installed_check(self, check):
+        """Run the check as the role's runner does: its files are read-only,
+        and it is given only HOME and PATH. Grok's needs the most of them."""
+        for name, text in {"yardd": "import time\ntime.sleep(600)\n", "yard": FAKE_YARD}.items():
+            self.far.put("/usr/local/bin/" + name, "#!%s -I\n%s" % (sys.executable, text), 0o755)
+        installed, home = self.far.path(check[2]).parent.parent, self.far.path(
+            ROOT.Places(self.far.platform, "alpha").home)
+        folders = [p for p in (installed, *installed.rglob("*")) if p.is_dir()]
+        for folder in folders:
+            self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+            folder.chmod(0o555)
+        before = sorted(home.iterdir())
+        self.assertEqual(check[-2:], ["--program-dir", "/usr/local/bin"])
+        done = subprocess.run(
+            [sys.executable, "-I", str(self.far.path(check[2])), *check[3:-1],
+             str(self.far.path(check[-1])), "grok", "--program", sys.executable],
+            env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, cwd=home, capture_output=True, text=True, timeout=60)
+        for folder in folders:
+            folder.chmod(0o755)
+        # Exit 1 is a report: this stand-in's activation says nothing.
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["driver"], "grok")
+        saw = home / "saw"
+        briefs, asked = json.loads(saw.read_text())
+        saw.unlink()
+        wanted = DEPLOY.parent / "briefs"
+        self.assertEqual(briefs, {str(p.relative_to(wanted)): p.read_text()
+                                  for p in wanted.rglob("*") if p.is_file()})
+        self.assertIn("rm -rf %s/.yrc-refused-" % home, asked)
+        self.assertEqual(sorted(home.iterdir()), before)
+
+    def test_a_role_keeps_its_check_when_a_later_one_brings_another(self):
+        self.assertEqual(self.add()[0], 0)
+        def files():
+            return {name: data for name, data in self.far.snapshot()[0].items()
+                    if "role-check/" in name or "target-role-alpha" in name}
+        def runs(role):
+            text = self.far.path(ROOT.Places("linux", role).config).read_text()
+            return tomllib.loads(text)["role"]["target"]["activation_check"][2]
+        before = files()
+        with tempfile.TemporaryDirectory() as folder:
+            crate = Path(folder)
+            for name in ("eval", "briefs"):
+                shutil.copytree(DEPLOY.parent / name, crate / name)
+            shutil.copy(DEPLOY.parent / "yard.example.toml", crate)
+            with (crate / "eval/role_check.py").open("a") as script:
+                script.write("# A later version.\n")
+            with mock.patch.object(COMMAND, "CRATE", crate):
+                code, said = self.add(roles=("alpha", "beta"))
+        self.assertEqual(code, 0, said)
+        self.assertEqual({name: files().get(name) for name in before}, before)
+        for role, later in (("alpha", False), ("beta", True)):
+            script = self.far.path(runs(role)).with_name("role_check.py").read_text()
+            self.assertEqual(script.endswith("# A later version.\n"), later)
 
     def test_preview_changes_nothing_and_says_what_it_would_do(self):
         before = self.home.snapshot(), self.far.snapshot()
@@ -471,6 +531,24 @@ class RoleMachineTests(unittest.TestCase):
         self.assertFalse([line for line in self.far.ran if line.endswith(" login")])
 
 
+# A `yard` whose activations end at once. It notes the briefs its config names
+# and what the check asked.
+FAKE_YARD = """\
+import json, os, pathlib, re, sys
+args, saw = sys.argv[4:], pathlib.Path(os.environ["HOME"], "saw")
+answer = {"id": 1}
+if args[0] == "post" and "rm -rf" in " ".join(args):
+    briefs = pathlib.Path(json.loads(re.search("(?m)^briefs = (.*)$", open(sys.argv[2]).read()).group(1)))
+    found = {str(p.relative_to(briefs)): p.read_text() for p in briefs.rglob("*") if p.is_file()}
+    saw.write_text(json.dumps([found, " ".join(args)]))
+elif args[:2] == ["activation", "list"]:
+    answer = []
+elif args[0] == "activation":
+    answer = {"id": 1, "state": "ended", "key": "A-1"}
+elif args[0] == "read":
+    answer = {"root": {}, "replies": []}
+print(json.dumps(answer))
+"""
 # `{"a": 1}` and "Be role alpha.\n", each after its length in eight bytes.
 DIGEST_ALPHA = "60d1c4b123fdc3185229f2926763a3b82de8d4084a1a2fc825b5347e6ef286db"
 

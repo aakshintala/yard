@@ -23,7 +23,7 @@ import sys
 import tomllib
 
 DEPLOY = Path(__file__).resolve().parent
-EVAL = DEPLOY.parent / "eval"
+CRATE = DEPLOY.parent
 ROLE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 NOT_ROLES = ("owner", "admin", "all", "yardd")
 # Sections of INSTALL.md.
@@ -101,6 +101,14 @@ def strings(value):
         yield value
     for inner in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
         yield from strings(inner)
+
+
+def check_files():
+    """All that `eval/canary.py role` reads, by its name under `yard/`: the
+    check looks for the rest beside its own folder (eval/role_check.py)."""
+    names = ["eval/canary.py", "eval/role_check.py", "eval/canary/config.json", "yard.example.toml"]
+    names += sorted(str(p.relative_to(CRATE)) for p in (CRATE / "briefs").rglob("*") if p.is_file())
+    return {name: (CRATE / name).read_text(encoding="utf-8") for name in names}
 
 
 class Add:
@@ -220,9 +228,7 @@ class Add:
             "provision-role.py": (DEPLOY / "provision-role.py").read_text(),
             "systemd/yard-target-role-runner@.service":
                 (DEPLOY / "systemd/yard-target-role-runner@.service").read_text(),
-            "canary.py": (EVAL / "canary.py").read_text(),
-            "role_check.py": (EVAL / "role_check.py").read_text(),
-            "canary/config.json": (EVAL / "canary/config.json").read_text(),
+            "role-check": check_files(),
         }
         self.read()
         # Each of the later checks needs what the one before it found in order.
