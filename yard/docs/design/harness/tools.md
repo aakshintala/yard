@@ -177,7 +177,7 @@ The permission row is the short form of the table above.
 | Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | Unseen, UNVERIFIED: no hook documented and no sign looked for in its usage |
 | Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | Tested on 1.12.0: tokens per message; cost estimated from known prices ([json][pi-json]) | Tested 1.6.4: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
 | Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented, not measured |
-| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: a home with an `AGENTS.md` loads it. The role account's home is checked before every start ("A role on Fiber"); a real run is still to come | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | Tested 1.6.5: the account's home, checked before every start (below) |
+| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: a home with an `AGENTS.md` loads it. The role account's home is checked before every start ("A role on Fiber"); the Fiber 1.2.0 trial passed clean_start in three runs and did not run it in the others (eval.md, "Fiber 1.2.0 real trial") | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | Tested 1.6.5: the account's home, checked before every start (below) |
 
 - **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
 - **Fiber** (1.2.0-nightly.20261229): the final scratch activation's opening record named the home `AGENTS.md`, no skills and no connector tools; its loaded extension list was empty.
@@ -389,7 +389,7 @@ The unmeasured tools retain the existing driver estimates; a wrong estimate cost
 Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged.
 Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them.
 Antigravity's role launch is built (t-1831) and refused by config.
-Fiber's is built (t-3420), and a real run is still to come ("A role on Fiber").
+Fiber's is built (t-3420); its Fiber 1.2.0 real trial failed overall (eval.md, "Fiber 1.2.0 real trial").
 
 Shared work first:
 
