@@ -331,7 +331,8 @@ impl Facts {
             .collect()
     }
 
-    /// Replay from empty using the same transition available to retained facts.
+    /// Replay from empty for reference assertions in this crate's tests.
+    #[cfg(test)]
     pub fn fold(events: &[Event]) -> Facts {
         let mut state = super::EventState::default();
         #[cfg(test)]

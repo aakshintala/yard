@@ -185,9 +185,10 @@ pub(crate) fn with_issue(
             "{id}: its issue is not filed yet; yardd files it on its next tick"
         ));
     }
+    let (value, text) = filed_output(store, &ticket)?;
     Ok(Output {
-        value: serde_json::to_value(&ticket)?,
-        text: ticket_line(&ticket),
+        value,
+        text,
         ..made
     })
 }
@@ -901,7 +902,7 @@ pub(crate) fn execute_store_on(
             Output::new(rows, text)
         }
         Command::Events(EventsArgs { ticket }) => {
-            let events = store.events(*ticket)?;
+            let events = store.ticket_events_after(*ticket, 0)?;
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
             Output::new(events, text)
         }

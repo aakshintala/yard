@@ -884,7 +884,7 @@ pub(crate) fn status(
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
         "dispatch_stops": dispatch_stops,
-        "dropped_events": crate::conductor::event_read::dropped_count(),
+        "dropped_events": crate::store::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
         // The switch itself, which `yard-setup` reads: a down or refused
         // review worker does not say whether trust is on.
@@ -1026,7 +1026,7 @@ pub(crate) fn status(
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     text += &without_lane_text(&lanes);
-    if let Some(line) = crate::conductor::event_read::status_line() {
+    if let Some(line) = crate::store::event_read::status_line() {
         text += &format!("\n{line}");
     }
     text += &github_text;

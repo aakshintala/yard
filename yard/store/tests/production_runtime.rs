@@ -2,6 +2,7 @@
 #![cfg(feature = "test-support")]
 
 use std::sync::Arc;
+use yard_store::store::testing::TicketEvents;
 use yard_store::store::{Store, event_read, testing};
 use yard_store::values::{clock::fake::FakeClock, ids::Timestamp};
 

@@ -1,4 +1,5 @@
 //! Commitments and role wakes across dispatcher stops. Edit for these scenarios.
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{store, ticket};
 use crate::store::{CommitmentState, Post, PostFilter, PostKind, Store};
 use crate::types::TicketId;

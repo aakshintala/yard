@@ -513,7 +513,7 @@ fn an_ordinary_ticket_moves_off_a_host_whose_own_work_waits() {
         }
         dispatcher.move_for_own_work().unwrap();
         assert_eq!(why_moved(&rig, plain.id).as_deref(), Some("own_work"));
-        let events = rig.store.history(plain.id).unwrap();
+        let events = rig.store.events(plain.id).unwrap();
         assert_eq!(placed(&events), Some("rh2"));
     }
 }

@@ -58,7 +58,7 @@ mod watch;
 
 use super::*;
 use crate::ports::PortError;
-use crate::store::testing::{new_ticket, ticket};
+use crate::store::testing::{TicketEvents, new_ticket, ticket};
 use crate::testing::TempDir;
 use error_counts::reasons;
 use host_fit::{Gap, two_hosts};

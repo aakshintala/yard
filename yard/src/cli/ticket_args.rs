@@ -786,6 +786,13 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) diagnose_first: bool,
+    /// The repo milestone it is filed in, set in the same write (order.md,
+    /// section 3). A name the repo does not have is refused, filing
+    /// nothing, and the command lists the repo's unfinished milestones.
+    /// Without it, a repo with milestones says the ticket has none.
+    #[arg(long)]
+    #[serde(default)]
+    pub(crate) milestone: Option<String>,
     /// A label to give it, free text such as `area:console`. Repeat for
     /// each.
     #[arg(long = "label")]

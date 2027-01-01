@@ -304,30 +304,8 @@ pub(super) fn settle_command(
                 left.then_some("an open finding is left")
             }
             ParkReason::FindingStuck | ParkReason::SpecGap => {
-                let kept_state = match store.kept(*ticket) {
-                    Ok(kept) => match kept.state {
-                        Ok(state) => Some(state),
-                        Err(crate::store::StoreError::BadEvent { .. }) => None,
-                        Err(error) => return Err(error.to_string()),
-                    },
-                    Err(crate::store::StoreError::StateNotReady { .. }) => None,
-                    Err(error) => return Err(error.to_string()),
-                };
-                let mut state = match kept_state {
-                    Some(state) => state,
-                    None => {
-                        // Match the previous lenient interpretation for a ticket
-                        // whose projection cannot be read.
-                        let mut state = crate::ticket_state::position::EventState::default();
-                        for row in store.events(*ticket).map_err(|error| error.to_string())? {
-                            state.advance(&Event::from_row(&row).unwrap_or(Event::Other {
-                                name: row.name,
-                                payload: row.payload,
-                            }));
-                        }
-                        state
-                    }
-                };
+                let mut state = crate::store::event_read::settle_state(store, *ticket)
+                    .map_err(|error| error.to_string())?;
                 state.advance(&settle);
                 let facts = state.facts;
                 if report.reason == ParkReason::SpecGap {

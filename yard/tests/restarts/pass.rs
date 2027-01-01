@@ -13,6 +13,7 @@ use std::time::Duration;
 use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
 use yard::ports::job_runner::{JobKind, JobState};
+use yard::store::testing::TicketEvents;
 use yard::store::{EventRow, Job, NewTicket, TicketKind};
 use yard::types::{IssueNumber, TicketId, Tier};
 

@@ -79,13 +79,19 @@ fn saved_job_boundary(blocked: bool) {
     assert!(!store.is_claimed(id).unwrap());
     if blocked {
         assert!(store.open_park(id).unwrap().is_none());
-        assert!(store.history(id).unwrap().iter().any(|event| {
-            event.name == "access_only.saved" && event.payload["reason"] == "environment"
-        }));
+        assert!(
+            store
+                .events_named(id, &["access_only.saved"])
+                .unwrap()
+                .iter()
+                .any(|event| {
+                    event.name == "access_only.saved" && event.payload["reason"] == "environment"
+                })
+        );
     } else {
         assert!(
             store
-                .history(id)
+                .events_named(id, &[crate::store::WIP_SAVED])
                 .unwrap()
                 .iter()
                 .any(|event| event.name == crate::store::WIP_SAVED)

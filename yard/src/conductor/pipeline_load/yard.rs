@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::conductor::{Facts, Shape, Step, event::Event};
+use crate::store::testing::FactsFold;
 use crate::types::{JobId, ReviewId};
 use crate::values::ticket::ReviewKind;
 

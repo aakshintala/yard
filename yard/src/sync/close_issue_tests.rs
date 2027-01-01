@@ -7,6 +7,7 @@ use std::path::Path;
 use super::*;
 use crate::config::CloseIssue;
 use crate::ports::github::fake::FakeCodeHost;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::store;
 use crate::store::{NewTicket, TicketKind};
 use crate::types::{CommitSha, PrNumber, Tier};

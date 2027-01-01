@@ -1,5 +1,6 @@
 use super::*;
 use crate::StoreConfig;
+use crate::store::testing::TicketEvents;
 use crate::ticket_state::step::ParkReportHints;
 
 use crate::config::EnvironmentHint;

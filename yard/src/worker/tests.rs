@@ -17,6 +17,7 @@ use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use crate::service::Shared;
 use crate::service::workers::Listener;
+use crate::store::testing::TicketEvents;
 use crate::store::{NewTicket, Store, TicketKind};
 use crate::testing::wait;
 use crate::types::{TicketId, Tier};

@@ -1,4 +1,5 @@
 //! Merge holds across dispatcher parks and splits. Edit for these scenarios.
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{connection, store, ticket};
 use crate::store::{Store, TICKET_MERGE_HOLD};
 use crate::types::TicketId;

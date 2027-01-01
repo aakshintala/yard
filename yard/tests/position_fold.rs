@@ -10,6 +10,7 @@
 //! `FOLD_SEED=<n> cargo test --test suite position_fold::` replays one.
 
 use crate::hermetic;
+use yard::store::testing::{FactsFold, TicketEvents, position};
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use yard::conductor::{
-    Derived, Event, Facts, Full, ParkReason, ParkReport, Position, Rounds, Step, place, position,
+    Derived, Event, Facts, Full, ParkReason, ParkReport, Position, Rounds, Step, place,
 };
 use yard::dispatcher;
 use yard::ports::clock::fake::FakeClock;

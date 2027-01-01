@@ -200,7 +200,7 @@ def check_command(text):
     """The activation check's argv. Its program and every absolute path in it
     must be the administrator's, since the role runs what they hold."""
     if text is None:
-        return []
+        raise ValueError("--activation-check is required: a role on another machine is held without it")
     argv = json.loads(text)
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
         raise ValueError("activation check must be a JSON list of strings")
@@ -224,11 +224,11 @@ def provision(args):
     platform = sys.platform
     if platform not in ("linux", "darwin"):
         raise ValueError("only Linux and macOS are supported")
+    activation_check = check_command(args.activation_check)
     name = "yard-role-" + role
     service = pwd.getpwnam(args.service_user)
     if service.pw_uid == 0 or service.pw_name == name:
         raise ValueError("service peer must be a distinct non-root account")
-    activation_check = check_command(args.activation_check)
     probes = [*args.owner_home, args.store, *args.key, *args.worker_token, *args.other_role_home]
     for path in probes:
         if not Path(path).is_absolute():
