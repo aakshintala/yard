@@ -118,6 +118,57 @@ fn status_identifies_a_left_out_sleeping_host() {
 }
 
 #[test]
+fn status_says_not_connected_for_a_left_out_host_that_woke_and_lost_its_worker() {
+    let world = renting("status-woke", &[("sleeper", ASLEEP)]);
+    world.deploy(&["start"]).unwrap();
+    let mut machine = world.store.live_rented_machine("sleeper").unwrap().unwrap();
+    machine.wanted = UP.into();
+    world.store.update_rented_machine(&machine).unwrap();
+    let status = world.deploy(&["status"]).unwrap();
+    assert!(
+        status.text.contains("sleeper: build not connected"),
+        "{}",
+        status.text
+    );
+    assert!(
+        !status.text.contains("asleep, updated when it wakes"),
+        "{}",
+        status.text
+    );
+}
+
+/// A host with a display name is shown by it in the start message and in
+/// status, and its JSON keeps the key.
+#[test]
+fn a_sleeping_host_with_a_display_name_is_shown_by_it() {
+    let key = "named-sleeper";
+    let world = renting("named-sleeping", &[(key, ASLEEP)]);
+    crate::values::host_names::publish([(key.to_string(), Some("Rented 1".to_string()))]);
+    let started = world.deploy(&["start"]).unwrap();
+    assert!(
+        started.text.contains("Asleep, so left out: Rented 1."),
+        "{}",
+        started.text
+    );
+    assert_eq!(started.value["asleep"], serde_json::json!([key]));
+    let status = world.deploy(&["status"]).unwrap();
+    assert!(
+        status.text.contains("left out asleep: Rented 1"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains("Rented 1: asleep, updated when it wakes"),
+        "{}",
+        status.text
+    );
+    assert_eq!(status.value["hosts"][key], "asleep, updated when it wakes");
+    crate::values::host_names::publish([(key.to_string(), None)]);
+}
+
+#[test]
 fn status_still_says_not_connected_for_a_disconnected_host_not_asleep() {
     let world = renting(
         "status-disconnected",

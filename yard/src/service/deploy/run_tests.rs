@@ -275,3 +275,29 @@ fn a_config_the_new_build_reads_is_taken_even_when_a_park_moved() {
     let missing = config_check(&dir.path().join("none"), Path::new("x"), CHECK_LIMIT);
     assert!(missing.unwrap_err().contains("did not start"));
 }
+
+/// The line the ending alert gives for a host left out asleep shows its
+/// display name, not its key.
+#[test]
+fn the_ending_alert_names_a_sleeping_host_by_its_display_name() {
+    use crate::store::testing::store;
+    let key = "alert-sleeper";
+    crate::values::host_names::publish([(key.to_string(), Some("Rented 2".to_string()))]);
+    let (store, _) = store();
+    let deploy = store
+        .begin_deploy(
+            "0123456789abcdef0123456789abcdef01234567",
+            &[key.to_string()],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .leave_out_asleep(deploy.id, &[key.to_string()])
+            .unwrap()
+    );
+    let deploy = store.deploy().unwrap().unwrap();
+    let line = crate::service::deploy::checks::asleep_line(&deploy).unwrap();
+    assert!(line.starts_with("Asleep, so left out: Rented 2."), "{line}");
+    crate::values::host_names::publish([(key.to_string(), None)]);
+}

@@ -173,9 +173,20 @@ pub(crate) fn status(
     clock: &dyn Clock,
 ) -> Result<Output, CliError> {
     let newest = store.newest_deploy()?;
-    let asleep: Vec<String> = newest
-        .as_ref()
-        .map_or_else(Vec::new, |(deploy, _)| deploy.asleep.clone());
+    // Only a host still wanted asleep shows as asleep: one the deploy left out
+    // that has since woken and lost its worker is not connected.
+    let asleep: Vec<String> = match &newest {
+        Some((deploy, _)) => {
+            let now = super::checks::asleep(config, store)?;
+            deploy
+                .asleep
+                .iter()
+                .filter(|host| now.contains(host))
+                .cloned()
+                .collect()
+        }
+        None => Vec::new(),
+    };
     // One the running deploy began with is shown until that deploy ends.
     let review = review_worker_counts(store)?
         || matches!(&newest, Some((deploy, None)) if deploy.caps.contains_key(REVIEW_WORKER));
