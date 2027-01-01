@@ -174,7 +174,10 @@ fn the_improve_runs_start_at_one_tick_and_their_lesson_commands_are_proposals() 
 #[test]
 fn standup_figure_reads_do_not_block_another_writer() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
 
     let mut h = two("");
     let path = h._dir.join("standup-concurrent.db");
@@ -185,26 +188,123 @@ fn standup_figure_reads_do_not_block_another_writer() {
         .execute_batch("CREATE TABLE concurrent_write (value INTEGER)")
         .unwrap();
     h.clock.advance(DAY);
-    crate::store::testing::execute(&h.store, "INSERT INTO standups (started_at) VALUES (0)", []);
+    crate::store::testing::connection(&h.store).execute_batch(
+        "INSERT INTO standups (started_at) VALUES (0);
+         INSERT INTO ledger (standup, change, by, state, measure, role, value_then, events_then, measured_at, check_after, due_at, at)
+         VALUES (1, 'previous change', 'flywheel', 'applied', 'activations', 'flywheel', 1.0, 1, 0, 1, 1, 0);
+         INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat, fires)
+         VALUES (9001, 'flywheel', 'every:1h', 'review', 'open', 0, 'flywheel', 1, 3),
+                (9002, 'flywheel', 'every:1h', 'review', 'fired', 0, 'flywheel', 1, 3);
+         WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<3000)
+         INSERT INTO posts (id, at, sender, addressee, kind, body)
+         SELECT 100000+x, 1, 'yardd', 'flywheel', 'due',
+                CASE WHEN x<=300 THEN 'Fire' || char(10) || char(10) || 'C-9001: review' ELSE 'unrelated' END FROM n;
+         WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<300)
+         INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd)
+         SELECT 'flywheel', 'due', 'F-' || (100000+x), 'ended', 'settled', 1000, 1000, 86400000, 1.0 FROM n;
+         INSERT INTO posts (id, at, sender, addressee, kind, body) VALUES
+             (103001, 1, 'yardd', 'flywheel', 'due', 'Fire' || char(10) || char(10) || 'C-9002: review'),
+             (103002, 1, 'yardd', 'flywheel', 'due', 'Fire' || char(10) || char(10) || 'C-9002: review'),
+             (103003, 1, 'yardd', 'flywheel', 'due', 'Fire' || char(10) || char(10) || 'C-9002: review'),
+             (103004, 1, 'yardd', 'flywheel', 'due', 'Fire' || char(10) || char(10) || 'C-9001: review');
+         INSERT INTO role_batches (id, role, sweep_at, part) VALUES (1, 'flywheel', 0, 1);
+         INSERT INTO role_batch_members (batch, kind, item, waiting_since, launched)
+             VALUES (1, 'fire', 103001, 0, 1), (1, 'fire', 103002, 0, 1),
+                    (1, 'fire', 103003, 0, 1), (1, 'fire', 103004, 0, 1);
+         INSERT INTO activations (role, subject_kind, subject_id, state, end_reason, queued_at, started_at, ended_at, cost_usd)
+             VALUES ('flywheel', 'due', 'S-1', 'ended', 'settled', 1000, 1000, 86400000, 1.0);"
+    ).unwrap();
 
+    let figures_start = std::time::Instant::now();
+    assert!(
+        h.store
+            .test_standup_day_figures()
+            .unwrap()
+            .contains("flywheel")
+    );
+    eprintln!("day_figures on 300 runs: {:?}", figures_start.elapsed());
+    let due = h.store.ledger(true, None).unwrap();
+    assert_eq!(due.len(), 1);
+    let due_start = std::time::Instant::now();
+    assert!(h.store.due_line(&due[0]).unwrap().contains("now"));
+    eprintln!("due_line on 300 runs: {:?}", due_start.elapsed());
     let result = Arc::new(Mutex::new(None));
     let observed = result.clone();
+    let reading = Arc::new(AtomicBool::new(false));
+    let armed = reading.clone();
     let writer = rusqlite::Connection::open(&path).unwrap();
     writer.busy_timeout(Duration::ZERO).unwrap();
     crate::store::testing::connection_mut(&mut h.store)
         .authorizer(Some(move |ctx: AuthContext<'_>| {
-            if matches!(ctx.action, AuthAction::Read { table_name: "activations", column_name: "pass_post" }) {
-                let mut observed = observed.lock().unwrap();
-                if observed.is_none() {
-                    *observed = Some(writer.execute("INSERT INTO concurrent_write VALUES (1)", []).map(|_| ()).map_err(|e| e.to_string()));
+            if matches!(
+                ctx.action,
+                AuthAction::Read {
+                    table_name: "activations",
+                    column_name: "pass_post"
                 }
+            ) {
+                armed.store(true, Ordering::SeqCst);
             }
             Authorization::Allow
         }))
         .unwrap();
+    crate::store::testing::connection_mut(&mut h.store)
+        .progress_handler(
+            1000,
+            Some(move || {
+                if reading.swap(false, Ordering::SeqCst) {
+                    let mut observed = observed.lock().unwrap();
+                    if observed.is_none() {
+                        *observed = Some(
+                            writer
+                                .execute("INSERT INTO concurrent_write VALUES (1)", [])
+                                .map(|_| ())
+                                .map_err(|e| e.to_string()),
+                        );
+                    }
+                }
+                false
+            }),
+        )
+        .unwrap();
+    let started = std::time::Instant::now();
     h.store.standup_tick().unwrap();
+    eprintln!(
+        "stand-up tick on 3000 posts and 300 due runs: {:?}",
+        started.elapsed()
+    );
     let result = result.lock().unwrap();
     assert_eq!(result.as_ref().expect("figure read observed"), &Ok(()));
+    drop(result);
+    let root: i64 = crate::store::testing::connection(&h.store)
+        .query_row(
+            "SELECT topic FROM standups WHERE started_at = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let body = h.store.post(root).unwrap().body;
+    assert!(
+        body.contains("- commitment C-9001: 301 sessions, $300.50"),
+        "{body}"
+    );
+    assert!(
+        body.contains("- commitment C-9002: 1 sessions, $0.50"),
+        "{body}"
+    );
+    assert!(body.contains("- C-9001 (flywheel)"), "{body}");
+    assert!(body.contains("- C-9002 (flywheel)"), "{body}");
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = 86400000
+         WHERE standup = 1 AND subject_kind = 'topic'",
+        [],
+    );
+    h.tick();
+    assert!(h.rows().iter().any(|row| row.role == ROLE
+        && row.standup == Some(1)
+        && row.subject == format!("topic:{root}")
+        && row.state == ActivationState::Running));
 }
 
 #[test]
