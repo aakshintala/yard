@@ -229,7 +229,7 @@ pub(crate) fn view(s: &SkillSelections, k: &Kit, back: bool, device: &Device) ->
     let room = column_width(k, device) - 34.0 - 32.0;
     let entries = s.entries();
     let search = TextInput::new(&s.query)
-        .selection_color(super::theme::selection(k))
+        .selection_color(crate::ui::theme::selection(k))
         .placeholder("Search skills")
         .label("Search skills")
         .width(None)
