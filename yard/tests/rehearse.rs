@@ -418,6 +418,12 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     let mut stuck = rehearsal(&yard);
     stuck.yardd = passes;
     stuck.limit = Duration::from_secs(2);
+    // A busy disk: the free-space check waits 2.5 s, past the limit, with no
+    // processor ticks.
+    stuck.free = |_| {
+        std::thread::sleep(Duration::from_millis(2500));
+        Some(u64::MAX)
+    };
     stuck.grace = Duration::from_millis(100);
     stuck.remove = |dir| {
         while dir.exists() {
@@ -455,6 +461,12 @@ fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
     let mut late = rehearsal(&yard);
     late.yardd = churn;
     late.limit = Duration::from_secs(1);
+    // A busy disk: the free-space check waits 1.2 s, past the limit, and uses
+    // no processor ticks while it waits.
+    late.free = |_| {
+        std::thread::sleep(Duration::from_millis(1200));
+        Some(u64::MAX)
+    };
 
     let report = late.run(&AtomicBool::new(false));
 
