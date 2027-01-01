@@ -172,6 +172,42 @@ fn the_improve_runs_start_at_one_tick_and_their_lesson_commands_are_proposals() 
 }
 
 #[test]
+fn standup_figure_reads_do_not_block_another_writer() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{Arc, Mutex};
+
+    let mut h = two("");
+    let path = h._dir.join("standup-concurrent.db");
+    h.store = Store::open(&path, h.clock.clone())
+        .unwrap()
+        .with_routing(h.config.park_routing());
+    crate::store::testing::connection(&h.store)
+        .execute_batch("CREATE TABLE concurrent_write (value INTEGER)")
+        .unwrap();
+    h.clock.advance(DAY);
+    crate::store::testing::execute(&h.store, "INSERT INTO standups (started_at) VALUES (0)", []);
+
+    let result = Arc::new(Mutex::new(None));
+    let observed = result.clone();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.busy_timeout(Duration::ZERO).unwrap();
+    crate::store::testing::connection_mut(&mut h.store)
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            if matches!(ctx.action, AuthAction::Read { table_name: "activations", column_name: "pass_post" }) {
+                let mut observed = observed.lock().unwrap();
+                if observed.is_none() {
+                    *observed = Some(writer.execute("INSERT INTO concurrent_write VALUES (1)", []).map(|_| ()).map_err(|e| e.to_string()));
+                }
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    h.store.standup_tick().unwrap();
+    let result = result.lock().unwrap();
+    assert_eq!(result.as_ref().expect("figure read observed"), &Ok(()));
+}
+
+#[test]
 fn standup_reports_empty_sessions_for_both_roles_but_not_a_post() {
     let mut h = two("");
     first_runs(&h);
