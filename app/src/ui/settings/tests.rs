@@ -1112,8 +1112,8 @@ fn a_passkey_and_a_stop_that_end_after_back_do_not_land_on_the_next_screen() {
     fake.hold_writes();
     click(&mut rt, "passkey-rename");
     click(&mut rt, "back");
-    click(&mut rt, "settings-passkey-1");
     reach(&mut rt, "settings-passkey-1");
+    click(&mut rt, "settings-passkey-1");
     fake.release_writes();
     until(&mut rt, |st| {
         !fake.written().is_empty() && st.settings_landed == st.settings_read

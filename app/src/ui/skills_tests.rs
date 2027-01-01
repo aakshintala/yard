@@ -155,6 +155,8 @@ fn names_that_start_with_the_letters_stand_first() {
     };
     let pack = |configured| Pack {
         configured,
+        roles: vec![],
+        pipelines: vec![],
         version: None,
         read_at: Some(1),
         skills: vec![

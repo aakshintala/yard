@@ -237,6 +237,7 @@ impl Fixture {
                 owner: "flywheel".into(),
                 title: "Cost fixture".into(),
             });
+        super::skills::keep_pack(&mut config);
         store.write_report("example/widgets", "flywheel", &json!({"verdict":{"state":"holds","line":"fixture"},"path":[],"findings":[],"detail":[]})).unwrap();
         let console = Console {
             config: config.into(),
@@ -268,6 +269,7 @@ impl Fixture {
             Route::SessionSearch => "/api/sessions/search?q=zebra&limit=1".into(),
             Route::Ticket => format!("/api/tickets/{}", self.ticket),
             Route::Activations => "/api/roles/flywheel/activations".into(),
+            Route::SkillText => "/api/skills/method/text".into(),
             Route::WorkShelf => "/api/works/cost/shelf".into(),
             Route::Role => "/api/roles/flywheel".into(),
             Route::DirectShelf => "/api/direct/flywheel/shelf".into(),

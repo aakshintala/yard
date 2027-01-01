@@ -94,6 +94,7 @@ pub(crate) fn open_from_menu(st: &mut State, _: &mut Tx) {
 /// the newest read lands, and only for the address it was made for: a slow read that ends after
 /// a later one, or after the address changed, would show what is no longer so.
 pub(super) fn load(st: &mut State) {
+    super::skills_settings::load(st);
     let Some(origin) = st.kept() else {
         return;
     };
@@ -172,7 +173,7 @@ type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<String, WriteError> + Send + S
 pub(super) fn send(
     st: &mut State,
     job: impl Fn(&dyn Fetch, &str) -> Result<String, WriteError> + Send + Sync + 'static,
-    done: fn(&mut Screen, Result<String, WriteError>),
+    done: impl Fn(&mut Screen, Result<String, WriteError>) + Clone + Send + 'static,
 ) {
     let id = *st.nav.top();
     dispatch(st, id, Arc::new(job), done, false);
@@ -182,13 +183,14 @@ fn dispatch(
     st: &mut State,
     id: u64,
     job: Job,
-    done: fn(&mut Screen, Result<String, WriteError>),
+    done: impl Fn(&mut Screen, Result<String, WriteError>) + Clone + Send + 'static,
     again: bool,
 ) {
     let Some(origin) = st.kept() else {
         return land(st, id, done, Err(WriteError::NoAnswer));
     };
     let held = Arc::clone(&job);
+    let landed = done.clone();
     let started = super::run(
         st,
         move |f| held(f, &origin),
@@ -196,15 +198,15 @@ fn dispatch(
             Err(WriteError::SignIn) if !again => {
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed {
-                        dispatch(st, id, job, done, true);
+                        dispatch(st, id, job, landed, true);
                     } else {
-                        land(st, id, done, Err(WriteError::SignIn));
+                        land(st, id, landed, Err(WriteError::SignIn));
                     }
                 });
                 super::signin::refused(st, then);
             }
             answer => {
-                land(st, id, done, answer);
+                land(st, id, landed, answer);
                 load(st);
             }
         },
@@ -217,7 +219,7 @@ fn dispatch(
 fn land(
     st: &mut State,
     id: u64,
-    done: fn(&mut Screen, Result<String, WriteError>),
+    done: impl Fn(&mut Screen, Result<String, WriteError>) + Clone + Send + 'static,
     answer: Result<String, WriteError>,
 ) {
     if let Some((_, screen)) = st.screens.iter_mut().find(|(i, _)| *i == id) {
@@ -482,6 +484,8 @@ fn running(read: Option<&Read>, k: &Kit) -> El {
             k,
         )
         .on_press(open_section(Kind::Limits)),
+        line("settings-skills".into(), "Skills", None, false, k)
+            .on_press(super::skills_settings::open),
         line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)),
     ];
     group(title, rows, k)

@@ -1,0 +1,53 @@
+home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
+home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
+recent "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Recent, 4"
+- "Recent" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
+- "Identities" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 438 5 12 bg=#000000 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
+home-pages "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="Pages"
+- "Pages" 16 691 268 20 bg=#000000 ink=#e0e0e0
+home-system "" 0 719 300 36 bg=#000000 ink=#000000 label="System"
+- "System" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+side-glance "" 49 676 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
+main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
+skills-settings "" 300 36 792 676 bg=#000000 ink=#e0e0e0
+back "" 316 38 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "Skills" 368 50 708 21 bg=#000000 ink=#e0e0e0
+- "Roles" 356 84 680 42 bg=#000000 ink=#e0e0e0
+- "Chief" 388 136 446 20 bg=#000000 ink=#e0e0e0
+- "2 on · adds about 0 tokens" 838 140 138 12 bg=#000000 ink=#e0e0e0
+- "example/app, example/service" 356 166 680 42 bg=#000000 ink=#e0e0e0
+- "Build" 388 218 448 20 bg=#000000 ink=#e0e0e0
+- "1 on · adds about 0 tokens" 840 222 136 12 bg=#000000 ink=#e0e0e0
+- "Code review" 388 259 430 20 bg=#000000 ink=#e0e0e0
+- "1 on · adds about 1,100 tokens" 822 263 154 12 bg=#000000 ink=#e0e0e0

@@ -153,6 +153,17 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
         settings(&["settings-models", "setting-models.fix"]),
     ));
     out.push(("settings", settings(&[])));
+    let mut rt = settings(&["settings-skills"]);
+    until(&mut rt, crate::ui::skills_settings::settled);
+    out.push(("skills-settings", rt));
+    let mut rt = settings(&["settings-skills"]);
+    until(&mut rt, crate::ui::skills_settings::settled);
+    click(&mut rt, "skills-target-roles.chief.skills");
+    out.push(("skill-selections", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::skill_text::open(st, "diagnose".into()));
+    until(&mut rt, crate::ui::skill_text::settled);
+    out.push(("skill-text", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Settings"))));
     settled(&mut rt);
@@ -397,7 +408,7 @@ fn no_screen_draws_anything_in_the_band() {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(shown.len(), 29, "every Screen variant: {shown:?}");
+            assert_eq!(shown.len(), 32, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -417,6 +428,9 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Session(_) => "session",
                     Screen::Setting(_) => "setting",
                     Screen::Settings(_) => "settings",
+                    Screen::SkillSelections(_) => "skill-selections",
+                    Screen::SkillText(_) => "skill-text",
+                    Screen::SkillsSettings(_) => "skills-settings",
                     Screen::Stub(_) => "stub",
                     Screen::System(_) => "system",
                     Screen::Thread(_) => "thread",
