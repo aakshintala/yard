@@ -7,6 +7,15 @@ use super::figure_with_money;
 use crate::client::page::{Bar, Format};
 use crate::profile::Zone;
 
+/// Leave four points between the kit's readout and its half-line-high axis overhang.
+pub(super) fn space_hover(drawing: El, horizontal: bool, k: &Kit) -> El {
+    if horizontal {
+        drawing
+    } else {
+        drawing.gap(4.0 + k.text_size(8.0))
+    }
+}
+
 /// Returns no drawing when even one value needs the chart's hover readout instead.
 pub(super) fn labelled(
     bars: &[Bar],
@@ -62,6 +71,12 @@ pub(super) fn labelled(
         let left = i as f32 * slot;
         let top = y.min(zero);
         let label_y = if bar.value < 0.0 { y + 2.0 } else { y - 18.0 };
+        let name = text(bar.name.clone()).font(k.ty.small).color(k.c.text_weak);
+        let name = if rune::text::measure(&bar.name, &[], k.ty.small, None).0 > slot {
+            name.w(slot).truncate()
+        } else {
+            name.single_line()
+        };
         let item = col()
             .w(slot)
             .h(height)
@@ -90,13 +105,7 @@ pub(super) fn labelled(
                     .absolute(0.0, height - 18.0)
                     .w(slot)
                     .items_center()
-                    .child(
-                        text(bar.name.clone())
-                            .font(k.ty.small)
-                            .color(k.c.text_weak)
-                            .single_line()
-                            .a11y_hidden(),
-                    ),
+                    .child(name.a11y_hidden()),
             );
         drawing = drawing.child(item);
     }

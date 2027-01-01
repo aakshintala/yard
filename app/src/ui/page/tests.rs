@@ -358,6 +358,11 @@ fn panels_keep_section_titles_inside_but_posts_have_none() {
     let bounds = keyed(&chart, "page.1.panel").unwrap().rect;
     let title = top(&chart, "Chart heading");
     assert!(title[1] >= bounds[1] && title[1] < bounds[1] + bounds[3]);
+    let labelled = r#"{"v":1,"title":"T","parts":[{"type":"heading","text":"Outside heading"},{"type":"bar_chart","id":"b","label":"Chart label","bars":[{"name":"x","value":1}]}]}"#;
+    let chart = drawn(labelled, MAC, false);
+    let bounds = keyed(&chart, "page.1.panel").unwrap().rect;
+    assert!(top(&chart, "Outside heading")[1] < bounds[1]);
+    assert!(top(&chart, "Chart label")[1] >= bounds[1]);
 }
 
 #[test]
@@ -387,6 +392,30 @@ fn upright_values_are_visible_and_spoken() {
 }
 
 #[test]
+fn long_upright_bar_names_do_not_spill() {
+    let name = "An unusually long category name that cannot fit inside one bar slot and continues with many additional descriptive words for this rendering test";
+    let page = page_of(serde_json::json!({"type":"bar_chart", "id":"bars", "bars":[
+        {"name":name,"value":1}, {"name":"other","value":2}, {"name":"third","value":3}
+    ]}));
+    let rt = drawn(&page, MAC, false);
+    let label = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(name))
+        .unwrap();
+    assert!(
+        label.truncate,
+        "long category must be constrained to its slot"
+    );
+    assert!(overflowing(&rt).is_empty(), "{:?}", overflowing(&rt));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some(&format!("{name}: 1")))
+    );
+}
+
+#[test]
 fn dense_bars_show_the_hovered_value() {
     let bars: Vec<_> = (0..40)
         .map(|i| serde_json::json!({"name": format!("bar{i}"), "value": 12345 + i}))
@@ -398,6 +427,12 @@ fn dense_bars_show_the_hovered_value() {
     settle(&mut rt);
     assert!(has(&rt, "bar12"));
     assert!(has(&rt, "12,357"));
+    let readout = keyed(&rt, "readout").unwrap().rect;
+    let axis_top = keyed(&rt, "y-0").unwrap().rect;
+    assert!(
+        axis_top[1] >= readout[1] + readout[3] + 4.0,
+        "readout {readout:?}, axis {axis_top:?}"
+    );
     if let Some(dir) = crate::shots::dir() {
         let (w, h, pixels) = rt
             .capture_subtree_pixels("kit-root")

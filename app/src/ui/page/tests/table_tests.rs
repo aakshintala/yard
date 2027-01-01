@@ -3,6 +3,25 @@
 use super::*;
 
 #[test]
+fn table_header_matches_its_surface_in_panels_and_posts() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"table","id":"t","columns":[{"id":"a","title":"Name"}],"rows":[["row"]]}]}"#;
+    let k = crate::ui::theme::kit(false);
+    for (panels, expected) in [(true, k.c.layer_01), (false, k.c.bg_base)] {
+        let rt = drawn_with_panels(page, MAC, false, panels);
+        let elements = rt.elements();
+        let header = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("header"))
+            .unwrap();
+        let surface = std::iter::successors(Some(header), |&i| elements[i].parent)
+            .map(|i| elements[i].fill)
+            .find(|color| color.a > 0.0)
+            .unwrap();
+        assert_eq!(surface, expected);
+    }
+}
+
+#[test]
 fn a_time_column_is_measured_instead_of_using_the_page_width() {
     let page = r#"{"v":1,"title":"Times","parts":[{"type":"table","id":"times","columns":[{"id":"name","title":"Name"},{"id":"time","title":"Time","format":"time","width":20}],"rows":[["Example",1796294400000]]}]}"#;
     let rt = drawn(page, MAC, false);

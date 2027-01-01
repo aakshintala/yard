@@ -525,11 +525,12 @@ where
                     if let Some(label) = label {
                         chart = chart.label(label.clone());
                     }
-                    if horizontal == &Some(true) || self.width < NARROW {
+                    let horizontal = horizontal == &Some(true) || self.width < NARROW;
+                    if horizontal {
                         chart = chart.horizontal();
                     }
                     // Rune's chart only speaks its label.
-                    titled(label, chart.build(k), k)
+                    titled(label, bars::space_hover(chart.build(k), horizontal, k), k)
                 }
             },
             Part::DonutChart {

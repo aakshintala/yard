@@ -446,7 +446,11 @@ where
         let head = table
             .header(self.s, k)
             .w_full()
-            .fill(k.c.bg_base)
+            .fill(if self.in_panel {
+                k.c.layer_01
+            } else {
+                k.c.bg_base
+            })
             .sticky_top(0.0);
 
         let header: Rc<[TableColumn]> = header.into();
