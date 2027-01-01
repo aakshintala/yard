@@ -40,7 +40,7 @@ A question can carry page parts above its buttons, so the evidence sits beside t
 |---|---|
 | Heading, text, note, Markdown, code, fold | Rune, as is |
 | Empty state | Centered, quiet title and optional text, with no button or icon |
-| Bar chart, line chart | Rune for single bars and lines; stacked bars use the app's themed drawing |
+| Bar chart, line chart | The app draws labelled upright single bars and stacked bars; Rune draws flat bars, dense upright bars and lines |
 | Donut chart | App-drawn ring and legend |
 | Table, with search, filters, sort, groups and totals | Rune's table. A group's name spans its row |
 | Diff | Rune, as is |
@@ -246,6 +246,10 @@ Built (t-3347, t-3466): the Mac, iPhone and iPad app has a Pages place, reached 
 - New figures keep the search text, filters, sort, open folds and scroll position.
 - With `[console] pages = false`, `GET /api/nav` says `pages` is false: the row is not drawn and nothing is read.
 - On iPhone and iPad the app offers and reads Pages as on the Mac.
+- Every chart and table has a separate panel in Pages and in full-screen pages, but not in a post, whose border already encloses the page.
+  Panels use `layer_01`, a one-point `border_muted` border, ten-point corners and 16-point padding, with 16 points between panels.
+  A chart label is its panel title; a section containing just a table or one unlabelled chart gives its heading to that panel, retaining its heading role.
+  Other headings and big numbers stay outside panels.
 
 ### The spend dashboard
 
@@ -277,8 +281,13 @@ A filled page that still holds a query or `from` where a figure belongs is refus
 
 Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and charts draw in the app's theme.
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
-Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
+Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a kit chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
+The app's own labelled upright bars draw their figures directly from the page's numbers.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
+Upright single bars show values above positive and zero bars or below negative bars when every value fits its slot with four points to spare; they use a zero line without a value axis or grid.
+Otherwise the value axis remains and hovering gives the bar's name and value above the plot while the other bars dim.
+Bars occupy 70% of their slots up to 72 points; upright charts are 200 points tall from 600 points wide, otherwise 160.
+Stacked bars name every series under the pointer and line charts use the kit's hover readout; figures remain in accessibility labels.
 The Mac, iPhone and iPad app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
 A link in a named page opens nothing until the Pages place can show its address and ask, as a page on a post does.
 
@@ -287,7 +296,9 @@ The Pages place puts the title in its bar; a page on a post retains the title on
 Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels.
 Before a heading is 32 points and after it 8; ordinary parts have 20 points before them, and chart labels clear their top axis figure.
 Folds and timeline entries use the same part spacing.
-At 940 points or more, consecutive sections each containing exactly one table use two equal columns 32 points apart when every table's base widths fit; otherwise they stack.
+At 940 points or more, consecutive sections each containing exactly one table use two equal columns when every table fits after its first text column narrows; otherwise they stack.
+Panels are 16 points apart in both directions.
+A boxed long table in the shorter column grows to meet the other column or until all its rows fit; if there are several, the last grows.
 Sections are assigned in file order to the shorter estimated column, left on a tie, from their initial row counts; later figures and interactions do not change the assignment, and accessibility order stays file order.
 Big numbers use equal columns of at least 160 points, balancing rows to avoid an orphan when possible, with the trend beside the number when it fits.
 Consecutive bar, line, stacked bar and donut charts pair in file order when the available width allows each at least 340 points plus a 16-point gap; otherwise they stack.
@@ -304,7 +315,10 @@ The flags are specified in `app.md`, The toolkit.
 
 A table of at most 20 original rows draws whole, without an inner vertical scroll; a longer table has a roughly 420-point vertical box ending partway through a row.
 Tables still scroll sideways when narrow.
-The first text column takes spare width; without a text column it is shared, and a time column defaults to 112 points.
+Columns are measured in their real fonts against their headings and all rows before searching or filtering; the page's `width` remains accepted but does not set their widths.
+Spare space is shared equally between column gaps, not assigned to the first text column.
+When space is short, the first text column narrows and wraps first, down to its longest word or 160 points, whichever is less, but never below 80 points; the table then scrolls sideways.
+Panel text and row rules align 16 points from its edge.
 Headers and cells share an inset, with rules under the header and between rows and tabular digits where available.
 Plain counts and money have thousands commas.
 Money uses whole dollars throughout a table column including its total, a chart including its axis, or one big number when any of its figures has magnitude at least 100; otherwise it uses cents.

@@ -488,7 +488,7 @@ fn role_reads_bound_placements_to_current_work_and_keep_idle_thread_overrides() 
 #[test]
 fn session_and_role_commands_write_words_not_machine_json() {
     use crate::cli::{Command, RoleCommand, SessionCommand};
-    let store = setup();
+    let mut store = setup();
     let root = thread(&store, "Queued thread");
     let row = store
         .start_activation(
@@ -550,6 +550,48 @@ fn session_and_role_commands_write_words_not_machine_json() {
         );
         assert!(output.text.contains("actual unknown"), "{}", output.text);
         assert!(output.text.contains("queued"), "{}", output.text);
+    }
+
+    // Both name the one default, then the list in its own order instead of it.
+    let list = vec!["second".to_string(), "lane-host".to_string()];
+    for (hosts, words, default, listed) in [
+        (
+            None,
+            "flywheel: default lane-host",
+            json!("lane-host"),
+            Value::Null,
+        ),
+        (
+            Some(list),
+            "flywheel: new work on the first free of second, lane-host",
+            Value::Null,
+            json!(["second", "lane-host"]),
+        ),
+    ] {
+        let mut routing = store.routing().clone();
+        routing.role_lists = hosts
+            .map(|h| ("flywheel".to_string(), h))
+            .into_iter()
+            .collect();
+        store.set_routing(routing).unwrap();
+        for command in [
+            RoleCommand::List,
+            RoleCommand::Show {
+                role: "flywheel".into(),
+                host: None,
+            },
+        ] {
+            let command = Command::Role { command };
+            let output =
+                crate::cli::execute_store(&command, &store, &config, &mut std::io::empty())
+                    .unwrap();
+            let line = output.text.lines().find(|l| l.starts_with("flywheel: "));
+            assert_eq!(line, Some(words), "{}", output.text);
+            let rows = output.value.as_array().unwrap();
+            let row = rows.iter().find(|r| r["name"] == "flywheel").unwrap();
+            assert_eq!(row["machines"]["default_host"], default);
+            assert_eq!(row["machines"]["hosts"], listed);
+        }
     }
 }
 

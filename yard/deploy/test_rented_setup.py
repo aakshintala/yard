@@ -58,7 +58,10 @@ esac""",
       case $2 in *Active*) cut -d/ -f1 "$FAKE/unit" ;; *) cut -d/ -f2 "$FAKE/unit" ;; esac
     else echo "${FAKE_ACTIVE:-inactive}"; fi ;;
   stop | reset-failed) rm "$FAKE/unit" ;;
-  is-enabled | is-active) [ -e "$FAKE/started" ] ;;
+  is-active)
+    case $3 in user@*.service) [ -e "$FAKE/$3" ] ;; *) [ -e "$FAKE/started" ] ;; esac ;;
+  is-enabled) [ -e "$FAKE/started" ] ;;
+  start) case $2 in user@*.service) touch "$FAKE/$2" ;; esac ;;
   enable) touch "$FAKE/started"; echo "enable $*" >>"$FAKE/made" ;;
   restart) echo "$*" >>"$FAKE/made" ;;
 esac""",
@@ -313,13 +316,30 @@ class RentedSetupTests(unittest.TestCase):
         self.assertIn("there is no /etc/yard/worker.toml", run("check", 1))
         run("act")
         run("check")
+        dropin = self.root / "etc/systemd/system/yard-runner.service.d/lane-user.conf"
+        self.assertEqual(dropin.read_text(), "[Unit]\nWants=user@1002.service\nAfter=user@1002.service\n")
         before = self.tree()
         restarts = [line for line in self.made() if line.startswith("restart")]
         run("act")
         self.assertEqual(self.tree(), before)
         self.assertEqual([line for line in self.made() if line.startswith("restart")], restarts)
+        # A wake can restore linger without starting the lane user's manager.
+        (self.fake / "user@1002.service").unlink()
+        self.assertTrue((self.root / "var/lib/systemd/linger/yard-lane").exists())
+        self.assertIn("user@1002.service: is-active says no", run("check", 1))
+        run("act")
+        run("check")
         files[0][1] = "host = 'other'\n"
         self.assertIn("other text", run("check", 1))
+
+    def test_services_check_rejects_a_lingering_user_service_that_is_not_running(self):
+        self.shell("users.sh", "act", EMAIL)
+        told = json.dumps({"files": [], "profile": "export PATH\n"})
+        self.run_it(["/usr/bin/python3", "-I", "-c"], "services.py", "act", stdin=told)
+        systemctl = self.temp / "bin/systemctl"
+        systemctl.write_text("#!/bin/sh\ncase \"$*\" in *user@*.service*) exit 1;; esac\nexit 0\n")
+        self.assertTrue((self.root / "var/lib/systemd/linger/yard-lane").exists())
+        self.run_it(["/usr/bin/python3", "-I", "-c"], "services.py", "check", code=1, stdin=told)
 
     def test_a_unit_is_started_waited_for_and_cleared(self):
         unit = self.fake / "unit"

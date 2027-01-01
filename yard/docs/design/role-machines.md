@@ -391,10 +391,10 @@ Human role, session and status commands print words, not machine JSON: sessions 
 | Role list/detail, role settings | Default machine, or the list with no default named for a role that has one, effective placements and active machines; owner/admin may change default |
 | Topic, Direct thread, channel thread detail | This role's selected machine, actual session machine/status; choose override or move with the section 6 confirmation |
 | Activation list/detail, session list/detail and logs | Immutable machine/account label, generation and unreachable/stop-pending state; historical rows keep their original machine |
-| System machines and running members | Roles and helpers alongside lanes, last seen, readiness, build usage and per-host holds |
+| System machines and running members | Roles and helpers alongside lanes, last seen, readiness, build usage and per-host holds; the System read also gives each role's default machine or its list |
 | Activity, needs-you and delivery errors | Machine and role on launch failure, unavailable login, pending message, stop and move; one actionable hold alert, not a polling post |
 | `yard role list/show`, `yard activation list/show`, `yard session list/show`, `yard job list/show` | Human and JSON forms show selected versus actual machine; helpers show their own host |
-| `yard status`, `yard doctor` | Per-host connectivity, account mapping, harness readiness and holds; doctor may target `--role` and `--host` |
+| `yard status`, `yard doctor` | Per-host connectivity, account mapping, harness readiness and holds; the list, first choice first, of each role that has one; doctor may target `--role` and `--host` |
 | Placement commands | `yard role host <role> <host>` changes default, and is refused for a role with a list; `yard role move` changes an existing subject; `yard role host <role> --subject <kind>:<id> <host>` sets placement only before that subject first launches |
 | Start/stop/resume | `yard activation start` uses saved placement or default and prints it; stop prints the immutable route; `yard activation resume --host <host>` clears that host's startup hold only |
 

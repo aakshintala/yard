@@ -444,6 +444,29 @@ fn a_price_rise_during_setup_stops_the_machine() {
     assert_eq!(renting.world.sent("stop"), 1);
 }
 
+/// A host without a toolchain still waits for services to be repaired on wake.
+#[test]
+fn wake_reserves_a_host_without_a_toolchain_until_services_are_repaired() {
+    let mut renting = Renting::new("wake-services");
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    renting.world.run(30 * MINUTE);
+    renting.stopped(&worker);
+    renting
+        .on
+        .lock()
+        .unwrap()
+        .done
+        .retain(|step| step != "services");
+    renting.world.asks();
+    renting.world.after(MINUTE);
+    assert!(renting.world.shared.rests(HOST));
+    renting.world.after(MINUTE);
+    assert_eq!(renting.acted("services"), 2);
+    assert!(!renting.world.shared.rests(HOST));
+}
+
 /// A disk-only wake cannot spend the work setup's extra time or money.
 #[test]
 fn a_disk_only_wake_skips_the_toolchain_and_sleeps_again() {

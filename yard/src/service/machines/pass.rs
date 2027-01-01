@@ -807,21 +807,9 @@ impl Look<'_> {
             )?;
             return Ok(Start::Later);
         }
-        // A configured toolchain may have changed while this machine slept.
-        // Reserve the host before starting it, so even a fast worker cannot
-        // take work while setup checks and, if necessary, reruns the script.
-        let has_toolchain = self
-            .pass
-            .config
-            .hosts
-            .get(&self.row.host)
-            .and_then(|host| host.rented.as_ref())
-            .is_some_and(|rented| rented.toolchain.is_some());
-        if self.row.setup_step.is_none()
-            && self.row.why != KEEP_DISK
-            && self.pass.setup.is_some()
-            && has_toolchain
-        {
+        // Reserve even a host without a toolchain: its user service must be
+        // checked before a fast worker can take work after a wake.
+        if self.row.setup_step.is_none() && self.row.why != KEEP_DISK && self.pass.setup.is_some() {
             if !hosts::jobs_there(self.pass.store, &self.row.host)?.is_empty() {
                 return Ok(Start::Later);
             }

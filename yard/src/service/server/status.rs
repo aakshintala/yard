@@ -812,7 +812,7 @@ pub(crate) fn status(
         .map(|name| Ok(json!({"role": name, "machines": store.role_machines(name)?})))
         .collect::<Result<Vec<_>, StoreError>>()?;
     let mut value = json!({
-        "role_machines": role_machines,
+        "role_machines": &role_machines,
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
@@ -1039,6 +1039,14 @@ pub(crate) fn status(
     }
     text += &github_text;
     text += &host_lines.concat();
+    for role in &role_machines {
+        // A role with one default machine has no line.
+        if role["machines"]["hosts"].is_array()
+            && let Some(words) = crate::cli::doctor::new_work(&role["machines"])
+        {
+            text += &format!("\nrole {}: {words}", role["role"].as_str().unwrap_or("-"));
+        }
+    }
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");
     }

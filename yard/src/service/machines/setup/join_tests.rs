@@ -535,7 +535,12 @@ fn a_start_renews_a_token_near_its_end_and_a_lost_network_identity() {
     }
     assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Prepared);
     let first = rig.on.lock().unwrap().worker_token.clone();
-    // A start with nothing wrong changes nothing.
+    // An older setup lacks the user-service dependency; wake repairs it.
+    rig.on
+        .lock()
+        .unwrap()
+        .done
+        .retain(|done| done != "services");
     assert_eq!(rig.pass(wake, 2000).unwrap(), Outcome::Prepared);
     assert_eq!(rig.on.lock().unwrap().worker_token, first);
 
@@ -563,7 +568,7 @@ fn a_start_renews_a_token_near_its_end_and_a_lost_network_identity() {
     let on = rig.on.lock().unwrap();
     assert_ne!(on.worker_token, first);
     assert_eq!((on.acted["network"], on.acted["token"]), (2, 2));
-    assert_eq!(on.acted["services"], 1);
+    assert_eq!(on.acted["services"], 2);
     assert_eq!(rig.row().setup_step, None);
     let held = rig.store.tokens_of("worker:rented").unwrap();
     assert_eq!(held.len(), 2);

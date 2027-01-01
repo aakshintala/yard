@@ -44,8 +44,22 @@ def wrong(path, text, owner, mode):
     return None
 
 
+def lane_user_unit():
+    result = call("id", "-u", "yard-lane")
+    uid = result.stdout.strip()
+    if result.returncode or not uid.isdecimal():
+        sys.exit("services: cannot find yard-lane's uid")
+    return f"user@{uid}.service"
+
+
+def service_files(files, user_unit):
+    return files + [["/etc/systemd/system/yard-runner.service.d/lane-user.conf",
+                     f"[Unit]\nWants={user_unit}\nAfter={user_unit}\n", "root:root", "644"]]
+
+
 def check(files, profile):
-    for file in files:
+    user_unit = lane_user_unit()
+    for file in service_files(files, user_unit):
         if words := wrong(*file):
             return words
     # As the lane user, so nothing it could plant is followed as root.
@@ -53,6 +67,8 @@ def check(files, profile):
         return "yard-lane's .profile has other text"
     if not os.path.exists(f"{R}/var/lib/systemd/linger/yard-lane"):
         return "yard-lane does not linger"
+    if call("systemctl", "is-active", "--quiet", user_unit).returncode:
+        return f"{user_unit}: is-active says no"
     for unit in UNITS:
         for state in ("is-enabled", "is-active"):
             if call("systemctl", state, "--quiet", unit).returncode:
@@ -61,8 +77,9 @@ def check(files, profile):
 
 
 def act(files, profile):
+    user_unit = lane_user_unit()
     changed = False
-    for path, text, owner, mode in files:
+    for path, text, owner, mode in service_files(files, user_unit):
         if not wrong(path, text, owner, mode):
             continue
         changed = True
@@ -78,6 +95,7 @@ def act(files, profile):
         need(*LANE, 'rm -f "$HOME/.profile" && cat >"$HOME/.profile"', input=profile)
     need("loginctl", "enable-linger", "yard-lane")
     need("systemctl", "daemon-reload")
+    need("systemctl", "start", user_unit)
     need("systemctl", "enable", "--now", *UNITS)
     if changed:
         need("systemctl", "restart", *UNITS)

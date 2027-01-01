@@ -238,7 +238,7 @@ fn source(st: &State, p: &Post, held: &Held, k: &Kit) -> El {
         .grow(1.0)
 }
 
-fn parts(st: &State, t: &Thread, post: u64, width: f32, k: &Kit) -> El {
+fn parts(st: &State, t: &Thread, post: u64, width: f32, k: &Kit, panels: bool) -> El {
     let thread = t.id;
     let ask: Ask<State> = Rc::new(move |st, tx, part| about(st, tx, thread, post, part));
     PageView::view(
@@ -250,6 +250,7 @@ fn parts(st: &State, t: &Thread, post: u64, width: f32, k: &Kit) -> El {
         st.device.zone,
         Some(&ask),
         true,
+        panels,
     )
 }
 
@@ -282,7 +283,7 @@ fn block(st: &State, t: &Thread, p: &Post, held: &Held, k: &Kit) -> El {
             }
         })
         .child(head)
-        .child(parts(st, t, post, held.width, k))
+        .child(parts(st, t, post, held.width, k, false))
 }
 
 /// "Ask about this": names the part in the reply's draft and puts the cursor there. It never sends.
@@ -345,7 +346,7 @@ fn whole(
         .center_y()
         .child(source(st, p, &st.posted.held[&p.id], k))
         .child(close);
-    let page = col().w(width).child(parts(st, t, p.id, width, k));
+    let page = col().w(width).child(parts(st, t, p.id, width, k, true));
     col()
         .key("page-whole")
         .absolute(0.0, 0.0)

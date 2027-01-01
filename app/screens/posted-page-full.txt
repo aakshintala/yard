@@ -15,26 +15,26 @@ recent "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#e0e0e0
 - "Identities" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#e0e0e0
-- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#e0c0c0
-- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#e0c0c0
-- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#2080e0
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#2080e0
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#2080e0
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#2080e0
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#606060
+- "Coordinator" 48 434 221 20 bg=#e0e0e0 ink=#e0e0e0
 - "1" 279 438 5 12 bg=#e0e0e0 ink=#e0e0e0
-idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#606060
-- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#606060
-working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#606060
-- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#e0c0c0
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#e0c0c0
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#e0c0c0
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 586 236 20 bg=#e0e0e0 ink=#e0e0e0
-- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#e0e0e0
-home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#202020
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#e0e0e0
 - "11" 275 659 9 12 bg=#e0e0e0 ink=#e0e0e0
-home-pages "" 0 683 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Pages"
-- "Pages" 16 691 268 20 bg=#e0e0e0 ink=#e0e0e0
+home-pages "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="Pages"
+- "Pages" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-system "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
 - "System" 16 727 268 20 bg=#e0e0e0 ink=#e0e0e0
 side-settings "" 5 2556 44 44 bg=#e0e0e0 ink=#e0e0e0 label="Settings"
@@ -143,14 +143,14 @@ tick-13 "" 899 -392 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 - "identities.md, section 4" 746 190 330 22 bg=#e0e0e0 ink=#202020
 - "•" 714 216 32 22 bg=#e0e0e0 ink=#e0e0e0
 - "the console's answer path" 746 216 330 22 bg=#e0e0e0 ink=#e0e0e0
-- "•" 682 243 32 22 bg=#e0e0e0 ink=#e0c0c0
-- "Unchanged: sign-in by passkey" 714 243 362 22 bg=#e0e0e0 ink=#e0c0c0
-- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 694 289 1037 20 bg=#e0e0e0 ink=#202020
-- "The change: https://example.com/pull/118" 682 345 394 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 682 243 32 22 bg=#e0e0e0 ink=#e0e0e0
+- "Unchanged: sign-in by passkey" 714 243 362 22 bg=#e0e0e0 ink=#e0e0e0
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 694 289 1037 20 bg=#e0e0e0 ink=#2080e0
+- "The change: https://example.com/pull/118" 682 345 394 22 bg=#e0e0e0 ink=#2080e0
 - "Reply" 667 405 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Flywheel" 682 385 56 20 bg=#e0e0e0 ink=#e0e0e0
 - "11:52" 744 389 25 12 bg=#e0e0e0 ink=#e0e0e0
-- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 682 407 394 45 bg=#e0e0e0 ink=#202020
+- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 682 407 394 45 bg=#e0e0e0 ink=#606060
 - "Reply" 667 785 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Switchyard" 682 470 69 20 bg=#e0e0e0 ink=#e0e0e0
 - "11:58" 757 474 25 12 bg=#e0e0e0 ink=#e0e0e0
@@ -207,19 +207,22 @@ page-close "" 1025 36 59 24 bg=#e0e0e0 ink=#202020 label="Close"
 - "Spent" 16 132 1068 12 bg=#e0e0e0 ink=#606060
 - "$12.50" 16 146 92 34 bg=#e0e0e0 ink=#202020
 - "Ask about this" 984 182 88 20 bg=#e0e0e0 ink=#202020
-- "Runs" 16 224 1068 12 bg=#e0e0e0 ink=#606060
-- "These figures are too close together to chart" 55 259 1016 20 bg=#e0e0e0 ink=#202020
-- "Ask about this" 984 292 88 20 bg=#e0e0e0 ink=#202020
-- "query returned no rows" 55 345 1016 20 bg=#e0e0e0 ink=#202020
-- "Ask about this" 984 378 88 20 bg=#e0e0e0 ink=#202020
-- "Read the notes" 16 420 720 22 bg=#e0e0e0 ink=#202020
-- "Ask about this" 984 444 88 20 bg=#e0e0e0 ink=#202020
-- "Build" 31 497 32 18 bg=#e0e0e0 ink=#202020
-- "Review" 135 497 46 18 bg=#e0e0e0 ink=#202020
-- "Ask about this" 984 527 88 20 bg=#e0e0e0 ink=#202020
+- "Runs" 32 236 1036 20 bg=#e0e0e0 ink=#202020
+- "100,000,000" 258 270 65 12 bg=#e0e0e0 ink=#202020
+- "a" 288 450 6 12 bg=#e0e0e0 ink=#606060
+- "100,000,001" 778 270 63 12 bg=#e0e0e0 ink=#202020
+- "b" 806 450 7 12 bg=#e0e0e0 ink=#606060
+- "Ask about this" 968 470 88 20 bg=#e0e0e0 ink=#202020
+- "query returned no rows" 55 539 1016 20 bg=#e0e0e0 ink=#202020
+- "Ask about this" 984 572 88 20 bg=#e0e0e0 ink=#202020
+- "Read the notes" 16 614 720 22 bg=#e0e0e0 ink=#202020
+- "Ask about this" 984 638 88 20 bg=#e0e0e0 ink=#202020
+- "Build" 31 691 32 18 bg=#e0e0e0 ink=#202020
+- "Review" 135 691 46 18 bg=#e0e0e0 ink=#202020
+- "Ask about this" 984 721 88 20 bg=#e0e0e0 ink=#202020
 - "https://example.invalid/x.png" 718 -1224 192 23 empty label="https://example.invalid/x.png"
 - "run it" 690 -1087 34 23 empty label="run it"
 - "open it" 745 -1087 45 23 empty label="open it"
-- "https://example.com/pull/118" 769 345 190 23 bg=#e0e0e0 ink=#e0e0e0 label="https://example.com/pull/118"
+- "https://example.com/pull/118" 769 345 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "the notes" 755 1751 62 23 bg=#e0e0e0 ink=#e0e0e0 label="the notes"
-- "the notes" 53 420 62 23 bg=#e0e0e0 ink=#2080e0 label="the notes"
+- "the notes" 53 614 62 23 bg=#e0e0e0 ink=#2080e0 label="the notes"

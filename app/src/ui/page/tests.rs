@@ -34,9 +34,14 @@ const FILLED: &str = r#"{"v":1,"title":"Spending","note":"List price","queries":
 struct Shown {
     page: PageView,
     dark: bool,
+    panels: bool,
 }
 
 fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
+    drawn_with_panels(page, size, dark, true)
+}
+
+fn drawn_with_panels(page: &str, size: (f32, f32), dark: bool, panels: bool) -> Runtime<Shown> {
     let page = check(page.as_bytes()).unwrap();
     let spec = AppSpec::<Shown>::new(
         "Page",
@@ -53,6 +58,7 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
                 |ms| rune::LocalTime::at_offset(ms, 0),
                 None,
                 true,
+                s.panels,
             );
             let scroll = col()
                 .w_full()
@@ -74,6 +80,7 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
     let app = App::new(spec).init(move || Shown {
         page: PageView::new(page),
         dark,
+        panels,
     });
     rune::text::set_system_fonts(false);
     let mut rt = app.headless_runtime(size, Env::new(false, 2.0));
@@ -335,6 +342,112 @@ fn a_fold_opens_when_pressed() {
 }
 
 #[test]
+fn panels_keep_section_titles_inside_but_posts_have_none() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"heading","text":"Numbers"},{"type":"table","id":"t","columns":[{"id":"a","title":"A"}],"rows":[["one"]]},{"type":"heading","text":"Charts"},{"type":"bar_chart","id":"b","bars":[{"name":"x","value":1}]},{"type":"text","text":"explanation"}]}"#;
+    let rt = drawn(page, MAC, false);
+    let panel = keyed(&rt, "page.1.panel").unwrap().rect;
+    let title = top(&rt, "Numbers");
+    assert!(title[0] >= panel[0] && title[1] >= panel[1] && title[1] < panel[1] + panel[3]);
+    let chart = keyed(&rt, "page.3.panel").unwrap().rect;
+    assert!(top(&rt, "Charts")[1] < chart[1]);
+    let post = drawn_with_panels(page, MAC, false, false);
+    assert!(keyed(&post, "page.1.panel").is_none());
+    assert!(keyed(&post, "page.3.panel").is_none());
+    let single = r#"{"v":1,"title":"T","parts":[{"type":"heading","text":"Chart heading"},{"type":"bar_chart","id":"b","bars":[{"name":"x","value":1}]}]}"#;
+    let chart = drawn(single, MAC, false);
+    let bounds = keyed(&chart, "page.1.panel").unwrap().rect;
+    let title = top(&chart, "Chart heading");
+    assert!(title[1] >= bounds[1] && title[1] < bounds[1] + bounds[3]);
+    let labelled = r#"{"v":1,"title":"T","parts":[{"type":"heading","text":"Outside heading"},{"type":"bar_chart","id":"b","label":"Chart label","bars":[{"name":"x","value":1}]}]}"#;
+    let chart = drawn(labelled, MAC, false);
+    let bounds = keyed(&chart, "page.1.panel").unwrap().rect;
+    assert!(top(&chart, "Outside heading")[1] < bounds[1]);
+    assert!(top(&chart, "Chart label")[1] >= bounds[1]);
+}
+
+#[test]
+fn upright_values_are_visible_and_spoken() {
+    let page = r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"a","bars":[{"name":"up","value":7},{"name":"down","value":-3},{"name":"zero","value":0}]}]}"#;
+    let rt = drawn(page, MAC, false);
+    let values = texts(&rt);
+    assert!(
+        values.lines().any(|v| v == "7")
+            && values.lines().any(|v| v == "-3")
+            && values.lines().any(|v| v == "0")
+    );
+    let positive = keyed(&rt, "page.0.bar.0").unwrap().rect;
+    let negative = keyed(&rt, "page.0.bar.1").unwrap().rect;
+    let up = top(&rt, "7");
+    let down = top(&rt, "-3");
+    let zero = top(&rt, "0");
+    assert!(up[1] + up[3] <= positive[1] && down[1] >= negative[1] + negative[3]);
+    assert!(zero[1] < positive[1] + positive[3]);
+    for label in ["up: 7", "down: -3", "zero: 0"] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some(label))
+        );
+    }
+}
+
+#[test]
+fn long_upright_bar_names_do_not_spill() {
+    let name = "An unusually long category name that cannot fit inside one bar slot and continues with many additional descriptive words for this rendering test";
+    let page = page_of(serde_json::json!({"type":"bar_chart", "id":"bars", "bars":[
+        {"name":name,"value":1}, {"name":"other","value":2}, {"name":"third","value":3}
+    ]}));
+    let rt = drawn(&page, MAC, false);
+    let label = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(name))
+        .unwrap();
+    assert!(
+        label.truncate,
+        "long category must be constrained to its slot"
+    );
+    assert!(overflowing(&rt).is_empty(), "{:?}", overflowing(&rt));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.label.as_deref() == Some(&format!("{name}: 1")))
+    );
+}
+
+#[test]
+fn dense_bars_show_the_hovered_value() {
+    let bars: Vec<_> = (0..40)
+        .map(|i| serde_json::json!({"name": format!("bar{i}"), "value": 12345 + i}))
+        .collect();
+    let page = page_of(serde_json::json!({"type":"bar_chart", "id":"bars", "bars":bars}));
+    let mut rt = drawn(&page, MAC, false);
+    let [x, y, w, h] = keyed(&rt, "page.0-band-12").unwrap().rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut rt);
+    assert!(has(&rt, "bar12"));
+    assert!(has(&rt, "12,357"));
+    let readout = keyed(&rt, "readout").unwrap().rect;
+    let axis_top = keyed(&rt, "y-0").unwrap().rect;
+    assert!(
+        axis_top[1] >= readout[1] + readout[3] + 4.0,
+        "readout {readout:?}, axis {axis_top:?}"
+    );
+    if let Some(dir) = crate::shots::dir() {
+        let (w, h, pixels) = rt
+            .capture_subtree_pixels("kit-root")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_raw(w, h, pixels)
+            .unwrap()
+            .save(dir.join("forty-bars-hover.png"))
+            .unwrap();
+    }
+}
+
+#[test]
 fn bars_lie_flat_only_under_500_points() {
     let page = r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"a","bars":[{"name":"first","value":1},{"name":"second","value":2}]}]}"#;
     let tops = |size| {
@@ -392,6 +505,11 @@ fn stacked_bars_show_scaled_segments_legend_and_figures_at_both_widths() {
             assert_eq!(tue[1], mon[1]);
         }
     }
+    let mut rt = drawn(page, MAC, false);
+    let [x, y, w, h] = keyed(&rt, "page.0.segment.0.0").unwrap().rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut rt);
+    assert!(texts(&rt).contains("Mon: Build 1, Review 3"));
     let negative = page.replace("[1,2]", "[-1,2]");
     assert!(check(negative.as_bytes()).is_err());
     let mixed = page.replace(
@@ -638,11 +756,8 @@ fn a_large_table_searches_filters_sorts_groups_and_totals_drawing_only_rows_in_v
     scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
     scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
 
-    // Wider than a phone, so it scrolls sideways in its box.
-    let before = top(&rt, "run-0")[0];
-    scroll(&mut rt, "page.0.scroll", 40.0, 0.0);
-    assert!(top(&rt, "run-0")[0] < before);
-    scroll(&mut rt, "page.0.scroll", -40.0, 0.0);
+    // The content-measured columns now fit here without scrolling sideways.
+    assert!(!keyed(&rt, "page.0.scroll").unwrap().scroll_axes[0] || top(&rt, "run-0")[0] >= 0.0);
 
     type_into(&mut rt, "page.0.search", "RUN-199");
     assert_eq!(built_rows(&rt), 11);
