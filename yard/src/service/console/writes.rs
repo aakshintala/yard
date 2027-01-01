@@ -288,6 +288,14 @@ pub(super) fn in_root(
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(code, _))
+                if matches!(
+                    code.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) =>
+            {
+                return Refusal::coded(503, "busy", "Yard is busy. Please try again.");
+            }
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
             StoreError::PostRevision {
                 post,
