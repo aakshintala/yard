@@ -183,6 +183,8 @@ The copy is in memory only: a launch starts with none.
 System's open tab and whether its "Rounds and waits" and "Check times by repo" folds are open are kept the same way, in memory for as long as the app runs, and so is the last rounds report read, by origin, which the fold draws at once when it is opened again, still "as of <time>" when its newest read failed (console-api.md, Rounds and waits).
 `app/src/ui/system_tabs.rs` holds the tabs, and `app/src/ui/tabbed.rs` the row of tabs and the layout under the head that System and the ticket page share.
 Work, Machines and Fuel are laid out the same at every width (console-api.md, System): `system_work.rs`, `system_machines.rs` and `system_fuel.rs` in `app/src/ui/` hold them (D-1542-1).
+Machines shows a rented host's state, monthly cost and limit, and disk retention date when known; an asleep host is neither a fault nor part of a connected or missing count.
+An older yardd with no rental details keeps the previous presentation.
 Overview's "At a glance", a line for each of the three that opens its tab, is in `system_glance.rs` (console-api.md, At a glance).
 
 Home's three reads (nav, Needs you, the inbox) go at once, not one after another, so a cold start waits on the slowest, not their sum, and each lands on its own: the nav draws Home when it answers, and Needs you and Unread fill in when theirs do, the last lists staying until then (t-1189, P-9450).

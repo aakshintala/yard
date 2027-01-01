@@ -65,7 +65,13 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
                 .unwrap_or_default();
             (
                 format!("{}{on}", capital(&position)),
-                None,
+                d.waiting.as_ref().and_then(|w| {
+                    crate::client::system::rental_wait(
+                        &w.reason,
+                        w.cause.as_deref(),
+                        w.host.as_deref(),
+                    )
+                }),
                 since.map(|s| format!("Started {s}")),
             )
         }
@@ -102,7 +108,18 @@ pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option
             } else {
                 capital(&position)
             };
-            (words, d.waiting.as_ref().map(|w| w.reason.clone()), None)
+            (
+                words,
+                d.waiting.as_ref().map(|w| {
+                    crate::client::system::rental_wait(
+                        &w.reason,
+                        w.cause.as_deref(),
+                        w.host.as_deref(),
+                    )
+                    .unwrap_or_else(|| w.reason.clone())
+                }),
+                None,
+            )
         }
     }
 }

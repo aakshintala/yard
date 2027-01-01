@@ -225,7 +225,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
         }),
     }
     for h in &sys.hosts {
-        if !h.connected {
+        if !h.connected && !h.asleep() && !h.waking() {
             known.push((format!("host:{}", h.name), out.len()));
             out.push(Row {
                 mark: Mark::Bad,
@@ -241,7 +241,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
                 opens: Opens::Section("system-machines"),
             });
         }
-        if !h.past.is_empty() {
+        if !h.past.is_empty() && !h.asleep() {
             known.push((format!("host:{}:", h.name), out.len()));
             let guards = h.past.join(" and ");
             out.push(Row {
@@ -285,6 +285,14 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     // row: its role and waiting tickets are added to the row's line and, for a row that opens
     // nothing of its own, its first ticket opens. A row about a machine opens Machines.
     for c in &sys.conditions {
+        if let Some(host) = c
+            .name
+            .strip_prefix("host:")
+            .and_then(|s| s.split(':').next())
+            && sys.hosts.iter().any(|h| h.name == host && h.asleep())
+        {
+            continue;
+        }
         let eligible = if let Some(repo) = c.name.strip_prefix("main:") {
             !repo.is_empty()
         } else if let Some(host) = c.name.strip_prefix("host:") {
@@ -380,7 +388,11 @@ fn stopped(sys: &client::System) -> Option<Row> {
         };
         (says, String::new())
     } else {
-        let on: Vec<&Host> = sys.hosts.iter().filter(|h| h.connected).collect();
+        let on: Vec<&Host> = sys
+            .hosts
+            .iter()
+            .filter(|h| h.connected && !h.asleep())
+            .collect();
         let (what, busy): (_, u32) = if on.is_empty() {
             return None;
         } else if on.iter().all(|h| h.lanes == 0) {
@@ -561,14 +573,22 @@ fn vitals(sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -
         };
         items.push(item(known(m), words, k));
     }
-    let n = sys.hosts.len();
-    let on = sys.hosts.iter().filter(|h| h.connected).count();
+    let n = sys.hosts.iter().filter(|h| !h.asleep()).count();
+    let on = sys
+        .hosts
+        .iter()
+        .filter(|h| h.connected && !h.asleep())
+        .count();
     let machine = if n == 1 { "machine" } else { "machines" };
+    let missing = sys
+        .hosts
+        .iter()
+        .any(|h| !h.connected && !h.asleep() && !h.waking());
     items.push(if on == n {
         item(known(Mark::Good), format!("{n} {machine} connected"), k)
     } else {
         item(
-            known(Mark::Bad),
+            known(if missing { Mark::Bad } else { Mark::Good }),
             format!("{on} of {n} {machine} connected"),
             k,
         )
@@ -873,6 +893,126 @@ mod tests {
             let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
             let texts = crate::ui_tests::texts(&rt);
             assert!(texts.iter().any(|text| text == expected), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn asleep_machines_are_neither_missing_nor_faults() {
+        let mut body: serde_json::Value = serde_json::from_str(TROUBLE).unwrap();
+        let host = &mut body["hosts"][1];
+        let name = host["name"].as_str().unwrap().to_owned();
+        host["connected"] = false.into();
+        host["past"] = serde_json::json!(["disk"]);
+        host["rental"] = serde_json::json!({"state": "asleep", "spent_usd": 5.0, "limit_usd": 40.0, "disk_kept_until": null});
+        let sys: client::System = serde_json::from_value(body.clone()).unwrap();
+        let rows = trouble(&sys, NOW);
+        assert!(!rows.iter().any(|r| r.says.contains(&name)), "{name}");
+        let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+        let texts = crate::ui_tests::texts(&rt);
+        assert!(
+            texts.iter().any(|text| text == "1 machine connected"),
+            "{texts:?}"
+        );
+        body["hosts"][1]["rental"]["state"] = "waking".into();
+        body["hosts"][1]["past"] = serde_json::json!([]);
+        let sys: client::System = serde_json::from_value(body.clone()).unwrap();
+        assert!(
+            !trouble(&sys, NOW)
+                .iter()
+                .any(|r| r.says.contains("not connected") && r.says.contains(&name))
+        );
+        let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+        let elements = crate::ui_tests::on_screen(&rt);
+        let text = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("1 of 2 machines connected"))
+            .unwrap();
+        let [x, y, _, h] = text.rect;
+        assert!(
+            elements.iter().any(|e| {
+                let [mx, my, mw, mh] = e.rect;
+                e.label.as_deref() == Some("Fine")
+                    && mx + mw <= x
+                    && x - (mx + mw) < 8.0
+                    && my < y + h
+                    && my + mh > y
+            }),
+            "waking host must not make the connection mark a fault"
+        );
+    }
+
+    #[test]
+    fn work_shows_rental_waits_in_plain_words() {
+        let mut body: serde_json::Value = serde_json::from_str(SYSTEM).unwrap();
+        body["waiting"][3]["why"] =
+            serde_json::json!({"reason":"host_waking", "cause":"setup", "host":"box"});
+        body["waiting"][4]["why"] =
+            serde_json::json!({"reason":"host_spend", "cause":"limit", "host":"box"});
+        let (_, mut rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+        crate::ui::system_tests::tab(&mut rt, "work");
+        crate::ui::system_tests::click(&mut rt, "work-waiting");
+        let shown = crate::ui_tests::texts(&rt);
+        assert!(
+            shown
+                .iter()
+                .any(|s| s == "Waiting for box to finish setup."),
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|s| s
+                == "Waiting for box: its monthly spending limit does not leave enough to run."),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
+    fn rented_machine_cards_show_state_spending_and_retention() {
+        use crate::ui_tests::{PHONE, WIDE, compare, texts};
+        for (state, connected, spent, expected) in [
+            (
+                "asleep",
+                false,
+                Some(39.0),
+                "$39.00 spent of $40.00 this month · Disk kept until 2027-01-15",
+            ),
+            (
+                "waking",
+                false,
+                Some(40.0),
+                "$40.00 spent of $40.00 this month · Disk kept until 2027-01-15",
+            ),
+            (
+                "up",
+                true,
+                None,
+                "Cost not known of $40.00 this month · Disk kept until 2027-01-15",
+            ),
+        ] {
+            for (size, device) in [(PHONE, "phone"), (WIDE, "desktop")] {
+                let mut body: serde_json::Value = serde_json::from_str(SYSTEM).unwrap();
+                body["hosts"].as_array_mut().unwrap().truncate(1);
+                body["hosts"][0]["connected"] = connected.into();
+                body["hosts"][0]["rental"] = serde_json::json!({"state": state, "spent_usd": spent, "limit_usd": 40.0, "disk_kept_until": "2027-01-15"});
+                for dark in [false, true] {
+                    let (_, mut rt) = crate::ui::system_tests::system(&body.to_string(), size);
+                    rt.set_system_dark(dark);
+                    crate::ui::system_tests::tab(&mut rt, "machines");
+                    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
+                    rt.frame(1.0 / 60.0);
+                    let shown = texts(&rt);
+                    assert!(shown.iter().any(|t| t == state), "{state}: {shown:?}");
+                    assert!(shown.iter().any(|t| t == expected), "{state}: {shown:?}");
+                    if state == "asleep" {
+                        compare(
+                            &mut rt,
+                            &format!(
+                                "system-rented-{device}-{}",
+                                if dark { "dark" } else { "light" }
+                            ),
+                        );
+                    }
+                }
+            }
         }
     }
 

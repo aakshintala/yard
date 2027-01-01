@@ -4,6 +4,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
+| `hosts[].rental` | object or null | Optional rented-machine details `{state, spent_usd, limit_usd, disk_kept_until}`. `state` is `down` when disconnected and the machine pass records it down, else `asleep` while wanted asleep, `up` while wanted up and connected, and `waking` while wanted up but not connected. `spent_usd` is this UTC month's higher count, including yard's own when the service figure cannot be read; null when no cost can be counted. `limit_usd` is the lower of the agreed and configured limits. `disk_kept_until` is the UTC date through which a stopped disk is kept, or null when not known. Null or absent for other hosts. These fields are additive: old clients ignore them, and new clients treat their absence as the old response | rented machines, their watch and cost records; configuration |
 | `hosts[].role_hold` | object | Per-machine `{failures, held, remedy}`, remedy null unless held and naming that host's resume command | activation_hosts |
 | `hosts[].role_members` | object | `{roles, helpers}` alongside lanes; each member distinguishes selected and actual route and current state | role placement reads |
 | `hosts[].role_readiness` | string | Explicitly local with tool checks still required, or remote placement disabled; not proof of a passed harness check | configuration |

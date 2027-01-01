@@ -8,6 +8,7 @@ Leaving is built behind the switch too and tested with the fakes (`src/service/m
 Sleep after the idle minutes, the wake for a ticket already placed there and the placement of a new ticket on an asleep host are built behind it too (`src/service/machines/pass/idle.rs`, `src/dispatcher/rented_need.rs`, `src/dispatcher/sleeping.rs`).
 The count of what a machine costs and its monthly limit are built behind it as well (section 4, "The count" and "At the limit"; `src/service/machines/cost.rs`, `src/service/machines/pass/spend.rs`).
 Leaving an asleep host out of a deploy, and updating it once it wakes, are built behind it too (section 3, "When it wakes"; `src/service/deploy/checks.rs`, `src/service/deploy/helpers.rs`).
+The System API and app show rented-host state, spending and disk retention, using the stored count without contacting the rental service.
 So outside tests no machine is made, started, stopped or deleted yet.
 No setup script has run on a real rented machine yet.
 Boat's adapter states neither a storage price nor a plan yet, and `rent` refuses a storage price it can't read, so the adapter must state them before the switch goes.
@@ -786,7 +787,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 9 | **Built, switched off:** asleep hosts are left out of deploys and rollbacks, the deploy's record lists them, and one that wakes on another build is updated before it takes work | 6 | `src/service/deploy/checks.rs`, `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal; orchestration remains off | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
-| 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
+| 12 | **Built:** show rented-host state, cost, limit and disk retention in the System API and app; explain rental waits | 7 | `docs/design/console-api.md`, `src/service/console/system.rs`, `app/src/ui/system_machines.rs` |
 | 13 | **Not built:** rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 
 Adding another service later is ticket 11 again, plus its row in section 6.
