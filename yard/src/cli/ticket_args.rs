@@ -400,10 +400,11 @@ pub struct UnparkArgs {
     /// parked step that the step's later jobs on this ticket run on, until
     /// it merges or closes (models.md, section 3). The effort is needed
     /// when the list holds the model at more than one. A later `--model`
-    /// replaces it.
+    /// replaces it. With `--ruling` or `--ruling-file` the ruling is
+    /// recorded as for any unpark, and the next job's brief carries it.
     #[arg(
         long,
-        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
+        conflicts_with_all = ["doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
     )]
     #[serde(default)]
     pub(crate) model: Option<String>,
