@@ -299,13 +299,13 @@ pub(in crate::ui) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
 
 /// One post: the writer's mark, name and time over the text. `first` is true for the first post
 /// under a day line, which keeps the smaller space above its header.
-fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
+fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool, now: i64) -> El {
     if p.kind == "event" {
         return conversation::event(p, k);
     }
     let extra = super::super::owner_cards::header(t, p, k);
     let (mut said, ticked) = match (&t.read, &p.question) {
-        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone), false),
+        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k, phone, now), false),
         _ => {
             let (words, page) = pages::split(p);
             let (said, ticked) = body(t, p, words, k);
@@ -347,7 +347,7 @@ fn post(t: &Thread, p: &Post, first: bool, k: &Kit, phone: bool) -> El {
         Some(words) => format!("{label}, {words}"),
         None => label,
     };
-    let row = conversation::post(p, t.nav.as_ref(), first, extra, recipients, said, k);
+    let row = conversation::post(p, t.nav.as_ref(), first, extra, recipients, said, k, now);
     let row = post_link::dress(t, p.id, row, k);
     let row = post_actions::wrap(at, label, row, k);
     if t.comment.is_some() {
@@ -377,6 +377,7 @@ pub(in crate::ui) fn at(t: &Thread, p: &Post) -> post_actions::At {
 /// header. `above` is the time of the post drawn before these, and is left at the last one's;
 /// `headed` is the day of the last post drawn with a header, and is left at that one's. Parts
 /// drawn one after another share both.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn posts(
     t: &Thread,
     shown: &[Post],
@@ -385,6 +386,7 @@ pub(super) fn posts(
     headed: &mut Option<i64>,
     k: &Kit,
     phone: bool,
+    now: i64,
 ) -> El {
     let mut out = col().w_full().gap(2.0);
     // An answer that chose an option shows on its question's card, not as a post.
@@ -418,7 +420,7 @@ pub(super) fn posts(
                     .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
             );
         }
-        out = out.child(post(t, p, first, k, phone));
+        out = out.child(post(t, p, first, k, phone, now));
     }
     out
 }
@@ -698,8 +700,17 @@ pub(in crate::ui) fn conversation(
         Read::Ready(thread) => {
             let shown = window(t, &thread.posts);
             let drawn = match &thread.standup {
-                Some(s) => standup::view(t, thread, s, shown, k, device.phone),
-                None => posts(t, shown, |_| true, &mut None, &mut None, k, device.phone),
+                Some(s) => standup::view(t, thread, s, shown, k, device.phone, (device.now)()),
+                None => posts(
+                    t,
+                    shown,
+                    |_| true,
+                    &mut None,
+                    &mut None,
+                    k,
+                    device.phone,
+                    (device.now)(),
+                ),
             };
             content
                 .child(drawn)

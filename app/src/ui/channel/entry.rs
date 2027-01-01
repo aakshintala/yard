@@ -299,7 +299,11 @@ pub(super) fn entry_with(
         r.kind == "question" && r.needs_you(),
     );
     head = head
-        .child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint))
+        .child(
+            text(crate::time::row(r.text_at(), now, crate::ui::local))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        )
         .children(
             recipients
                 .clone()

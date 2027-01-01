@@ -73,8 +73,8 @@ tick-75 "" 637 467 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
 mark-owner "" 332 553 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 561 8 12 bg=#e0e0e0 ink=#202020
 - "You" 370 553 24 20 bg=#e0e0e0 ink=#202020
-- "18:20" 402 557 28 12 bg=#e0e0e0 ink=#808080
-- "to surveyor" 438 557 59 12 bg=#e0e0e0 ink=#606060
+- "Sun 18:20" 402 557 51 12 bg=#e0e0e0 ink=#808080
+- "to surveyor" 461 557 59 12 bg=#e0e0e0 ink=#606060
 - "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 370 577 790 22 bg=#e0e0e0 ink=#202020
 tick-80 "" 650 586 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 18:21"
 mark-owner "" 402 608 16 16 bg=#e0e0e0 ink=#202020

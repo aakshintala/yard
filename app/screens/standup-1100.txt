@@ -91,24 +91,24 @@ thread-top "" 644 144 432 16 bg=#e0e0e0 ink=#e0e0e0
 - "Fri 2 Jan 1970" 824 175 73 12 bg=#e0e0e0 ink=#606060
 - "Reply" 667 215 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 682 203 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 207 31 12 bg=#e0e0e0 ink=#808080
-- "to you" 781 207 32 12 bg=#e0e0e0 ink=#606060
+- "2 Jan 1970" 744 207 56 12 bg=#e0e0e0 ink=#808080
+- "to you" 806 207 32 12 bg=#e0e0e0 ink=#606060
 - "All is well." 682 225 394 22 bg=#e0e0e0 ink=#202020
 - "What the roles wrote · 2 posts" 656 260 185 20 bg=#e0e0e0 ink=#202020
 - "Reply" 667 308 29 12 bg=#e0e0e0 ink=#202020
 - "Surveyor" 682 300 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 304 31 12 bg=#e0e0e0 ink=#808080
-- "to you" 781 304 32 12 bg=#e0e0e0 ink=#606060
+- "2 Jan 1970" 744 304 56 12 bg=#e0e0e0 ink=#808080
+- "to you" 806 304 32 12 bg=#e0e0e0 ink=#606060
 - "The disk is full." 682 322 394 22 bg=#e0e0e0 ink=#202020
 - "Reply" 667 370 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 644 362 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 654 370 8 12 bg=#e0e0e0 ink=#202020
 - "You" 682 362 24 20 bg=#e0e0e0 ink=#202020
-- "00:00" 712 366 31 12 bg=#e0e0e0 ink=#808080
+- "2 Jan 1970" 712 366 56 12 bg=#e0e0e0 ink=#808080
 - "Which disk?\u{a0}\u{e000}" 682 384 394 22 bg=#e0e0e0 ink=#202020
 - "Reply" 667 433 29 12 bg=#e0e0e0 ink=#202020
 - "Surveyor" 682 425 56 20 bg=#e0e0e0 ink=#202020
-- "00:00" 744 429 31 12 bg=#e0e0e0 ink=#808080
+- "2 Jan 1970" 744 429 56 12 bg=#e0e0e0 ink=#808080
 - "The box's." 682 447 394 22 bg=#e0e0e0 ink=#202020
 - "Flywheel resolved this" 644 475 432 12 bg=#e0e0e0 ink=#808080
 thread-working "Flywheel is working, 29935439 min" 644 512 432 12 bg=#e0e0e0 ink=#606060

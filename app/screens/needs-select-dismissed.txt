@@ -27,24 +27,24 @@ confirm-D-131-1-yes "" 28 278 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, 
 confirm-D-131-1-no "" 110 278 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
 - "Not what I said" 122 280 92 20 bg=#e0e0e0 ink=#808080
 - "Switchyard" 94 330 69 20 bg=#e0e0e0 ink=#202020
-- "Direct" 167 335 68 12 bg=#e0e0e0 ink=#606060
-- "needs you" 245 335 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 05:40" 310 335 64 12 bg=#e0e0e0 ink=#808080
+- "Direct" 167 335 101 12 bg=#e0e0e0 ink=#606060
+- "needs you" 279 335 55 12 bg=#e0e0e0 ink=#806000
+- "05:40" 343 335 31 12 bg=#e0e0e0 ink=#808080
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 352 280 40 bg=#e0e0e0 ink=#202020
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 94 394 280 12 bg=#e0e0e0 ink=#606060
 - "Surveyor" 94 423 56 20 bg=#e0e0e0 ink=#202020
-- "Direct" 154 428 84 12 bg=#e0e0e0 ink=#606060
-- "needs you" 248 428 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 13:35" 313 428 61 12 bg=#e0e0e0 ink=#808080
+- "Direct" 154 428 117 12 bg=#e0e0e0 ink=#606060
+- "needs you" 282 428 55 12 bg=#e0e0e0 ink=#806000
+- "13:35" 346 428 28 12 bg=#e0e0e0 ink=#808080
 - "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 94 445 280 40 bg=#e0e0e0 ink=#202020
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 94 487 280 12 bg=#e0e0e0 ink=#606060
 - "About t-49: Renamed panes" 94 501 280 12 bg=#e0e0e0 ink=#606060
 dismissed-215 "" 0 522 390 52 bg=#e0e0e0 ink=#606060
 - "Dismissed" 16 538 63 20 bg=#e0e0e0 ink=#606060
 - "Flywheel" 94 583 56 20 bg=#e0e0e0 ink=#202020
-- "Direct" 154 588 85 12 bg=#e0e0e0 ink=#606060
-- "needs you" 248 588 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 13:55" 313 588 61 12 bg=#e0e0e0 ink=#808080
+- "Direct" 154 588 118 12 bg=#e0e0e0 ink=#606060
+- "needs you" 282 588 55 12 bg=#e0e0e0 ink=#806000
+- "13:55" 347 588 27 12 bg=#e0e0e0 ink=#808080
 - "t-38 parked twice on the same step: merge conflict after updating from main." 94 605 280 40 bg=#e0e0e0 ink=#202020
 - "Replying to: t-61 has waited 3 hours for a lane" 94 647 280 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 94 661 280 12 bg=#e0e0e0 ink=#606060

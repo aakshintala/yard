@@ -57,7 +57,7 @@ impl Conversation {
     }
 }
 
-/// The time displayed alongside a post's author.
+/// A clock time without a date, for places that supply their own date.
 pub(crate) fn hm(at: i64) -> String {
     let time = super::local(at);
     format!("{:02}:{:02}", time.hour, time.minute)
@@ -77,6 +77,7 @@ pub(crate) fn event(p: &Post, k: &Kit) -> El {
 
 /// A post's picture, author, time and content. `first` is true for the first post under a day
 /// line, which keeps the smaller space above its header.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn post(
     p: &Post,
     nav: Option<&Nav>,
@@ -85,6 +86,7 @@ pub(crate) fn post(
     recipients: Option<String>,
     said: El,
     k: &Kit,
+    now: i64,
 ) -> El {
     let mut out = row()
         .key(format!("post-{}", p.id))
@@ -112,7 +114,11 @@ pub(crate) fn post(
                 .font(k.ty.ui_medium)
                 .color(k.c.text_base),
         )
-        .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint))
+        .child(
+            text(crate::time::row(p.at, now, super::local))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        )
         .children(model_name(p, nav, k))
         .children(recipients.map(|words| recipient_text(words, k)))
         .flex_wrap();

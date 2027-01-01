@@ -213,7 +213,7 @@ pub(super) fn result(
                 .w_full()
                 .gap(8.0)
                 .child(top.grow(1.0).min_w(0.0).fit(k))
-                .child(small(ui::when(at), k)),
+                .child(small(crate::time::row(at, now, ui::local), k)),
         )
         .child(small(under, k).wrap());
     if let Some(line) = line {

@@ -66,11 +66,11 @@ pub(in crate::ui) fn heading(words: &str, k: &Kit) -> El {
 /// One owed thread as Inbox draws it: the asker's mark, the title in full, wrapped and never
 /// cut, "<Role> in <channel>" and the time. `line` goes under the title. Opens the thread, at the
 /// question when it is one inside it.
-pub(in crate::ui) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
-    owed(t, nav, line, true, k)
+pub(in crate::ui) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit, now: i64) -> El {
+    owed(t, nav, line, true, k, now)
 }
 
-fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
+fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit, now: i64) -> El {
     if t.park() {
         return park_row(t, k);
     }
@@ -102,7 +102,7 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
         }
         None => row,
     };
-    row.children(owed_parts(t, nav, false, full, line, k))
+    row.children(owed_parts(t, nav, false, full, line, k, now))
 }
 
 /// What an owed row is headed with: the thread's title, or its role in a Direct conversation; a
@@ -137,6 +137,7 @@ pub(in crate::ui) fn owed_parts(
     full: bool,
     line: Option<El>,
     k: &Kit,
+    now: i64,
 ) -> [El; 3] {
     let title = if dim { k.c.text_muted } else { k.c.text_base };
     let shown = shown_title(t);
@@ -181,7 +182,9 @@ pub(in crate::ui) fn owed_parts(
                     .map(|words| about::quiet(format!("owed-about-{}", t.item()), words, k)),
             )
             .children(line),
-        text(when(t.last_at)).font(k.ty.small).color(k.c.text_faint),
+        text(crate::time::row(t.last_at, now, crate::ui::local))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
     ]
 }
 

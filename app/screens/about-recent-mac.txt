@@ -57,24 +57,24 @@ recent-unread-list "" 300 89 792 623 bg=#e0e0e0 ink=#202020
 unread-50 "" 300 89 791 118 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
 recent-unread-50 "" 304 121 8 8 bg=#2080e0 ink=#e0e0e0 label="Unread"
 - "Surveyor" 362 107 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 422 112 587 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 1013 112 62 12 bg=#e0e0e0 ink=#808080
+- "in #console" 422 112 620 12 bg=#e0e0e0 ink=#606060
+- "13:43" 1047 112 28 12 bg=#e0e0e0 ink=#808080
 - "Found it: the runner keeps /run between jobs." 362 133 713 20 bg=#e0e0e0 ink=#202020
 - "Replying to: Socket test fails on the box only" 362 159 713 12 bg=#e0e0e0 ink=#606060
 unread-about-50 "About t-844: Panes keep their names when the window is split, moved or restored" 362 177 713 12 bg=#e0e0e0 ink=#606060
 - "Switchyard" 362 226 69 20 bg=#e0e0e0 ink=#202020
-- "in General" 435 231 574 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:26" 1014 231 62 12 bg=#e0e0e0 ink=#808080
+- "in General" 435 231 608 12 bg=#e0e0e0 ink=#606060
+- "13:26" 1047 231 28 12 bg=#e0e0e0 ink=#808080
 - "The queue runs on the box from tonight." 362 252 713 20 bg=#e0e0e0 ink=#202020
 - "Replying to: Moving the merge queue to the box" 362 278 713 12 bg=#e0e0e0 ink=#606060
 mark-owner "" 316 327 36 36 bg=#e0e0e0 ink=#202020
 - "Y" 330 339 8 12 bg=#e0e0e0 ink=#202020
 - "You" 362 327 24 20 bg=#e0e0e0 ink=#202020
-- "Direct" 390 332 622 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:10" 1016 332 59 12 bg=#e0e0e0 ink=#808080
+- "Direct" 390 332 656 12 bg=#e0e0e0 ink=#606060
+- "13:10" 1049 332 26 12 bg=#e0e0e0 ink=#808080
 - "Only for the signed writes." 362 353 713 20 bg=#e0e0e0 ink=#202020
 - "Replying to: Touch ID on every answer" 362 379 713 12 bg=#e0e0e0 ink=#606060
 - "Design" 362 428 43 20 bg=#e0e0e0 ink=#202020
-- "Direct" 409 433 601 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 12:53" 1014 433 61 12 bg=#e0e0e0 ink=#808080
+- "Direct" 409 433 634 12 bg=#e0e0e0 ink=#606060
+- "12:53" 1047 433 28 12 bg=#e0e0e0 ink=#808080
 - "Filed t-1166: the Inbox row." 362 454 713 20 bg=#e0e0e0 ink=#202020

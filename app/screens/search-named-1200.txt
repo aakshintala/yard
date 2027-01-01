@@ -60,18 +60,18 @@ named-role-flywheel "" 426 249 640 38 bg=#e0e0e0 ink=#202020 label="Flywheel"
 - "Flywheel" 474 258 576 20 bg=#e0e0e0 ink=#202020
 search-named-rule "" 426 287 640 1 bg=#e0e0e0 ink=#e0e0e0
 result-30 "" 426 288 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
-- "Moving the merge queue to the box" 442 298 539 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:52" 989 298 61 20 bg=#e0e0e0 ink=#606060
+- "Moving the merge queue to the box" 442 298 572 20 bg=#e0e0e0 ink=#202020
+- "10:52" 1022 298 28 20 bg=#e0e0e0 ink=#606060
 - "Fiber cutover · 4 matches" 442 320 608 12 bg=#e0e0e0 ink=#606060
 - "You: Can the merge queue run on the box now, or is the box still too small?" 442 334 608 20 bg=#e0e0e0 ink=#606060
 result-50 "" 426 365 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Socket test fails on the box only" 442 375 538 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:00" 988 375 62 20 bg=#e0e0e0 ink=#606060
+- "Socket test fails on the box only" 442 375 572 20 bg=#e0e0e0 ink=#202020
+- "10:00" 1022 375 28 20 bg=#e0e0e0 ink=#606060
 - "Flaky tests · 2 matches" 442 397 608 12 bg=#e0e0e0 ink=#606060
 - "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 442 411 608 40 bg=#e0e0e0 ink=#606060
 result-t-56 "" 426 462 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
-- "t-56 Show a version skew between the box and a Mac lane host" 442 472 536 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:00" 986 472 64 20 bg=#e0e0e0 ink=#606060
+- "t-56 Show a version skew between the box and a Mac lane host" 442 472 569 20 bg=#e0e0e0 ink=#202020
+- "08:00" 1019 472 31 20 bg=#e0e0e0 ink=#606060
 - "Ticket · open" 442 494 608 12 bg=#e0e0e0 ink=#606060
 search-sign-in "" 426 516 640 52 bg=#e0e0e0 ink=#202020
 - "Sign in to search sessions" 442 516 608 20 bg=#e0e0e0 ink=#202020

@@ -48,8 +48,8 @@ channel-list "" 301 89 790 452 bg=#e0e0e0 ink=#202020
 - "30 Nov" 677 169 38 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 225 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 355 193 74 20 bg=#e0e0e0 ink=#202020
-- "00:54" 437 197 31 12 bg=#e0e0e0 ink=#808080
-- "to you" 475 197 32 12 bg=#e0e0e0 ink=#606060
+- "Mon 00:54" 437 197 57 12 bg=#e0e0e0 ink=#808080
+- "to you" 502 197 32 12 bg=#e0e0e0 ink=#606060
 - "Thread 1" 355 217 720 22 bg=#e0e0e0 ink=#202020
 mark-owner "" 387 248 16 16 bg=#e0e0e0 ink=#202020
 - "Y" 391 250 8 12 bg=#e0e0e0 ink=#202020
@@ -57,8 +57,8 @@ mark-owner "" 387 248 16 16 bg=#e0e0e0 ink=#202020
 - "Last reply 12:10" 449 250 81 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 353 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 355 284 74 20 bg=#e0e0e0 ink=#202020
-- "00:55" 437 288 30 12 bg=#e0e0e0 ink=#808080
-- "to you" 475 288 32 12 bg=#e0e0e0 ink=#606060
+- "Mon 00:55" 437 288 56 12 bg=#e0e0e0 ink=#808080
+- "to you" 501 288 32 12 bg=#e0e0e0 ink=#606060
 - "Thread 2" 355 308 720 22 bg=#e0e0e0 ink=#202020
 file-801 "" 355 334 72 72 bg=#e0e0e0 ink=#000080 label="Image, screen-801.png"
 file-802 "" 435 334 72 72 bg=#e0e0e0 ink=#000080 label="Image, screen-802.png"
@@ -71,8 +71,8 @@ mark-owner "" 387 414 16 16 bg=#e0e0e0 ink=#202020
 - "Last reply 12:10" 449 416 81 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 481 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 355 450 74 20 bg=#e0e0e0 ink=#202020
-- "00:56" 437 454 30 12 bg=#e0e0e0 ink=#808080
-- "to you" 475 454 32 12 bg=#e0e0e0 ink=#606060
+- "Mon 00:56" 437 454 57 12 bg=#e0e0e0 ink=#808080
+- "to you" 501 454 32 12 bg=#e0e0e0 ink=#606060
 - "Thread 3" 355 474 720 22 bg=#e0e0e0 ink=#202020
 mark-owner "" 387 505 16 16 bg=#e0e0e0 ink=#202020
 - "Y" 391 507 8 12 bg=#e0e0e0 ink=#202020

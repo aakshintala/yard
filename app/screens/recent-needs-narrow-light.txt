@@ -27,26 +27,27 @@ confirm-D-131-1-yes "" 28 366 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, 
 confirm-D-131-1-no "" 110 366 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
 - "Not what I said" 122 368 92 20 bg=#e0e0e0 ink=#202020
 - "Dismiss" 261 454 41 12 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 62 422 65 20 bg=#e0e0e0 ink=#202020
-- "needs you" 141 427 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 05:40" 206 427 64 12 bg=#e0e0e0 ink=#808080
+- "Switchyard" 62 422 69 20 bg=#e0e0e0 ink=#202020
+- "Direct" 135 427 29 12 bg=#e0e0e0 ink=#606060
+- "needs you" 175 427 55 12 bg=#e0e0e0 ink=#806000
+- "05:40" 239 427 31 12 bg=#e0e0e0 ink=#808080
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 444 208 40 bg=#e0e0e0 ink=#202020
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 486 208 12 bg=#e0e0e0 ink=#606060
 - "Dismiss" 261 562 41 12 under the bar
 - "Surveyor" 62 523 56 20 under the bar
-- "Direct" 122 528 12 12 under the bar
-- "needs you" 144 528 55 12 under the bar
-- "2 Dec 13:35" 209 528 61 12 under the bar
+- "Direct" 122 528 45 12 under the bar
+- "needs you" 178 528 55 12 under the bar
+- "13:35" 242 528 28 12 under the bar
 - "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 62 545 208 40 under the bar
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 587 208 12 empty
 - "About t-49: Renamed panes" 62 601 208 12 empty
 - "Dismiss" 261 677 41 12 empty
 swipe-215-content "" 0 626 320 114 empty
 - "Flywheel" 62 638 56 20 empty
-- "Direct" 122 643 13 12 empty
-recent-needs-you-215 "" 138 642 67 14 empty
-- "needs you" 144 643 55 12 empty
-- "2 Dec 13:55" 209 643 61 12 empty
+- "Direct" 122 643 46 12 empty
+recent-needs-you-215 "" 172 642 67 14 empty
+- "needs you" 178 643 55 12 empty
+- "13:55" 243 643 27 12 empty
 - "t-38 parked twice on the same step: merge conflict after updating from main." 62 660 208 40 empty
 - "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 62 702 208 12 empty
 - "About t-38: Split the panes" 62 716 208 12 empty

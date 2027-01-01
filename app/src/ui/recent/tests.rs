@@ -32,16 +32,30 @@ fn open_page(fake: &Arc<Fake>, size: (f32, f32), theme: rune::ColorScheme) -> ru
 
 #[test]
 fn today_recent_row_shows_only_time() {
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
     let clock = rune::LocalTime::at_offset(at, 0);
     let expected = format!("{:02}:{:02}", clock.hour, clock.minute);
     let fake = Arc::new(Fake::console());
-    let mut page: serde_json::Value = serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    let mut page: serde_json::Value =
+        serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
     page["topics"][3]["last_at"] = at.into();
     fake.serve("/api/recent", page.to_string());
-    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
-    let actual: Vec<_> = rt.elements().iter().filter(|e| e.path.contains("unread-11/")).filter_map(|e| e.text.clone()).collect();
-    assert!(actual.contains(&expected), "expected {expected:?} in row, got {actual:?}");
+    let mut rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    rt.update(|st, _| st.device.now = crate::profile::now_ms);
+    rt.frame(1.0 / 60.0);
+    let actual: Vec<_> = rt
+        .elements()
+        .iter()
+        .filter(|e| e.path.contains("unread-11/"))
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(
+        actual.contains(&expected),
+        "expected {expected:?} in row, got {actual:?}"
+    );
 }
 
 #[test]
@@ -822,7 +836,7 @@ fn a_long_name_and_place_with_the_tag_keep_the_time_whole() {
                 rt.frame(1.0 / 60.0);
             }
             let elements = rt.elements();
-            let when = super::super::when(AT);
+            let when = crate::time::row(AT, crate::ui_tests::NOW, super::super::local);
             let time = elements
                 .iter()
                 .find(|e| e.path.contains("unread-11/") && e.text.as_deref() == Some(&when))

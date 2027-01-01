@@ -61,8 +61,8 @@ channel-list "" 301 89 890 532 bg=#e0e0e0 ink=#202020
 - "1 Dec" 732 534 28 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 575 29 12 bg=#e0e0e0 ink=#c02060
 - "Coordinator" 370 558 74 20 bg=#e0e0e0 ink=#202020
-- "13:40" 452 562 28 12 bg=#e0e0e0 ink=#808080
-- "to everyone" 488 562 62 12 bg=#e0e0e0 ink=#606060
+- "Tue 13:40" 452 562 51 12 bg=#e0e0e0 ink=#808080
+- "to everyone" 511 562 62 12 bg=#e0e0e0 ink=#606060
 - "Fixed by pinning the time zone." 370 582 790 22 bg=#e0e0e0 ink=#202020
 channel-recipient "New thread goes to flywheel" 328 625 836 12 bg=#e0e0e0 ink=#606060
 compose "" 328 643 836 138 bg=#e0e0e0 ink=#202020
