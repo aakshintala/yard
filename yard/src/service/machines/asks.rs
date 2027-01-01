@@ -407,6 +407,7 @@ impl Asks<'_> {
         let mut rows = vec![
             [
                 "HOST",
+                "ID",
                 "WANTED",
                 "STATE",
                 "REASON",
@@ -428,6 +429,7 @@ impl Asks<'_> {
                 None => [
                     shown_host(host).to_string(),
                     "-".into(),
+                    "-".into(),
                     "not rented".into(),
                     "-".into(),
                     "$0.00".into(),
@@ -438,8 +440,8 @@ impl Asks<'_> {
         }
         let value = rows[1..]
             .iter()
-            .map(|[host, wanted, state, reason, spent, limit, disk]| {
-                serde_json::json!({"host": host, "wanted": wanted, "state": state,
+            .map(|[host, id, wanted, state, reason, spent, limit, disk]| {
+                serde_json::json!({"host": host, "id": id, "wanted": wanted, "state": state,
                     "reason": reason, "spent": spent, "limit": limit, "disk_kept_until": disk})
             })
             .collect::<Vec<_>>();
@@ -447,7 +449,7 @@ impl Asks<'_> {
         Ok(output(value.into(), text))
     }
 
-    fn row(&self, machine: &RentedMachine) -> Result<[String; 7], CliError> {
+    fn row(&self, machine: &RentedMachine) -> Result<[String; 8], CliError> {
         // A run that has not ended is clipped to `until`, one past now.
         let until = self.now + 1;
         let last = self
@@ -479,6 +481,7 @@ impl Asks<'_> {
         let limit = cost::limit(self.config, machine);
         Ok([
             shown_host(&machine.host).to_string(),
+            machine.service_id.clone().unwrap_or_else(|| "-".into()),
             machine.wanted.clone(),
             state.into(),
             machine.why.clone(),
