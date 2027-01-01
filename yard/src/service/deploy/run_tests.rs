@@ -253,7 +253,7 @@ fn workers_deadline_keeps_a_reconnected_fallback_but_undoes_a_missing_host() {
 }
 
 #[test]
-fn a_config_the_new_build_reads_is_taken_even_when_a_park_moved() {
+fn a_check_that_printed_its_alerts_is_taken_from_any_build() {
     let dir = crate::testing::TempDir::new("deploy-run", "check");
     let check = |script: &str, limit| {
         config_check(
@@ -263,8 +263,14 @@ fn a_config_the_new_build_reads_is_taken_even_when_a_park_moved() {
         )
     };
     let asked = r#"[ "$*" = "--json --config yard.toml config check" ] || exit 9"#;
-    let moved = format!("{asked}\necho '{{\"changed\": [1]}}'\nexit 1");
-    assert_eq!(check(&moved, 60_000), Ok(()));
+    // The new build's check: its output, and exit 0.
+    let new = format!(
+        "{asked}\necho '{{\"alerts\":[{{\"repo\":\"example/widgets\",\"key\":\"ci\",\"role\":\"ops\"}}]}}'"
+    );
+    assert_eq!(check(&new, 60_000), Ok(()));
+    // An older build's check, which also printed `changed` and exited 1.
+    let older = format!("{asked}\necho '{{\"changed\": [1], \"alerts\": []}}'\nexit 1");
+    assert_eq!(check(&older, 60_000), Ok(()));
     let refused = check("echo 'unknown key: lanez' >&2\nexit 2", 60_000);
     assert_eq!(refused, Err("unknown key: lanez".to_string()));
     assert!(

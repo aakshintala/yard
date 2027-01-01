@@ -33,8 +33,10 @@ pub(super) fn config_check(yard: &Path, path: &Path, limit: Duration) -> Result<
     }
     let text = |thread: std::thread::JoinHandle<Vec<u8>>| thread.join().unwrap_or_default();
     let (out, err) = (text(out), text(err));
+    // Every build's check prints `alerts` (older ones with `changed` too), so
+    // it marks output that a check wrote, whatever its exit code.
     let read = serde_json::from_slice::<serde_json::Value>(&out)
-        .is_ok_and(|said| said.get("changed").is_some());
+        .is_ok_and(|said| said.get("alerts").is_some());
     if read {
         return Ok(());
     }
