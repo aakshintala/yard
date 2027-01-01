@@ -30,5 +30,11 @@ fn the_guide_gives_activations_the_group_role_accounts_are_in() {
         0o050,
         "the group reads and searches: {command}"
     );
+    assert_eq!(
+        mode & 0o2000,
+        0o2000,
+        "what is made inside keeps the group: {command}"
+    );
+    assert_eq!(mode & 0o020, 0, "the group cannot write: {command}");
     assert_eq!(mode & 0o002, 0, "other accounts cannot write: {command}");
 }
