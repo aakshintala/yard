@@ -1087,6 +1087,13 @@ mod tests {
     }
 
     #[test]
+    fn query_reports_unknown_column_after_resolving_alias() {
+        let (store, _files) = on_disk("alias-unknown-column");
+        let why = refusal(&store, "select id,status,step from tickets where id=3319");
+        assert!(why.contains("no such column: step"), "{why}");
+    }
+
+    #[test]
     fn query_aliases_preserve_existing_reads_and_refusals() {
         let (store, _files) = on_disk("aliases");
         let t = ticket(&store, "a", &[]);
