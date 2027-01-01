@@ -594,7 +594,7 @@ fn a_hosts_role_sessions_are_the_running_ones_on_it() {
 #[test]
 fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
     use crate::cli::{Command, RoleCommand};
-    let store = setup();
+    let mut store = setup();
     let idle = thread(&store, "idle thread");
     crate::store::testing::connection(&store)
         .execute(
@@ -608,7 +608,7 @@ fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
         std::path::Path::new("."),
     )
     .unwrap();
-    let show = |host: &str| {
+    let show_in = |store: &Store, host: &str| {
         crate::cli::execute_store(
             &Command::Role {
                 command: RoleCommand::Show {
@@ -616,15 +616,18 @@ fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
                     host: Some(host.into()),
                 },
             },
-            &store,
+            store,
             &config,
             &mut std::io::empty(),
         )
         .unwrap()
     };
+    let show = |host: &str| show_in(&store, host);
     let output = show("lane-host");
     let on = &output.value[0]["on_host"];
     assert_eq!(on["default"], true);
+    assert_eq!(on["listed"], false);
+    assert!(output.text.contains("on lane-host: default; "));
     assert_eq!(on["sessions"][0]["activation"], row.id);
     assert_eq!(on["sessions"][0]["state"], "queued");
     assert_eq!(on["threads"], serde_json::json!([]));
@@ -661,4 +664,24 @@ fn role_show_with_a_host_names_what_ties_the_role_to_that_machine() {
     let on = show("previous-host").value[0]["on_host"].clone();
     assert_eq!(on["moves"], serde_json::json!(["topic:901", "topic:902"]));
     assert_eq!(on["lost"], serde_json::json!(["lost-here"]));
+
+    // No machine of a list is the default, its first choice included.
+    let mut routing = store.routing().clone();
+    let list = vec!["lane-host".to_string(), "second".to_string()];
+    routing.role_lists = [("flywheel".to_string(), list)].into();
+    store.set_routing(routing).unwrap();
+    for (host, listed) in [
+        ("lane-host", true),
+        ("second", true),
+        ("previous-host", false),
+    ] {
+        let output = show_in(&store, host);
+        let on = &output.value[0]["on_host"];
+        assert_eq!(on["default"], false, "{host}");
+        assert_eq!(on["listed"], listed, "{host}");
+        let text = &output.text;
+        assert!(!text.contains("default"), "{text}");
+        let words = format!("on {host}: in its hosts list; ");
+        assert_eq!(text.contains(&words), listed, "{text}");
+    }
 }

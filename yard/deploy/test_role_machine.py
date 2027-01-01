@@ -315,7 +315,7 @@ class Home(Machine):
         if argv[:2] == ["/usr/local/bin/yard", "doctor"]:
             return 0, self.doctor(Path(argv[3]), argv[5], argv[7])
         if "show" in argv and "role" in argv:
-            on_host = dict(default=False, sessions=[], helpers=[], threads=[], moves=[], lost=[])
+            on_host = dict(default=False, listed=False, sessions=[], helpers=[], threads=[], moves=[], lost=[])
             return 0, self.work if isinstance(self.work, str) else json.dumps(
                 [{"name": argv[-4], "on_host": dict(on_host, **self.work)}])
         if "doctor" in argv:

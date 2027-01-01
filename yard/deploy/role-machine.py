@@ -704,7 +704,7 @@ class Remove(Command):
             if code != 0:
                 raise ValueError
             on = json.loads(said)[0]["on_host"]
-            default = on["default"]
+            default, listed = on["default"], on["listed"]
             work = [("running or queued", "wait for it or stop it", ["A-%s (%s, %s)" % (
                         s["activation"], s["subject"], s["state"]) for s in on["sessions"]]),
                     ("helper work", "wait for it or stop it", ["job %s" % j for j in on["helpers"]]),
@@ -719,6 +719,9 @@ class Remove(Command):
         if default:
             found.append("%s is the default machine of role %s; choose another: yard role host %s <other>"
                          % (self.host, role, role))
+        if listed:
+            found.append("%s is in the hosts list of role %s; take it out of `hosts` in the role's config, then "
+                         "run `yard config reload`" % (self.host, role))
         for what, remedy, names in work:
             if names:
                 more = ", and %d more" % (len(names) - 20) if len(names) > 20 else ""

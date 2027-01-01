@@ -65,9 +65,15 @@ pub(crate) fn role_rest(
                 if let Some(host) = host {
                     let on_host = store.role_work_on(name, host)?;
                     let count = |kind: &str| on_host[kind].as_array().map_or(0, Vec::len);
+                    let new_work = if on_host["default"] == true {
+                        "default; "
+                    } else if on_host["listed"] == true {
+                        "in its hosts list; "
+                    } else {
+                        ""
+                    };
                     lines.push(format!(
-                        "  on {host}: {}{} sessions; {} helpers; {} threads; {} pending moves; {} lost jobs",
-                        if on_host["default"] == true { "default; " } else { "" },
+                        "  on {host}: {new_work}{} sessions; {} helpers; {} threads; {} pending moves; {} lost jobs",
                         count("sessions"),
                         count("helpers"),
                         count("threads"),

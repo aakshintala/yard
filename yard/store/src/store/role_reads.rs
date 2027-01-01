@@ -409,8 +409,8 @@ impl Store {
         Ok(json!({"roles": roles, "helpers": helpers}))
     }
 
-    /// Everything that still ties one role to one machine: its default, its
-    /// queued and running sessions, open helpers, threads placed there (idle
+    /// Everything that still ties one role to one machine: its default, or its
+    /// place in the role's list (a role with a list has no default), its queued and running sessions, open helpers, threads placed there (idle
     /// ones too), moves to or from it and jobs lost there.
     pub fn role_work_on(&self, role: &str, host: &str) -> Result<Value, StoreError> {
         let mut sessions = Vec::new();
@@ -458,8 +458,12 @@ impl Store {
             "SELECT l.key FROM role_lost_jobs l JOIN role_moves m ON m.id = l.move
              WHERE l.reconciled_at IS NULL AND m.role = ?1 AND m.from_host = ?2 ORDER BY l.key",
         )?;
+        let (default, listed) = match self.routing.role_lists.get(role) {
+            Some(list) => (false, list.iter().any(|listed| listed == host)),
+            None => (self.role_default_host(role)? == host, false),
+        };
         Ok(
-            json!({"default": self.role_default_host(role)? == host, "sessions": sessions,
+            json!({"default": default, "listed": listed, "sessions": sessions,
             "helpers": helpers, "threads": threads, "moves": moves, "lost": lost}),
         )
     }

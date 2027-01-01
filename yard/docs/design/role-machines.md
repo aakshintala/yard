@@ -248,7 +248,7 @@ As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells t
 As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete-files]` takes the setup away again.
 
 - Without `--confirm` it makes every check, prints what it would do and changes nothing.
-- It refuses, naming each, while yard's store has on that machine a queued or running session of the role, a helper, a placed thread, an unfinished move or a lost job not accounted for, or when the machine is the role's default.
+- It refuses, naming each, while yard's store has on that machine a queued or running session of the role, a helper, a placed thread, an unfinished move or a lost job not accounted for, or when the machine is the role's default or in its `hosts` list.
   It asks `yard role show <role> --host <host>` on yardd's machine; no clear answer is a refusal too.
 - An account `add` did not make is refused, as `add` refuses to adopt one.
 - The mapping leaves yard's configuration first, so yardd stops using the account before its runner stops.

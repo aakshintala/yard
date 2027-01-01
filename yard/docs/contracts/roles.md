@@ -32,7 +32,7 @@ Role list/detail and `yard role list/show` separate `default_host`, saved `place
 A role with a `hosts` list has no one default: these reads and the thread reads give it a null `default_host` and the list as `hosts`, and the commands and `yard doctor` name the list.
 `placements` includes only threads with queued/running work or a pending move, looked up from that current work through indexed reads, never by scanning historical placements.
 An idle thread's saved override remains available in its thread read.
-`yard role show <role> --host <host>` adds `on_host`, all that ties the role to that machine: `default`, `sessions`, `helpers`, `threads` (idle ones included), `moves` still pending and `lost` jobs not reconciled; `deploy/role-machine.py remove` refuses on any of them.
+`yard role show <role> --host <host>` adds `on_host`, all that ties the role to that machine: `default`, `listed` (it is in the role's `hosts` list, and then no machine is the `default`), `sessions`, `helpers`, `threads` (idle ones included), `moves` still pending and `lost` jobs not reconciled; `deploy/role-machine.py remove` refuses on any of them.
 Host members use the running and per-role queued indexes, and status reads members once per host.
 Human commands print placement, route and member words rather than JSON; session machine words are omitted entirely for job readers.
 Thread reads separately report the default, saved override, selected host/generation and active sessions.

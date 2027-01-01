@@ -1369,7 +1369,8 @@ It is refused, and changes nothing, while yard still has any of these on `<host>
 - a queued or running session of the role, or a helper of one: wait for it or stop it;
 - a thread placed there, idle ones included: move each with `yard role move <name> --subject topic:<n> --host <other> --confirm`;
 - a move not finished, or a job lost there and not accounted for;
-- the role's default: choose another machine with `yard role host <name> <other>`.
+- the role's default: choose another machine with `yard role host <name> <other>`;
+- a place in the role's `hosts` list: take `<host>` out of the list in the role's config, then run `yard config reload`.
 
 `yard role show <name> --host <host>` prints how many of each there are, and its `--json` form names them.
 It also refuses an account `role-machine.py add` did not make: take that one away by hand.

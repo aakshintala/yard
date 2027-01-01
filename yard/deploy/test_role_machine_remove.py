@@ -104,6 +104,7 @@ class RemoveTests(unittest.TestCase):
                 ({"moves": ["topic:5"]}, "topic:5"),
                 ({"lost": ["helper-2"]}, "helper-2"),
                 ({"default": True}, "yard role host alpha <other>"),
+                ({"listed": True}, "far is in the hosts list of role alpha; take it out of `hosts`"),
                 ("yardd does not answer", "yard did not say"),
                 ('[{"name": "alpha"}]', "yard did not say")):
             with self.subTest(names=names):
