@@ -10,6 +10,33 @@ fn account() -> RoleAccount {
 }
 
 #[test]
+fn remote_mark_waits_for_disconnected_worker() {
+    let dir = crate::testing::TempDir::new("role", "remote-log-disconnected");
+    let key = "t-0-activation-1000-1";
+    let mark = Mark {
+        to: account(),
+        policy: None,
+        remote: Some(RemoteRole {
+            route: RelayRoute {
+                role: "surveyor".into(),
+                activation: 1,
+                key: key.into(),
+                host: "remote".into(),
+                generation: 1,
+                uid: 1000,
+                account: "role".into(),
+                runner: "runner.sock".into(),
+                mapping_revision: "mapping-1".into(),
+            },
+            policy_digest: "a".repeat(64),
+        }),
+    };
+    fs::write(dir.join(MARK), serde_json::to_vec(&mark).unwrap()).unwrap();
+    let (unreachable, error) = RoleAccount::marked_events(&dir, key, 0).unwrap_err();
+    assert!(unreachable, "a disconnected worker should wait, not report: {error}");
+}
+
+#[test]
 fn answer_sent_before_peer_closes_is_read() {
     let (client, mut peer) = UnixStream::pair().unwrap();
     peer.write_all(b"{\"type\":\"reply\",\"id\":1,\"ok\":\"saved log\"}\n")
