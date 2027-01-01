@@ -771,7 +771,7 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    To replace a key, make a new one, install it over the old file the same way, and then end the old one on the service's page.
    A new boat.dev key may not be allowed to delete a machine an older key made: yard then says so, and you delete that machine on boat.dev's dashboard.
 
-6. The toolchain script, if your repos' checks need more than a plain Ubuntu machine has: compilers, test tools, a database. Write it as `/etc/yard/rented-toolchain.sh`, beside `yard.toml`. Setup runs it on the machine as root, for at most an hour, and runs it again when its text changes, so it must be safe to run twice. It starts with a `#!` line and installs programs where every user finds them, such as `/usr/local/bin`. It is kept on the machine, so put no secret in it. It is also a good place to install the model tools. For a repo that needs `make` and a C compiler:
+6. The toolchain script, if your repos' checks need more than a plain Ubuntu machine has: compilers, test tools, a database. Write it as `/etc/yard/rented-toolchain.sh`, beside `yard.toml`. Setup runs it on the machine as root, for at most an hour, and runs it again when its text changes, so it must be safe to run twice. After setup finishes, a changed script runs at the machine's next start for work before it takes jobs; a wake only to keep the disk does not run it. It starts with a `#!` line and installs programs where every user finds them, such as `/usr/local/bin`. It is kept on the machine, so put no secret in it. It is also a good place to install the model tools. For a repo that needs `make` and a C compiler:
 
    ```sh
    #!/bin/sh
@@ -819,6 +819,7 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
 
    | Line | When it fails |
    |---|---|
+   | `[client] url for rented hosts` | Set `[client] url` to the network API address the rented host can reach |
    | `[rentals.boat] key`, `[network] key` | The file is missing, or others than `yard` can read it: install it again as in steps 4 and 5 |
    | `[rentals.boat] answers`, `[network] answers` | The service did not answer, or refused the key: it has expired, or lacks a scope |
    | `worker_lease_secs within [rentals.boat]'s longest deadline` | Set `worker_lease_secs` to the number it gives, or less |
@@ -838,15 +839,16 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    Choose `Yes, rent it`.
    Yard then makes the machine and sets it up; `yardcmd host list` shows the machine's state.
    Setup takes a while, mostly to clone your repos and run your script.
-   A step that fails three times stops the machine, and yard tells you the step and its last error line.
+   A step that fails three times stops the machine, and yard tells you the step and puts its last 20 error lines, redacted and limited in length, under Show the detail.
    Put that right and run `yardcmd host rent rented-1` again: it goes on where it stopped and asks nothing new.
 
 9. The model tools. When all else is done, yard tells you in the console that the machine waits for you to sign in, and gives the command that opens a terminal on it, `boat ssh <id>`. You have an hour. After that yard stops the machine, and `yardcmd host rent rented-1` starts it again with a new hour.
    1. On the computer of step 5, run that command.
    2. Become the user the jobs run as: `sudo -iu yard-lane`.
    3. Install each model tool your config has a `[harness.<name>]` table for, unless your script did. Follow the tool's own install page, and check that the program is in `~/.local/bin`, `~/.cargo/bin` or `/usr/local/bin`: nothing else is looked in.
-   4. Sign in to each, with the tool's own command, as section 4 does for `yardd`'s host. Yard never copies a sign-in from another machine.
-   5. If yard's message names a tool it cannot check, run `touch ~/.yard-signed-in` once you have signed in to it.
+   4. If Fiber is configured, its provider extensions must be installed and its hub running before sign-in: from the `yard-lane` shell, install the provider extensions you need and run `fiber hub install` (see also “A role's Fiber” below). The Fiber installer normally adds its extensions. Linger keeps the hub running after you leave.
+   5. Sign in to each, with the tool's own command, as section 4 does for `yardd`'s host. Yard never copies a sign-in from another machine.
+   6. If yard's message names a tool it cannot check, run `touch ~/.yard-signed-in` once you have signed in to it.
 
    Yard notices by itself, makes its last checks and tells you the host is set up.
    `yardcmd host list` then says `connected`, and the host takes tickets from then on, and none before.

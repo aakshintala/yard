@@ -42,6 +42,15 @@ pub(super) fn checks(config: &Config) -> Vec<Check> {
 
 fn checks_with(config: &Config, services: &Services) -> Vec<Check> {
     let mut checks = Vec::new();
+    if config.hosts.values().any(|host| host.rented.is_some()) {
+        checks.push(Check::new(
+            "[client] url for rented hosts",
+            config.client.url.as_ref().map(|_| ()).ok_or_else(|| {
+                "set [client] url to yardd's network API address reachable from the rented host"
+                    .into()
+            }),
+        ));
+    }
     for (name, rental) in &config.rentals {
         let table = format!("[rentals.{name}]");
         let key = key_check(&table, rental.key_file());
@@ -186,7 +195,8 @@ mod tests {
             "[service]\n",
             "[service]\nworker_listen = \"127.0.0.1:7879\"\n",
         ) + "\n[rentals.boat]\nkind = \"boat\"\nkey_path = \"boat.key\"\n[network]\nkind = \"tailscale\"\ntag = \"tag:yard-rented\"\nkey_path = \"network.key\"\n[hosts.rented-1]\nlanes = 1\nbuilds = 1\n[hosts.rented-1.rented]\nrental = \"boat\"\nsize = \"default\"\nmonthly_limit_usd = 40\n";
-        let config = Config::parse(&text, &dir).unwrap();
+        let mut config = Config::parse(&text, &dir).unwrap();
+        config.client.url = Some("https://yard.example.com".into());
         let fake = Arc::new(Fake::default());
         fake.set_terms(Some(0.0), Some("$20 a month"));
         let setup = Setup {
@@ -236,6 +246,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "[client] url for rented hosts",
                 "[rentals.boat] key",
                 ANSWERS,
                 LEASE,
@@ -247,6 +258,25 @@ mod tests {
         for check in &checks {
             assert_eq!((&check.problem, &check.note), (&None, &None), "{check:?}");
         }
+    }
+
+    #[test]
+    fn rented_hosts_need_a_client_url_but_other_hosts_do_not() {
+        let mut setup = setup("rented-client-url");
+        setup.config.client.url = None;
+        let checks = setup.checks();
+        let check = checks
+            .iter()
+            .find(|check| check.name == "[client] url for rented hosts")
+            .unwrap();
+        assert!(check.problem.as_deref().unwrap().contains("[client] url"));
+        setup.config.hosts.clear();
+        assert!(
+            setup
+                .checks()
+                .iter()
+                .all(|check| check.name != "[client] url for rented hosts")
+        );
     }
 
     #[test]
