@@ -221,6 +221,38 @@ fn two_ticketless_questions() -> Store {
 }
 
 #[test]
+fn a_question_or_alert_about_a_ticket_of_the_repo_is_not_activity() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    let question = json!({
+        "topic": "widgets", "keep_list": false, "title": "Ship it?",
+        "context": ["A decision is needed."], "options": [
+            {"key": "A", "label": "Yes", "recommended": true}],
+        "recommendation": "Yes."
+    })
+    .to_string();
+    for (kind, body) in [
+        (crate::store::PostKind::Question, question),
+        (
+            crate::store::PostKind::Alert,
+            "The runner is full.".to_string(),
+        ),
+    ] {
+        store
+            .new_post(&crate::store::NewPost {
+                sender: ROLE.to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind,
+                ticket: Some(id),
+                reply_to: None,
+                body,
+            })
+            .unwrap();
+    }
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+}
+
+#[test]
 fn a_parked_ticket_in_a_quiet_repo_still_makes_its_note_due_beside_ticketless_questions() {
     let store = two_ticketless_questions();
     let parked = store

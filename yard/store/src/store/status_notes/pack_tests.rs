@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::store::testing::{execute, store, ticket};
-use crate::store::{Activating, DecisionKind};
+use crate::store::{Activating, DecisionKind, NewPost, PostKind};
 use crate::values::clock::fake::FakeClock;
 use crate::values::runner::JobKind;
 
@@ -690,4 +690,30 @@ fn a_long_pack_stays_in_its_limit_and_keeps_what_the_owner_is_owed() {
     for n in 0..121 {
         assert!(text.contains(&format!("Card {n} ")), "{n}");
     }
+}
+
+#[test]
+fn an_open_alert_to_the_owner_is_left_out_of_the_pack() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Parked card", &[]).id;
+    event(
+        &store,
+        id,
+        "parked",
+        json!({"step": "build", "reason": "ci_failed", "seen": "ci red", "logs": []}),
+    );
+    store
+        .new_post(&NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some(OWNER.to_string()),
+            kind: PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: "The runner is full.".to_string(),
+        })
+        .unwrap();
+    let (text, activation) = pack(&store);
+    settle(&store, activation);
+    assert!(text.contains("Parked card"), "{text}");
+    assert!(!text.contains("The runner is full."), "{text}");
 }
