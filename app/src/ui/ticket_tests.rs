@@ -630,6 +630,31 @@ pub(super) fn served(fake: &Fake, id: &str, edit: impl FnOnce(&mut Value)) {
 }
 
 #[test]
+fn rental_waits_explain_why_claimed_and_ready_tickets_wait() {
+    for (id, reason, cause, expected) in [
+        (
+            "t-47",
+            "host_waking",
+            "setup",
+            "Waiting for box to finish setup.",
+        ),
+        (
+            "t-51",
+            "host_spend",
+            "limit",
+            "Waiting for box: its monthly spending limit does not leave enough to run.",
+        ),
+    ] {
+        let fake = Arc::new(Fake::console());
+        served(&fake, id, |d| {
+            d["waiting"] = json!({"reason": reason, "cause": cause, "host": "box"})
+        });
+        let rt = opened(&fake, MAC, id);
+        assert!(shows(&rt, expected), "{:?}", texts(&rt));
+    }
+}
+
+#[test]
 fn a_blocked_unclaimed_ticket_reads_blocked_not_ready() {
     let fake = Arc::new(Fake::console());
     let rt = opened(&fake, MAC, "t-51");

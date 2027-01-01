@@ -9,6 +9,7 @@ use crate::ports::git::fake::FakeGit;
 use crate::ports::rental::Limits;
 use crate::ports::rental::fake::Fake;
 use crate::service::gate::tests::spec;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{routing, ticket};
 use crate::testing::TempDir;
 use crate::types::{CommitSha, Timestamp};

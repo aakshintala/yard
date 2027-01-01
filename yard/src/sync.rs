@@ -632,7 +632,14 @@ fn close_from_github(store: &Store, id: TicketId, found: &PolledIssue) -> Result
     // dispatcher's own list of requests still open counts.
     // Only the ticket's latest run counts: a ticket a sighting opened again
     // keeps the merge and the close of its earlier one.
-    let events = store.events(id)?;
+    let events = store.events_named(
+        id,
+        &[
+            crate::store::TICKET_REOPENED,
+            "merge.done",
+            "after_merge.issue_closed",
+        ],
+    )?;
     let current = events
         .iter()
         .rposition(|event| event.name == crate::store::TICKET_REOPENED)
@@ -672,23 +679,16 @@ fn close_how(store: &Store, id: TicketId) -> Result<IssueClose, SyncError> {
 
 /// The ticket merged.
 fn merged(store: &Store, id: TicketId) -> Result<bool, SyncError> {
-    Ok(store
-        .events(id)?
-        .iter()
-        .any(|event| event.name == "merge.done"))
+    Ok(store.last_event_named(id, "merge.done")?.is_some())
 }
 
 /// The resolution note of a closed ticket, as the close steps word it.
 fn resolution_note(store: &Store, id: TicketId, merged: bool) -> Result<String, SyncError> {
-    let done = store
-        .events(id)?
-        .into_iter()
-        .rev()
-        .find(|event| event.name == "merge.done");
-    let pr = done.as_ref().and_then(|event| event.payload["pr"].as_u64());
+    let done = store.last_event_named(id, "merge.done")?;
+    let pr = done.as_ref().and_then(|payload| payload["pr"].as_u64());
     let commit = done
         .as_ref()
-        .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
+        .and_then(|payload| payload["commit"].as_str().map(str::to_string));
     Ok(match (merged, pr, commit) {
         (false, _, _) => "Closed without a merge.".to_string(),
         (_, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
@@ -700,13 +700,10 @@ fn resolution_note(store: &Store, id: TicketId, merged: bool) -> Result<String, 
 /// Whether a ticket closed in the command's transaction (D-830-1) and its
 /// issue has not been noted yet.
 fn note_owed(store: &Store, id: TicketId) -> Result<bool, SyncError> {
-    let events = store.events(id)?;
-    let owed = events
-        .iter()
-        .rev()
-        .find(|event| event.name == "after_merge.done")
-        .is_some_and(|event| event.payload["note_owed"] == true);
-    Ok(owed && !events.iter().any(|event| event.name == "after_merge.noted"))
+    let owed = store
+        .last_event_named(id, "after_merge.done")?
+        .is_some_and(|payload| payload["note_owed"] == true);
+    Ok(owed && store.last_event_named(id, "after_merge.noted")?.is_none())
 }
 
 /// Note and close the issue of a ticket the command closed at once, as the
@@ -779,17 +776,15 @@ fn close_filed(
 /// The ticket was closed by `yard ticket return`.
 fn returned(store: &Store, id: TicketId) -> Result<bool, SyncError> {
     Ok(store
-        .events(id)?
-        .iter()
-        .any(|event| event.name == crate::store::TICKET_RETURNED))
+        .last_event_named(id, crate::store::TICKET_RETURNED)?
+        .is_some())
 }
 
 /// The ticket's issue was closed by its close steps.
 fn closed_issue(store: &Store, id: TicketId) -> Result<bool, SyncError> {
     Ok(store
-        .events(id)?
-        .iter()
-        .any(|event| event.name == "after_merge.issue_closed"))
+        .last_event_named(id, "after_merge.issue_closed")?
+        .is_some())
 }
 
 /// The archive row that keeps an issue's text yard wrote over: a comment

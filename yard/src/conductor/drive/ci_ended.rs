@@ -70,13 +70,7 @@ fn set_read(settings: &Settings<'_>, facts: &Facts, mut snapshot: PrSnapshot) ->
 fn record(store: &Store, ticket: &Ticket) -> Result<Facts, StoreError> {
     // Every push counts here, so the facts read only as far as the head
     // (`event_read::lenient_facts`) are not enough.
-    match store.facts(ticket.id) {
-        Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {
-            let rows = store.history(ticket.id)?;
-            Ok(Facts::fold(&crate::conductor::event_read::lenient(&rows)))
-        }
-        facts => facts,
-    }
+    crate::store::event_read::lenient_whole_facts(store, ticket.id)
 }
 
 /// Whether yard is in its CI wait for the ticket: not parked or held, and

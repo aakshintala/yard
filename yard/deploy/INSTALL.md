@@ -1206,7 +1206,7 @@ sudo python3 deploy/provision-role.py --role <name> --service-user yard-worker \
   --system <approved-fixed-brief.md>
 ```
 
-Add `--activation-check` with the command that checks a harness's tool, as a JSON list:
+Provisioning requires `--activation-check` with the command that checks a harness's tool, as a JSON list; without it the script refuses before creating the account because the role would otherwise be held:
 
 ```sh
   --activation-check '["/usr/bin/python3", "-I", "<checkout>/yard/eval/canary.py", "role"]'
@@ -1216,8 +1216,11 @@ The role's runner runs it in the role's account before the role starts on a new 
 Its program must be an absolute path, and that program and every absolute path in the list must exist, be root-owned and not be writable by others.
 The role's account must be able to read the checkout, and the check needs `cargo` on the runner's `PATH` and the role's own sign-in to the tool.
 It is written as `activation_check` under `[role.target]` in the runner's `.toml`.
-For an account provisioned without it, the administrator adds that line and restarts the runner.
-Until then a role placed there is held, and the reason says so.
+For an older account provisioned without it, the administrator adds that line and restarts the runner.
+Until then a role placed there is held, and the reason says so, unless `[jobs] activation_check = []` disables the version and pass requirement.
+On yardd's machine, for an activated role with a target machine mapping, yardd's startup and config-reload checks create `.activations/<role>` beside its charter and verify it is writable.
+`yard doctor` checks whether the directory can be made or written without creating it, even when run as root.
+A failure names the path; repair its permissions for yardd before starting or reloading.
 
 Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
 additional protected locations. Settings and fixed brief come from the trusted

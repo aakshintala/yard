@@ -250,6 +250,15 @@ impl Store {
         Ok((rows, head))
     }
 
+    /// Recheck the captured record inside the caller's write transaction.
+    pub fn recheck_workflow_snapshot(
+        &self,
+        ticket: TicketId,
+        before: &[EventRow],
+    ) -> Result<(), StoreError> {
+        self.check_workflow_snapshot(ticket, before, &self.events(ticket)?)
+    }
+
     pub fn check_workflow_snapshot(
         &self,
         ticket: TicketId,

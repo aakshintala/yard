@@ -400,10 +400,11 @@ pub struct UnparkArgs {
     /// parked step that the step's later jobs on this ticket run on, until
     /// it merges or closes (models.md, section 3). The effort is needed
     /// when the list holds the model at more than one. A later `--model`
-    /// replaces it.
+    /// replaces it. With `--ruling` or `--ruling-file` the ruling is
+    /// recorded as for any unpark, and the next job's brief carries it.
     #[arg(
         long,
-        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
+        conflicts_with_all = ["doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
     )]
     #[serde(default)]
     pub(crate) model: Option<String>,
@@ -785,6 +786,13 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) diagnose_first: bool,
+    /// The repo milestone it is filed in, set in the same write (order.md,
+    /// section 3). A name the repo does not have is refused, filing
+    /// nothing, and the command lists the repo's unfinished milestones.
+    /// Without it, a repo with milestones says the ticket has none.
+    #[arg(long)]
+    #[serde(default)]
+    pub(crate) milestone: Option<String>,
     /// A label to give it, free text such as `area:console`. Repeat for
     /// each.
     #[arg(long = "label")]

@@ -167,10 +167,11 @@ A decision post's `decision` is the first `D-<ticket>-<n>` its body names that t
 
 ### GET /api/status
 
-The payload also includes `github`: entries for `agents` and `reviewer`, each `{app, allowance, routes}`.
+The payload also includes `github`: entries for `agents` and `reviewer`, each `{app, account, allowance, routes}`, one per owner account seen in the last hour or with a current allowance.
+An App with no such account has one entry, with `account` null; rows logged before accounts were kept show only there.
 `allowance` is `{remaining, limit, reset}` with reset in Unix seconds, or null with no current figure.
-Only the newest complete installation-token `core` response supplies it, and it expires at reset.
-`routes` contains `{app, method, route, count, caller}` for the last hour, aggregated in SQL, largest count first (ties by app, method, route, caller).
+Only the account's newest complete installation-token `core` response supplies it, and it expires at reset.
+`routes` contains `{app, account, method, route, count, caller}` for the last hour, aggregated in SQL, largest count first (ties by app, account, method, route, caller).
 `caller` names the part of yard that requested it when known, otherwise null.
 Retries count; `gh-token` handout rows do not.
 The sibling `github_callers` and `github_tickets` arrays aggregate across apps and routes for the last hour, with `{name, charged, unchanged, unanswered}`: `charged` counts non-304 responses as a conservative proxy, `unchanged` counts 304s, and `unanswered` counts requests with no response.

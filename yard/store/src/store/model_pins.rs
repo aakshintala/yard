@@ -4,6 +4,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
+use super::decisions::{Decision, Ruled};
 use super::{EventRow, Store, StoreError, text};
 use crate::values::ids::TicketId;
 use crate::values::runner::JobKind;
@@ -51,6 +52,22 @@ impl Store {
             tx.commit()?;
         }
         Ok(row)
+    }
+
+    /// [`Store::unpark_to_model`] with a ruling (`yard unpark --model <m>
+    /// --ruling <text>`): the ruling is recorded as a decision the next
+    /// job's brief carries, as for any ruled unpark, and the same `unparked`
+    /// pins the entry `choose` takes. `check` and `choose` run first, inside
+    /// the transaction; when either refuses, nothing is written.
+    pub fn unpark_to_model_ruled(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        ruled: Ruled<'_>,
+        choose: impl FnOnce(&ParkReport) -> Result<(JobKind, String), String>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Decision, StoreError> {
+        self.unpark_ruled(ticket, by, ruled, false, check, Some(Box::new(choose)))
     }
 
     /// The entry the latest `yard unpark --model` on `ticket` pinned the

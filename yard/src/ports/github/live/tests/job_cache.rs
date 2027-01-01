@@ -24,7 +24,7 @@ fn successful_jobs_are_cached_but_missing_jobs_and_new_ids_are_read() {
     let other = LiveGitHub::new(
         live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
-        Box::new(|_| Ok(())),
+        Box::new(|_, _| Ok(())),
     )
     .with_cache(h.code_host.cache.clone());
     assert_eq!(first, other.job_run(REPO, 51).unwrap());

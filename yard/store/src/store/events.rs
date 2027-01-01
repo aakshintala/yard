@@ -404,13 +404,13 @@ impl Store {
     }
 
     /// A ticket's events, oldest first.
-    pub fn events(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
+    pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<EventRow>, StoreError> {
         self.history(ticket).map(Arc::unwrap_or_clone)
     }
 
     /// [`Store::events`], shared with the histories kept for a pass, so a
     /// reader that only looks does not copy them.
-    pub fn history(&self, ticket: TicketId) -> Result<Arc<Vec<EventRow>>, StoreError> {
+    pub(super) fn history(&self, ticket: TicketId) -> Result<Arc<Vec<EventRow>>, StoreError> {
         self.ticket(ticket)?;
         let kept = self
             .histories
@@ -489,6 +489,7 @@ impl Store {
         ticket: TicketId,
         seq: i64,
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.ticket(ticket)?;
         Ok(self.events_after(ticket, seq)?.0)
     }
 

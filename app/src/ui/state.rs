@@ -193,6 +193,9 @@ pub struct State {
     pub(super) app_measure: Option<std::rc::Rc<std::cell::RefCell<app_measure::Timing>>>,
     /// The figures of ordinary use, off in a measuring run and a `--data-dir` copy.
     pub(super) speed: Option<std::cell::RefCell<daily_speed::Tracker>>,
+    /// iOS observes confirmed frames without waking the app to access its state.
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) speed_frames: Option<std::rc::Rc<std::cell::RefCell<daily_speed::Frames>>>,
     /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
     pub(super) last: last::Last,
 }
@@ -265,6 +268,8 @@ impl State {
             #[cfg(target_os = "macos")]
             app_measure: None,
             speed: None,
+            #[cfg(any(target_os = "ios", test))]
+            speed_frames: None,
             last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),

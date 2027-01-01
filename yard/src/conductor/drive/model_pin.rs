@@ -167,8 +167,8 @@ pub(crate) fn parked_job(
         }
     };
     let row = store.ticket(ticket).map_err(|error| error.to_string())?;
-    let facts = crate::conductor::event_read::strict_facts(store, ticket)
-        .map_err(|error| error.to_string())?;
+    let facts =
+        crate::store::event_read::strict_facts(store, ticket).map_err(|error| error.to_string())?;
     let conflict = report.step == Step::MergeMain;
     let repair = repairs && !conflict;
     let author = super::author_name(job, repair, conflict);

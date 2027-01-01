@@ -38,7 +38,7 @@ fn repeated_routes_share_answers_and_log_the_wire_status() {
     let other = LiveGitHub::new(
         live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
-        Box::new(|_| Ok(())),
+        Box::new(|_, _| Ok(())),
     )
     .with_cache(h.code_host.cache.clone());
     let mut previous = None;

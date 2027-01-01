@@ -6,7 +6,7 @@ The pass over rented machines (`src/service/machines/pass.rs`) makes the machine
 A deploy leaves an asleep host out, and the host is updated once it wakes (section 3, "When it wakes").
 The dispatcher places tickets on a rented host as on any other once it is set up, and none on one that is leaving.
 `yard doctor` checks a rented setup (section 5), and INSTALL.md section 9, "A rented lane host", is the guide for a person.
-An asleep host, its cost and its limit are not shown in the console or app yet.
+The System API and app show rented-host state, spending and disk retention, using the stored count without contacting the rental service.
 The `Rental` port and fake cover check-machine operations and lane-host deletion; `PrivateNetwork`, its fake and the Tailscale adapter provide join keys, lookup and tag-checked removal, with shared redaction in `src/ports/redact.rs`.
 The boat.dev adapter implements confirmed deletion and the lane-host port operations.
 Check machines are built and off by default (Check machines, below).
@@ -788,7 +788,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 9 | **Built:** asleep hosts are left out of deploys and rollbacks, the deploy's record lists them, and one that wakes on another build is updated before it takes work | 6 | `src/service/deploy/checks.rs`, `src/service/deploy/run.rs`, `src/service/deploy/helpers.rs`, `src/service/workers/register.rs`, `docs/design/worker.md` |
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
-| 12 | **Not built:** show an asleep host, its cost and limit in the console and app | 7 | `docs/design/console-api.md` first, which names the files |
+| 12 | **Built:** show rented-host state, cost, limit and disk retention in the System API and app; explain rental waits | 7 | `docs/design/console-api.md`, `src/service/console/system.rs`, `app/src/ui/system_machines.rs` |
 | 13 | **Not done:** with a real account, rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete; the guide, doctor's checks and one test of all of it with the fakes are built (`src/cli/doctor/rented.rs`, `src/service/machines/setting_up_tests.rs`) | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 
 Adding another service later is ticket 11 again, plus its row in section 6.

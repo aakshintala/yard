@@ -131,30 +131,15 @@ pub fn adopt(
 /// not there to read is folded from the history, whose bad event is named.
 fn parked_state(store: &Store, ticket: TicketId) -> Result<(i64, Facts), ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
-    match store.kept(ticket) {
-        Ok(kept) => {
-            head_moved_park(ticket, kept.record.as_ref()).map_err(refused)?;
-            if let Ok(state) = kept.state {
-                return Ok((kept.seq, state.facts));
-            }
-        }
-        Err(StoreError::StateNotReady { .. }) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let rows = store.events(ticket)?;
-    head_moved_park(ticket, crate::store::last_record(&rows)).map_err(refused)?;
-    let events = rows
-        .iter()
-        .map(|row| {
-            Event::from_row(row).map_err(|source| ConductorError::BadEvent {
-                seq: row.seq,
-                name: row.name.clone(),
-                source,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let last = rows.last().map_or(0, |row| row.seq);
-    Ok((last, Facts::fold(&events)))
+    let kept = crate::store::event_read::adoption_state(store, ticket)?;
+    head_moved_park(ticket, kept.record.as_ref()).map_err(refused)?;
+    let state = kept.state.map_err(|error| match error {
+        StoreError::BadEvent {
+            seq, name, source, ..
+        } => ConductorError::BadEvent { seq, name, source },
+        error => error.into(),
+    })?;
+    Ok((kept.seq, state.facts))
 }
 
 /// Whether `last`, the record's last row past any `park.moved`, is a

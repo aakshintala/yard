@@ -2240,6 +2240,19 @@ fn a_failed_post_lookup_is_a_server_error_not_a_bad_request() {
     let db = StoreError::from(rusqlite::Error::InvalidQuery);
     let error = in_root(Err(db), 1).unwrap_err();
     assert_eq!(super::super::writes::Refusal::from(error).status, 500);
+    for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_LOCKED] {
+        let error = StoreError::from(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ));
+        let refusal = super::super::writes::Refusal::from(error);
+        assert_eq!(refusal.status, 503);
+        assert_eq!(refusal.error, "busy");
+        assert_eq!(
+            refusal.detail,
+            Some(json!("Yard is busy. Please try again."))
+        );
+    }
 }
 
 /// The design's card (console-cards.md, Example).

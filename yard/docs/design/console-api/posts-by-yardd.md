@@ -84,11 +84,11 @@ It asks for work from the role that looks after the app, so it is a post, unlike
 ### Alerts a role acts on
 
 A separate low-allowance warning goes through `alert_once` to every name of `[alerts] github` (default the chief), not through outage wait conditions or the six fault cards below.
-A dispatcher tick sends it strictly below a fifth of an App's current installation `core` limit.
-It names the App, remaining of limit, reset date and time in the owner's zone and the three largest method/routes in the last hour.
-Its persistent App/window key is included in its body, so restarts and further low responses do not repeat it.
-Nearby resets (within ten minutes) use the earliest logged matching installation `core` row's reset as the window, rather than rounding across a boundary.
-Each App and next hourly window alert independently; expired figures, other resources, App-signed answers and legacy nulls raise none.
+A dispatcher tick sends it strictly below a fifth of an App's current installation `core` limit in one GitHub account, as GitHub gives each account its own.
+It names the App, the account, remaining of limit, reset date and time in the owner's zone and that account's three largest method/routes in the last hour.
+Its persistent key of App, account and window is included in its body, so restarts and further low responses do not repeat it.
+Nearby resets (within ten minutes) use the account's earliest logged matching installation `core` row's reset as the window, rather than rounding across a boundary.
+Each App, account and next hourly window alert independently; expired figures, other resources, App-signed answers, legacy nulls and rows with no account raise none.
 This warning holds no ticket and changes no request scheduling.
 
 Six cards describe faults a role repairs.

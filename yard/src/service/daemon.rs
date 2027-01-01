@@ -242,10 +242,21 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
 }
 
 pub(super) fn check_install(config: &Config) -> Result<(), ServiceError> {
-    match crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config)) {
-        Some(failures) => Err(ServiceError::Install(failures)),
-        None => Ok(()),
+    if let Some(failures) = crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config))
+    {
+        return Err(ServiceError::Install(failures));
     }
+    // Unlike doctor, this runs as yardd on startup and reload, so the
+    // directories are created by the account that will write into them.
+    for (name, dir) in crate::cli::doctor::placed_activation_dirs(config) {
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            ServiceError::Install(format!(
+                "role {name} .activations: {}: {error}",
+                dir.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 /// The build cap the config gives `host`, before any set in the store.

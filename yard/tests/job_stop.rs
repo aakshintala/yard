@@ -3,6 +3,7 @@
 
 use crate::hermetic;
 use crate::team;
+use yard::store::testing::TicketEvents;
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;

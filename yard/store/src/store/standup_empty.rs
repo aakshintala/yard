@@ -107,9 +107,11 @@ impl Store {
                     OR a.subject_id IN (SELECT 'R-' || batch FROM reminder_batch_members WHERE commitment = ?2)
                     OR a.subject_id IN (SELECT 'S-' || batch FROM role_batch_members
                        WHERE launched = 1 AND kind = 'reminder' AND item = ?2)
-                    OR EXISTS (SELECT 1 FROM posts p WHERE
-                       ('F-' || p.id = a.subject_id OR p.id IN (SELECT item FROM role_batch_members
-                           WHERE 'S-' || batch = a.subject_id AND launched = 1 AND kind = 'fire'))
+                    OR EXISTS (SELECT 1 FROM posts p WHERE p.id IN (
+                       SELECT CAST(substr(a.subject_id, 3) AS INTEGER)
+                       WHERE a.subject_id = 'F-' || CAST(substr(a.subject_id, 3) AS INTEGER)
+                       UNION ALL SELECT item FROM role_batch_members
+                       WHERE 'S-' || batch = a.subject_id AND launched = 1 AND kind = 'fire')
                        AND p.body LIKE '%\n\nC-' || ?2 || ': %'))
                  ORDER BY a.ended_at DESC, a.id DESC LIMIT 3"
             ))?;
@@ -149,9 +151,11 @@ impl Store {
                 (SELECT commitment FROM reminder_batch_members WHERE 'R-' || batch = ?2)
              OR c.id IN (SELECT item FROM role_batch_members
                 WHERE 'S-' || batch = ?2 AND launched = 1 AND kind = 'reminder')
-             OR EXISTS (SELECT 1 FROM posts p WHERE
-                (('F-' || p.id = ?2) OR p.id IN (SELECT item FROM role_batch_members
-                    WHERE 'S-' || batch = ?2 AND launched = 1 AND kind = 'fire'))
+             OR EXISTS (SELECT 1 FROM posts p WHERE p.id IN (
+                SELECT CAST(substr(?2, 3) AS INTEGER)
+                WHERE ?2 = 'F-' || CAST(substr(?2, 3) AS INTEGER)
+                UNION ALL SELECT item FROM role_batch_members
+                WHERE 'S-' || batch = ?2 AND launched = 1 AND kind = 'fire')
                 AND p.body LIKE '%\n\nC-' || c.id || ': %')) ORDER BY c.id",
         )?;
         Ok(stmt

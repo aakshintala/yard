@@ -58,7 +58,7 @@ mod watch;
 
 use super::*;
 use crate::ports::PortError;
-use crate::store::testing::{new_ticket, ticket};
+use crate::store::testing::{TicketEvents, new_ticket, ticket};
 use crate::testing::TempDir;
 use error_counts::reasons;
 use host_fit::{Gap, two_hosts};
@@ -83,21 +83,24 @@ fn github_low_allowance_tick_routes_to_configured_roles() {
     .unwrap();
     let store = Store::open(&config.database, clock).unwrap();
     store
-        .record_github_call(&crate::store::GithubCall {
-            app: "agents".into(),
-            method: "GET".into(),
-            route: "/a".into(),
-            status: Some(200),
-            remaining: Some(999),
-            rate_limit: Some(5000),
-            rate_reset: Some(3600),
-            rate_resource: Some("core".into()),
-            installation_token: Some(true),
-            ticket: None,
-            actor: None,
-            outcome: None,
-            caller: None,
-        })
+        .record_github_call_for_account(
+            &crate::store::GithubCall {
+                app: "agents".into(),
+                method: "GET".into(),
+                route: "/a".into(),
+                status: Some(200),
+                remaining: Some(999),
+                rate_limit: Some(5000),
+                rate_reset: Some(3600),
+                rate_resource: Some("core".into()),
+                installation_token: Some(true),
+                ticket: None,
+                actor: None,
+                outcome: None,
+                caller: None,
+            },
+            Some("example"),
+        )
         .unwrap();
     dispatcher.tick().unwrap();
     dispatcher.tick().unwrap();

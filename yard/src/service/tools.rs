@@ -674,6 +674,7 @@ fn output(value: serde_json::Value, text: String) -> crate::cli::Output {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::testing::TicketEvents;
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Mutex;

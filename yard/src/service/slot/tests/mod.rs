@@ -9,6 +9,7 @@ use super::*;
 use crate::ports::job_runner::JobKind;
 use crate::service::gate::HoldLedger;
 use crate::store::SlotHold;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{store, ticket};
 use std::sync::{Arc, Mutex};
 

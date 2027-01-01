@@ -1,6 +1,7 @@
 //! t-888: a stop reads a dead supervisor.
 
 use super::*;
+use crate::store::testing::TicketEvents;
 
 #[test]
 fn restart_reaps_a_dead_supervisor_with_its_lock_present() {

@@ -782,7 +782,7 @@ fn park(
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error. It
     // is logged and counted, and left out.
-    let facts = crate::conductor::event_read::lenient_facts(store, id)?;
+    let facts = crate::store::event_read::lenient_facts(store, id)?;
     let step = match place(Shape::from(&ticket), &facts, None).position {
         Position::Run(step) | Position::Wait { step, .. } => step,
         Position::Park(report) => report.step,
