@@ -2,8 +2,8 @@
 
 use super::*;
 
-#[test]
-fn spend_page_sample_renders_at_requested_widths() {
+/// The page `yard/briefs/spend-page.md` gives a role to publish, with made-up figures.
+fn spend_sample() -> String {
     let brief = include_str!("../../../../../yard/briefs/spend-page.md");
     let json = brief
         .split("```json\n")
@@ -49,7 +49,74 @@ fn spend_page_sample_renders_at_requested_widths() {
             ["Today", "Third model", "role runs", 3, 0]
         ]
     }});
-    let page = page.to_string();
+    page.to_string()
+}
+
+/// A table that groups by the wrong column shows the owner models as kinds of work, each with a wrong sum.
+#[test]
+fn the_spend_page_shows_and_filters_days_models_and_kinds_of_work() {
+    let mut rt = drawn(&spend_sample(), (PHONE.0, 2000.0), false);
+    let part = |rt: &Runtime<Shown>, from: &str, to: &str| {
+        let all = texts(rt).replace('\n', " ");
+        let (_, after) = all
+            .split_once(from)
+            .unwrap_or_else(|| panic!("no {from} in {all}"));
+        let (part, _) = after
+            .split_once(to)
+            .unwrap_or_else(|| panic!("no {to} in {all}"));
+        part.trim().to_string()
+    };
+    let days = |rt: &Runtime<Shown>| part(rt, "Spend each day", "By model");
+    let models = |rt: &Runtime<Shown>| part(rt, "By model", "By kind of work");
+    let work = |rt: &Runtime<Shown>| part(rt, "By kind of work", "Subscription quota left");
+
+    let all_days = "Thu 24 $123 Fri 25 $0 Sat 26 $88 Sun 27 $154 Mon 28 $259 Tue 29 $133 Wed 30 $178 Today $19";
+    let all_models =
+        "Model Spend No cost Example model $641 0 Another model $233 3 Third model $80 1";
+    let all_work = "Work Spend No cost build $614 0 review $233 3 role runs $80 1 diagnose $27 0";
+    assert_eq!(days(&rt), all_days);
+    assert_eq!(models(&rt), all_models);
+    assert_eq!(work(&rt), all_work);
+
+    // Monday: the bars stay whole and both tables are cut to it.
+    tap(&mut rt, "page.1.mark.4");
+    assert_eq!(days(&rt), all_days);
+    assert_eq!(
+        models(&rt),
+        "Mon 28 Model Spend No cost Example model $210 0 Another model $49 0"
+    );
+    assert_eq!(
+        work(&rt),
+        "Mon 28 Work Spend No cost build $210 0 review $49 0"
+    );
+    tap(&mut rt, "page.show-all");
+
+    // A model: its own table stays whole.
+    tap(&mut rt, "page.3.row.1");
+    assert_eq!(
+        days(&rt),
+        "Another model Thu 24 $31 Fri 25 $0 Sat 26 $0 Sun 27 $154 Mon 28 $49 Tue 29 $0 Wed 30 $0 Today $0"
+    );
+    assert_eq!(models(&rt), all_models);
+    assert_eq!(work(&rt), "Another model Work Spend No cost review $233 3");
+    tap(&mut rt, "page.show-all");
+
+    // A kind of work only part of one model's spend went on.
+    tap(&mut rt, "page.5.row.3");
+    assert_eq!(
+        days(&rt),
+        "diagnose Thu 24 $0 Fri 25 $0 Sat 26 $27 Sun 27 $0 Mon 28 $0 Tue 29 $0 Wed 30 $0 Today $0"
+    );
+    assert_eq!(
+        models(&rt),
+        "diagnose Model Spend No cost Example model $27 0"
+    );
+    assert_eq!(work(&rt), all_work);
+}
+
+#[test]
+fn spend_page_sample_renders_at_requested_widths() {
+    let page = spend_sample();
     for (name, size, dark, held) in [
         ("1440-light", (1440.0, 2000.0), false, false),
         ("1018-light", (1018.0, 2000.0), false, false),
