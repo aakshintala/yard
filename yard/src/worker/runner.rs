@@ -52,6 +52,7 @@ mod relay;
 mod remove;
 mod role;
 mod tool;
+mod tool_check;
 mod tools;
 mod watch;
 
@@ -165,7 +166,7 @@ const HANGUP_EVENT: libc::c_short = 0;
 pub struct Runner {
     pub(crate) config: WorkerConfig,
     peers: Mutex<Vec<Arc<Peer>>>,
-    relays: Mutex<std::collections::HashMap<String, PathBuf>>,
+    relays: Mutex<std::collections::HashMap<String, relay::Open>>,
     /// Calls that reached a ticket lock, and calls that have run under one and
     /// let it go. The gap between them is the calls queued on a lock.
     pub(crate) queued: AtomicU64,
@@ -187,6 +188,21 @@ pub struct Runner {
 pub(crate) enum Answer {
     Started(String),
     Value(serde_json::Value),
+}
+
+/// Write everything the host holds in memory to its disk.
+#[cfg(not(test))]
+fn flush_disk(_state: &Path) {
+    // SAFETY: sync takes nothing and cannot fail. On Linux it returns once
+    // the disk has everything.
+    unsafe { libc::sync() };
+}
+
+/// A test's flush leaves a mark in `state`: a real one waits for every write
+/// of the machine the tests share.
+#[cfg(test)]
+fn flush_disk(state: &Path) {
+    fs::write(state.join("flushed"), "").unwrap();
 }
 
 impl Runner {
@@ -258,6 +274,7 @@ impl Runner {
     pub(crate) fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
         self.adopt_unmarked_checks();
         self.watch_unfinished();
+        self.watch_tool_checks();
         for stream in listener.incoming() {
             let stream = stream?;
             if self.stopping.load(Ordering::SeqCst) {
@@ -449,16 +466,33 @@ impl Runner {
                     .map_err(|e| failed(e.to_string())),
             ),
             Message::Cargo { id, repos } => (id, self.cargo(&repos)),
+            Message::ToolCheck {
+                id,
+                harness,
+                program,
+                version,
+                run,
+            } => (
+                id,
+                self.tool_check(&tool_check::Ask {
+                    harness,
+                    program,
+                    version,
+                    run,
+                }),
+            ),
             Message::Tool {
                 id,
                 harness,
                 program,
-            } => (
-                id,
-                serde_json::to_value(tool::probe(&harness, &program, &self.config.path))
+                models,
+            } => {
+                let report = tool::probe(&harness, &program, &self.config.path, &models);
+                let answer = serde_json::to_value(report)
                     .map(Answer::Value)
-                    .map_err(|e| failed(e.to_string())),
-            ),
+                    .map_err(|e| failed(e.to_string()));
+                (id, answer)
+            }
             Message::Build { id } => (
                 id,
                 Ok(Answer::Value(serde_json::json!(super::protocol::BUILD))),
@@ -543,6 +577,11 @@ impl Runner {
                     |repo: &str, slot: u32| held.iter().any(|(r, s)| r == repo && *s == slot);
                 let removed = slots::sweep_over_cap(&self.config.worktrees, &caps, &held);
                 serde_json::to_value(removed)
+            }
+            super::protocol::CacheCall::Settle => {
+                LiveJobRunner::new(self.config.live()).stop_sccache();
+                flush_disk(&self.config.state);
+                serde_json::to_value(())
             }
             super::protocol::CacheCall::Expire {
                 repo,
@@ -996,13 +1035,15 @@ impl Runner {
                 own_uid_sends: !self.confined && self.config.role.is_none(),
                 ..self.config.live()
             };
-            if let Some(path) = self
-                .relays
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(key)
+            // The relay's socket, even while a lost link has it closed: it is
+            // opened again at the same path (role-machines.md section 3).
+            if self
+                .config
+                .role
+                .as_ref()
+                .is_some_and(|role| role.target.is_some())
             {
-                config.url = Some(format!("unix://{}", path.display()));
+                config.url = Some(self.relay_url(key));
             }
             let config = match &order.check {
                 Some(check) => config.with_check(check),

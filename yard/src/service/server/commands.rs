@@ -1,5 +1,6 @@
 //! The `Server` commands that run on the store, the lanes or the config.
 
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use serde_json::json;
@@ -20,6 +21,19 @@ use crate::types::TicketId;
 
 use super::checks::resume_line;
 use super::*;
+
+fn pinned_ticket(
+    store: &Store,
+    ticket: TicketId,
+    config: &crate::config::Config,
+) -> Result<Option<String>, StoreError> {
+    if let Some(host) = store.placed_on(ticket)? {
+        return Ok(Some(host));
+    }
+    Ok(store
+        .last_event_named(ticket, "claim.done")?
+        .map(|_| config.service.host.clone()))
+}
 
 impl Server {
     /// `yard export` and `ticket return`: written through the box's clone
@@ -167,7 +181,11 @@ impl Server {
                 // The park's recorded command names the commits a
                 // push would send; for any other command there
                 // are none to read.
-                let events = store.events(*ticket)?;
+                let events = store.newest_named(
+                    *ticket,
+                    &["parked", "unparked", "close.requested"],
+                    i64::MAX,
+                )?;
                 let read_for = crate::store::open_denied_park(&events);
                 let source = read_for.and_then(|(_, command)| crate::store::pushed_source(command));
                 let pushed = match source {
@@ -266,8 +284,9 @@ impl Server {
         // one it is placed on, else `[service] host`.
         let on = match asked {
             Some(asked) => asked.clone(),
-            None => dispatcher::pinned(&store.events(*ticket)?, &self.config.get())
-                .unwrap_or_else(|| host.clone()),
+            None => {
+                pinned_ticket(&store, *ticket, &self.config.get())?.unwrap_or_else(|| host.clone())
+            }
         };
         if as_holder
             .as_ref()
@@ -1088,11 +1107,42 @@ impl Server {
         let dir = job_dir.join("outputs");
         let (manifest_bytes, local) = match std::fs::read(dir.join("outputs.json")) {
             Ok(bytes) => (bytes, false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
-                std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
-                    .map_err(|e| CliError::Service(format!("helper output manifest: {e}")))?,
-                true,
-            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+                {
+                    Ok(bytes) => (bytes, true),
+                    // No manifest is written until the job ends. Once it has
+                    // ended and none is left, the outputs were either never
+                    // kept or removed by retention, and this cannot tell which.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if helper.state.is_none() {
+                            return Err(CliError::Service(format!(
+                                "helper job {job} is still running: its outputs are listed \
+                                 once it ends; `yard job wait {job}` waits for it, then \
+                                 `yard job output {job}` lists them"
+                            )));
+                        }
+                        if let Some(name) = file {
+                            return Err(CliError::Service(format!(
+                                "no kept output named {name:?}"
+                            )));
+                        }
+                        return Ok(Output {
+                            value: serde_json::to_value(Manifest::default())?,
+                            text: format!(
+                                "helper job {job} ended and its outputs are not available: \
+                                 none were kept, or they were removed after output_keep_days"
+                            ),
+                            code: 0,
+                            raw: false,
+                            notes: Vec::new(),
+                        });
+                    }
+                    Err(e) => {
+                        return Err(CliError::Service(format!("helper output manifest: {e}")));
+                    }
+                }
+            }
             Err(e) => return Err(CliError::Service(format!("helper output manifest: {e}"))),
         };
         let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
@@ -1121,9 +1171,15 @@ impl Server {
         for entry in &manifest.skipped {
             lines.push(format!("{}\t{}", entry.name, entry.reason));
         }
+        // An opted-in helper that produced no files writes an empty manifest.
+        let text = if lines.is_empty() {
+            format!("helper job {job} ended and kept no outputs")
+        } else {
+            lines.join("\n")
+        };
         Ok(Output {
             value: serde_json::to_value(&manifest)?,
-            text: lines.join("\n"),
+            text,
             code: 0,
             raw: false,
             notes: Vec::new(),
@@ -1255,6 +1311,27 @@ impl Server {
             raw: false,
             notes,
         })
+    }
+
+    pub(super) fn rented_host(
+        &self,
+        command: &crate::cli::HostCommand,
+    ) -> Result<Output, CliError> {
+        use super::super::machines::asks::{Asks, READY};
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        Asks {
+            store: &store,
+            config: &config,
+            rental: &|name| {
+                super::super::rental_for(&config, name)
+                    .map(|boat| Arc::new(boat) as Arc<dyn crate::ports::rental::Rental>)
+            },
+            worktree: &|ticket| self.lanes.worktree_state(ticket),
+            now: self.clock.now().0,
+            ready: READY,
+        }
+        .run(command)
     }
 
     pub(super) fn host_forget(&self, command: &Command) -> Result<Output, CliError> {
@@ -1430,8 +1507,7 @@ impl Server {
             if let Some(why) = self.host_mark_refusal(host, &ticket) {
                 return Err(CliError::Service(format!("{id} not marked: {why}")));
             }
-            moving = dispatcher::pinned(&store.events(id)?, &self.config.get())
-                .filter(|placed| placed != host);
+            moving = pinned_ticket(&store, id, &self.config.get())?.filter(|placed| placed != host);
         }
         let (row, text) = match (host, moving) {
             (Some(host), Some(from)) => {
@@ -1501,9 +1577,9 @@ impl Server {
             store.set_host_mark(id, Some(host), by)?;
             Ok::<_, CliError>(store.ticket(id)?)
         })?;
-        let text = crate::cli::ticket_line(&ticket);
+        let (value, text) = crate::cli::filed_output(store, &ticket)?;
         Ok(Output {
-            value: serde_json::to_value(&ticket).map_err(StoreError::from)?,
+            value,
             text,
             code: 0,
             raw: false,
@@ -1672,9 +1748,15 @@ impl Server {
         let (mut value, mut text) =
             super::status_history::status_history(&self.config.get(), &self.clock)?;
         let (requests, request_text) = self.shared.requests.snapshot();
+        let since = requests["since"].clone();
         value["requests"] = requests;
         text.push('\n');
         text.push_str(&request_text);
+        let (mut cpu, cpu_text) = self.shared.work.cpu_snapshot(crate::cpu_time::own);
+        cpu["since"] = since;
+        value["work_cpu"] = cpu;
+        text.push('\n');
+        text.push_str(&cpu_text);
         Ok(Output {
             value,
             text,

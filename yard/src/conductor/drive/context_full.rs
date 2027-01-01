@@ -69,7 +69,7 @@ impl Conductor<'_> {
         if !writes_code(kind) {
             return Ok(None);
         }
-        let events = self.events(ticket)?;
+        let events = self.events_named(ticket, &[UNPARKED, "job.retried"])?;
         let since = events
             .iter()
             .rposition(|event| matches!(event, Event::Unparked { .. }))

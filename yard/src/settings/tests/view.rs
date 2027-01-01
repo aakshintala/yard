@@ -45,6 +45,23 @@ fn table_keys(file: &Config) -> BTreeSet<String> {
                             .map(|(role, _)| format!("roles.{role}.model")),
                     );
                 }
+                "roles.<name>.skills" if file.skills.is_some() => {
+                    keys.extend(
+                        file.roles
+                            .iter()
+                            .flatten()
+                            .map(|(role, _)| format!("roles.{role}.skills")),
+                    );
+                }
+                "pipeline.<name>.<node>.skills" if file.skills.is_some() => {
+                    keys.extend(
+                        Key::all(file)
+                            .into_iter()
+                            .filter(|key| key.name.starts_with("pipeline."))
+                            .map(|key| key.name),
+                    );
+                }
+                "roles.<name>.skills" | "pipeline.<name>.<node>.skills" => {}
                 key if key.starts_with("repos.<name>.") => {
                     let field = key.strip_prefix("repos.<name>.").unwrap();
                     keys.extend(
@@ -86,6 +103,7 @@ fn every_operating_key_names_its_input_with_its_bound() {
             "service.lane_wait_move_secs",
             json!({"kind": "int", "min": 300, "max": 86_400, "unit": "seconds", "off": true}),
         ),
+        ("service.pages", Value::Null),
         ("limits.pass_errors", int(1, Some(20), "count")),
         ("limits.no_progress", int(2, Some(20), "count")),
         ("limits.merge_refusals", int(1, Some(50), "count")),
@@ -172,7 +190,7 @@ fn every_operating_key_names_its_input_with_its_bound() {
     for name in &groups {
         want.push((name, int(0, None, "hours")));
     }
-    // A list of milestone names and a subject template have no control:
+    // A list of milestone names, a subject template and a switch have no control:
     // `yard set` changes them.
     let names: Vec<String> = with
         .repos
@@ -195,7 +213,10 @@ fn every_operating_key_names_its_input_with_its_bound() {
         };
         // The table's keys, each with its input.
         let table = table_keys(file);
-        for name in table.iter().filter(|name| !names.contains(name)) {
+        for name in table
+            .iter()
+            .filter(|name| !names.contains(name) && *name != "service.pages")
+        {
             assert!(input(name)["kind"].is_string(), "{name}");
         }
         for (name, expected) in &want {
@@ -226,7 +247,9 @@ fn every_operating_key_names_its_input_with_its_bound() {
                 table.contains(name) || name.starts_with("models."),
                 "{name} is read but not in settings.md's table"
             );
-            let has_input = row["input"]["kind"].is_string() || name.ends_with(".share_milestones");
+            let has_input = row["input"]["kind"].is_string()
+                || name.ends_with(".share_milestones")
+                || name == "service.pages";
             assert!(has_input || names.iter().any(|n| n == name), "{name}");
         }
     }
@@ -265,7 +288,7 @@ fn every_operating_key_names_its_input_with_its_bound() {
         let has_input =
             input["kind"].is_string() || no_control.iter().any(|field| key.name.ends_with(field));
         assert!(
-            has_input || names.contains(&key.name.as_str()),
+            has_input || names.contains(&key.name.as_str()) || key.name == "service.pages",
             "{}: {input}",
             key.name
         );
@@ -296,7 +319,9 @@ fn the_total_files_input_starts_at_the_largest_file_in_force() {
     let no_control = NO_CONTROL;
     assert!(rows.iter().all(|row| {
         let key = row["key"].as_str().unwrap();
-        row["input"]["kind"].is_string() || no_control.iter().any(|end| key.ends_with(end))
+        key == "service.pages"
+            || row["input"]["kind"].is_string()
+            || no_control.iter().any(|end| key.ends_with(end))
     }));
 }
 
@@ -349,6 +374,7 @@ fn the_keys_settings_md_lists_are_set_within_their_bounds_and_shown() {
             &["1", "299", "86401", "-1"],
             "1800",
         ),
+        ("service.pages", &["true", "false"], &["0"], "true"),
         (
             "console.yardd_replies_to",
             &["\"flywheel\"", "\"surveyor\""],

@@ -14,11 +14,11 @@ use serde_json::Value;
 
 use super::{
     Answer, Form, answer_of, cancel_note, cards, date_field, edits, flip, moment_field, note_edits,
-    number, open_note, owed, press_button, set_value, value_of,
+    number, open_note, press_button, set_value, value_of, waits_on_owner,
 };
 use crate::client::thread::{self as client, Field, FormCard, Post, Question, QuestionOption};
 use crate::ui::icons::TARGET;
-use crate::ui::thread::Thread;
+use crate::ui::thread::{Thread, pages};
 use crate::ui::{State, home};
 
 /// A card's prose. A list the role wrote has its markers in the text's colour, outside its
@@ -403,9 +403,10 @@ pub(crate) fn question(
             flip(|c| &mut c.unfolded, id, p.id),
         ));
     }
-    let latest = owed(thread) == Some(p.id);
+    // Each question that waits is answered on its own card, however many the thread holds.
+    let waits = waits_on_owner(thread, p);
     let look = Look {
-        live: latest && form.is_none(),
+        live: waits && form.is_none(),
         form: form.is_some(),
         pad: if phone { 16.0 } else { 20.0 },
         phone,
@@ -420,9 +421,15 @@ pub(crate) fn question(
                 .w_full(),
         ),
     );
+    let page = pages::take(p);
     for (i, c) in q.context.iter().enumerate() {
-        head = head.child(md(c, format!("ctx-{}-{i}", p.id), k));
+        // The page's plain form is the last entry, left out while the page itself is drawn.
+        let plain = i + 1 == q.context.len() && p.page_text.as_ref() == Some(c);
+        if page.is_none() || !plain {
+            head = head.child(md(c, format!("ctx-{}-{i}", p.id), k));
+        }
     }
+    head = head.children(page);
     let mut parts = vec![head];
     for o in &q.options {
         parts.push(option(t, p, q, o, a.as_ref(), look, k));
@@ -511,12 +518,12 @@ pub(crate) fn question(
         }
         parts.push(last);
     }
-    let edge = if latest {
+    let edge = if waits {
         k.c.warning.fg
     } else {
         k.c.border_muted
     };
-    let mut out = frame(format!("question-{}", p.id), latest, k)
+    let mut out = frame(format!("question-{}", p.id), waits, k)
         .padding(0.0)
         .gap(0.0)
         .clip_rounded(8.0);
@@ -679,6 +686,9 @@ fn form_card(
     let (id, post) = (t.id, p.id);
     let mut out = col().key(format!("form-{post}")).w_full().gap(10.0);
     for f in &card.fields {
+        if !form.visible(&card, f) {
+            continue;
+        }
         let touch_kit;
         let field_kit = if phone && matches!(f, Field::Date { .. }) {
             touch_kit = k.with_touch_controls(true);
@@ -687,6 +697,10 @@ fn form_card(
             k
         };
         out = out.child(field(f, form, on, id, post, field_kit));
+        if on && let Some(error) = form.rule_error(f) {
+            out = out
+                .child(line(error, k).key(format!("field-error-{post}-{}", f.named().unwrap().0)));
+        }
     }
     let mut buttons = row().w_full().gap(8.0).flex_wrap();
     for b in &card.buttons {

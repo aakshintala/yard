@@ -361,6 +361,32 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
     );
 }
 
+/// Two questions asked in one thread each notify, at once, and each names
+/// its own question beside the thread, so neither replaces the other.
+#[test]
+fn each_question_in_a_thread_has_its_own_notification() {
+    let (mut bench, _, _) = app_bench("apns-inside", 0o600);
+    bench.app(TOKEN, "production");
+    let root = bench.post(
+        "surveyor",
+        "surveyor",
+        PostKind::Post,
+        None,
+        "The docs plan.",
+    );
+    let ask = |text| bench.post("surveyor", OWNER, PostKind::Question, Some(root), text);
+    let asked = [ask("Ship the docs?"), ask("Drop the old guide?")];
+    let got = bench.tick();
+    let named: Vec<Value> = got
+        .iter()
+        .map(|got| payload(got)["question"].clone())
+        .collect();
+    assert_eq!(named, asked.map(|id| json!(id.to_string())));
+    for got in &got {
+        assert_eq!(payload(got)["thread"], json!(root.to_string()));
+    }
+}
+
 /// A device registered at development signing is sent through Apple's
 /// sandbox host; a host not in `push_hosts` is not called.
 #[test]

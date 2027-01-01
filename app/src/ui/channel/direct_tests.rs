@@ -600,7 +600,7 @@ fn a_post_that_arrives_at_the_foot_is_marked_seen_when_drawn_and_never_counted_u
         // Opened with its post unread, the count drops once `seen` answers: not on Home's next
         // read, which is `home::EVERY` on.
         until(&mut rt, |_| seen_writes(&fake).last() == Some(&last));
-        until(&mut rt, |st| !home::reading(st) && telling_done(st));
+        until(&mut rt, |st| home_settled(st) && telling_done(st));
         assert_eq!(
             drawn_unread(&mut rt),
             Some(0),
@@ -706,11 +706,11 @@ fn a_new_unread_post_shows_in_the_count_while_the_owner_reads_further_up() {
         rt.wheel(PHONE.0 - 195.0, 400.0, 400.0);
         rt.frame(1.0 / 60.0);
     }
-    until(&mut rt, |st| !home::reading(st));
+    until(&mut rt, home_settled);
     // yardd counts the new post unread, and the owner is not at the foot: the count goes up.
     fake.serve("/api/nav", nav_unread(1));
     arrives(&mut rt, &fake, &many);
-    until(&mut rt, |st| !home::reading(st));
+    until(&mut rt, home_settled);
     assert_eq!(drawn_unread(&mut rt), Some(1));
 }
 

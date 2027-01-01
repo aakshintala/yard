@@ -155,7 +155,7 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
             Entry::Page(_) => {
                 let get = getter(move |s: &Viewer| page(s, i));
                 let get_mut = getter_mut(move |s: &mut Viewer| page_mut(s, i));
-                body = body.child(PageView::view(s, get, get_mut, &k, width, s.zone));
+                body = body.child(PageView::view(s, get, get_mut, &k, width, s.zone, None));
                 if let Some(full) = PageView::full_screen(s, get, get_mut, &k, (w, h)) {
                     layers.push(full);
                 }
@@ -169,6 +169,7 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
     let scroll = col()
         .w_full()
         .h_full()
+        .fill(k.c.bg_base)
         .pt(top)
         .pb(bottom)
         .scroll(ScrollSpec::default())
@@ -186,6 +187,11 @@ fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
     if !m.active() {
         return false;
     }
+    #[cfg(target_os = "ios")]
+    m.poll_frame(s.reach.get());
+    if !m.active() {
+        return false;
+    }
     if let Some(y) = m.take_target() {
         tx.scroll_to_instant("page-viewer.scroll", 0.0, y);
     }
@@ -197,6 +203,23 @@ fn poll(s: &mut Viewer, now: f64, tx: &mut Tx) -> bool {
 /// Runs the inspection window instead of the ordinary app.
 pub fn run(source: PageSource, device: super::Device) {
     let measuring = std::env::var("YARD_PAGE_MEASURE").is_ok_and(|s| s == "1");
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if measuring {
+        std::thread::spawn(|| {
+            use std::time::Duration;
+            let remaining = crate::platform::process_start::process_start()
+                .and_then(|start| start.elapsed().ok())
+                .and_then(|elapsed| Duration::from_secs(15).checked_sub(elapsed));
+            let bytes = remaining.and_then(|delay| {
+                std::thread::sleep(delay);
+                crate::platform::device::resident_bytes()
+            });
+            eprintln!(
+                "yard-page-measure {}",
+                serde_json::json!({"event": "memory", "bytes": bytes})
+            );
+        });
+    }
     let spec = AppSpec::<Viewer> {
         poll: Some(poll),
         ..AppSpec::new("Page viewer", (1100.0, 720.0), || unreachable!(), view)
@@ -219,7 +242,18 @@ pub fn run(source: PageSource, device: super::Device) {
         viewer
     });
     let app = if let Some(m) = meter {
-        app.on_frame_drawn(move |_| m.borrow_mut().drawn(reach.get()))
+        #[cfg(target_os = "ios")]
+        {
+            app.on_ready(move |window| {
+                window.set_keep_awake(true);
+                m.borrow_mut().ready();
+            })
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            app.on_ready(|window| window.set_keep_awake(true))
+                .on_frame_drawn(move |_| m.borrow_mut().drawn(reach.get()))
+        }
     } else {
         app
     };
@@ -295,6 +329,42 @@ mod tests {
             .join("\n");
         assert!(seen.contains("second body"), "{seen}");
         assert!(!seen.contains("first body"), "{seen}");
+    }
+
+    #[test]
+    fn background_covers_the_window_in_both_system_themes() {
+        for (dark, expected) in [(false, [255, 255, 255, 255]), (true, [4, 4, 4, 255])] {
+            for entries in 0..3 {
+                let pages = match entries {
+                    0 => vec![],
+                    1 => vec![checked("page", br#"{"v":1,"title":"Page","parts":[]}"#)],
+                    _ => vec![Entry::Error("bad page".into())],
+                };
+                let viewer = Viewer::new(pages, zone);
+                let spec =
+                    AppSpec::<Viewer>::new("Page viewer", (390.0, 844.0), || unreachable!(), view);
+                let mut rt = App::new(spec)
+                    .init(move || viewer)
+                    .headless_runtime((390.0, 844.0), Env::new(dark, 1.0));
+                rt.set_safe_area([44.0, 10.0, 34.0, 10.0]);
+                for _ in 0..20 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let (w, h, pixels) = rt
+                    .capture_subtree_pixels("kit-root")
+                    .unwrap()
+                    .to_rgba()
+                    .unwrap();
+                for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                    let i = ((y * w + x) * 4) as usize;
+                    assert_eq!(
+                        &pixels[i..i + 4],
+                        &expected,
+                        "dark={dark}, entries={entries}, at {x},{y}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

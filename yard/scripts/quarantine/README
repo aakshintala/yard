@@ -20,11 +20,22 @@ never the ticket that adds the entry. If that ticket closes with the test still
 flaky, the entry is repointed at an open one. The fixing PR deletes the entry.
 One file per entry, so parallel adds and removals never conflict.
 
+A deleted entry may come back only under a new ticket (t-3394): its first line
+names an open ticket that fixes the test, and no version of that entry in
+main's history (at either place, and in each repointing) named that ticket.
+quarantine-check.sh checks the ticket's text, not that it exists or is open:
+the merge step refuses a closed ticket or the ticket being merged, and review
+checks the ticket is real. An entry whose first line is not a `t-<n>` ticket,
+or whose history cannot be read, fails the check. A shallow base fails every
+entry it does not hold, since its history stops at the boundary. On main, a
+brought-back entry that fails the ticket rule only warns; unreadable or shallow
+history fails in every mode.
+
 scripts/quarantine-skips.sh <workspace> reads that workspace's folder for CI
-and local-check.sh, and its --check-listed mode is the CI check above, which
-local-check.sh runs too over libtest's list of each workspace it checks. An
+and the tracked lane check's app tests. Its --check-listed mode is the CI check
+above; the lane check does not run that guard. An
 empty or missing test list means the tests did not build: the check fails with
 "no test list in <file>: the tests did not build", no entry is stale, and the
 fix is the compile error, not the entries.
-scripts/quarantine-check.sh fails a branch that has an entry file main's
-history deleted.
+scripts/quarantine-check.sh fails a branch that brings back an entry file main's
+history deleted, unless the rule above allows it.

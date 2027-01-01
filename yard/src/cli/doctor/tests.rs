@@ -1,7 +1,51 @@
+use crate::StoreConfig;
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::config::testing;
+
+#[test]
+fn placed_role_activation_directory_is_checked_without_being_created() {
+    let dir = temp_dir("placed-role-activation-dir");
+    let mut config = Config::parse(&testing::full("yard.db"), &dir).unwrap();
+    let mut role = crate::config::Role {
+        charter: Some(dir.join("charter.md")),
+        ..Default::default()
+    };
+    role.machines.insert(
+        "other".into(),
+        toml::from_str(
+            "account = 'role'\nuid = 123\nrunner = '/run/role.sock'\npolicy_digest = 'abc'",
+        )
+        .unwrap(),
+    );
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("scout".into(), role);
+    let path = dir.join(".activations/scout");
+    let checks = start_checks(&config);
+    assert!(!dir.join(".activations").exists());
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.name == "role scout .activations" && c.problem.is_none())
+    );
+    fs::create_dir_all(&path).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
+        let failure = failures(&start_checks(&config)).unwrap();
+        assert!(failure.contains(path.to_str().unwrap()));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fs::remove_dir_all(dir.join(".activations")).unwrap();
+    fs::write(dir.join(".activations"), "not a directory").unwrap();
+    let failure = failures(&start_checks(&config)).unwrap();
+    assert!(failure.contains("role scout .activations"));
+    assert!(failure.contains(path.to_str().unwrap()));
+    let _ = fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn rented_host_and_key_faults_are_reported_without_key_contents() {

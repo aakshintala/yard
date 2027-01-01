@@ -8,7 +8,7 @@ A command that cannot run on the screen drawn is disabled.
 |---|---|---|
 | New thread | Command-N | In a channel or a role's page, focuses its new-thread box. On Home, Recent and System, opens General with its box focused; that box reads "New thread" (console-api.md, the composer) and sends to General. Home's "+" under 900 points instead asks for the place first (D-1097-1): a menu of the channels the box's `#` panel lists before letters are typed, in its order, then General, hidden channels left out. Picking one opens that channel with its box focused, and since the place is chosen the box reads "New thread in #<slug>" or "New thread in General", as a channel's own box does. "No other screen offers it" is about controls on the screen; a menu command is not one. |
 | Next thread, Previous thread | Option-Down, Option-Up | Walks the list the open thread was reached from (a channel, a role's page or Recent on the filter shown), the list Back returns to. With no thread open, opens the first thread of the list on screen. Neither wraps. Disabled on Home and System, which hold no list of threads. |
-| Next thread that needs you | Option-Shift-Down | Opens the next Needs you entry that opens a thread, in Needs you order, from the open thread's place, wrapping at the end. Ticket pages are skipped. With none left it does nothing, and VoiceOver hears "Nothing needs you". |
+| Next thread that needs you | Option-Shift-Down | Opens the next Needs you entry that opens a thread, in Needs you order, from the open thread's place, wrapping at the end. Each question inside a thread is a stop of its own, opened at its card. Ticket pages are skipped. With none left it does nothing, and VoiceOver hears "Nothing needs you". |
 | Reply | Command-R | Focuses the open thread's reply box, with the selected post quoted above it, else the last post that is not an event: the reply carries `reply_to`, and Clear on the quote drops it. A thread's root is not quoted (console-api.md, "The root"), so a thread of one post is answered whole. The app has no post selection yet, so the last post is the one quoted. |
 | Find in thread | Command-F | Opens the find bar with a field. Return finds what it holds by console-api.md (What is searched and how), over the thread's posts and title, with search's marks, "2 of 4", Previous, Next and Close; Return again goes to the next match. A query over 200 bytes is not sent: the count reads "Find is limited to 200 bytes". With the bar open, Command-F focuses the field and selects its text. A thread opened from search opens the bar with the search's words in the field. A failed search shows "Couldn't search" with a "Try again" button beside the count (D-1516-1 (b)). Return, the iPhone keyboard's search key and Try again all send the same words again. The posts stay on screen, marks from an earlier search are cleared, and Previous and Next are disabled until a search succeeds. Changing the words searches as usual and clears the error. An answer or failure for words no longer in the field is ignored, and Close drops both. While a search is on its way the bar shows neither "No matches" nor the error; a search that succeeds with no matches still says "No matches". VoiceOver announces the error through the count's live region. |
 | Back | Command-[ | Goes back one screen. On a wide window, from a place reached from another place, it goes back to that place, which opens with the thread it kept (A place keeps its thread, below). |
@@ -25,7 +25,7 @@ A command that cannot run on the screen drawn is disabled.
 - The thread sits beside its channel while the left column's current width plus 320 plus 460 plus the 16 points of the cards' gaps fits the window (1096 points at the default left column); otherwise the thread covers the channel and the left column stays (console-api.md, A narrow window).
   A kept width that no longer fits is narrowed for drawing and kept as stored, so widening the window brings it back.
   A role's sheet does not cover its Direct page from 900 points: its card narrows to what the channel's 320 leaves (console-api.md, A role's sheet).
-- From 900 points each content pane (a channel, a thread, Tickets, a ticket, System, a report, Settings, Recent) is a card (console-api.md, A card; t-1016): an 8-point gap to the window and to the next card, a hairline border, corners of 14, and a 52-point header row with the title at 17, one quiet line and the controls at the right.
+- From 900 points each content pane (a channel, a thread, Tickets, a ticket, Pages, System, a report, Settings, Recent) is a card (console-api.md, A card; t-1016): an 8-point gap to the window and to the next card, a hairline border, corners of 14, and a 52-point header row with the title at 17, one quiet line and the controls at the right.
   The line under the header is drawn only while the pane's content is scrolled off its top; a pane with no scrolling content has none.
   Every pane's header holds a quiet line: a channel its counts, a thread its place, Tickets how many rows it shows, a ticket its title, a report its kind (and repo), Settings what it covers (t-1035).
   Recent's head has no quiet line.
@@ -63,9 +63,9 @@ A command that cannot run on the screen drawn is disabled.
   A role's page has the same glyph at its top for its Direct shelf (`GET /api/direct/<role>/shelf`), with the same sections, rows and menus (t-1566); a retired role's is there too, though no picker offers the role.
   A ticket page's "Direct · <role>" row opens the role's page, and a retired role's row has no press.
 - A place keeps its thread (D-1004-1).
-  A place is a channel, a role's page or Direct conversation, Needs you, System, Tickets or a page not built yet.
+  A place is a channel, a role's page or Direct conversation, Needs you, System, Tickets, Pages or a page not built yet.
   Each keeps its own open thread for the session.
-  - Every move to another place closes the open thread: another channel, a role's page or Direct conversation, Recent, Needs you, Home, System, Tickets, a ticket page, and Search when a result is picked.
+  - Every move to another place closes the open thread: another channel, a role's page or Direct conversation, Recent, Needs you, Home, System, Tickets, Pages, a ticket page, and Search when a result is picked.
     The new place opens with no thread, unless the move opens a thread.
   - Choosing the place already on screen keeps the thread.
     What opens over the window without changing place keeps it too: the Settings sheet, the System panel, the Command-K panel while it is open, menus and popovers.
@@ -226,87 +226,6 @@ Untested on a real Linux desktop: opening a file or picture, saving a picture, d
 Also untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships).
 OS threads, and calls over `http` on localhost, worked.
 
-### The web
-
-**Today (t-2554).**
-The web app opens straight on Home with the invented garden-journal showcase in `app/showcase/`, without an address or sign-in screen or a connection to Yard.
-Its fixed epoch times shift together once at startup so the newest is two minutes before then.
-Console fixtures are test-only and are not included in the web build.
-An unavailable read is refused with 501 and "This isn't part of the demo."; writes, uploads and sign-in calls are refused with 501 and "This is a demo, so nothing is sent."
-Controls remain visible and typed text stays after a refusal.
-Settings do not persist across reloads.
-By default, `app/build-web.sh` makes the release bundle with Rune's `jspi` off.
-CI builds a quick bundle on pull requests; PRs changing the build script, app Cargo manifest or lockfile, or app workflow build the release bundle instead, as do pushes to main.
-Main also builds a quick bundle to warm its dependency cache.
-On a push to main, the release bundle that passed `web-test.mjs` is kept 30 days as the workflow artifact `yard-web` (t-2538); pull requests upload nothing.
-CI opens whichever bundle it selected in headless Chrome, waits for the showcase Home and checks that a console fixture sentence is absent (`app/web-test.mjs`).
-Release-only faults in other changes can therefore reach main.
-Safari, Firefox and a real GPU have not run this bundle.
-
-The planned web-only factory timeline, public-figure exporter, exact field allowlist, owner approvals and withdrawal rules are in [Showcase](../showcase.md).
-The invented day remains the default; that design adds no connection to Yard and changes no native app behaviour.
-
-Measured on 2026-12-28 from main at `b618f37c`, in headless Chrome 158 on Linux, with no GPU (CPU drawing) and other work running on the machine:
-
-| What | Result |
-|---|---|
-| Download, gzip | 8.56 MB |
-| Start to a drawn Home, local server, 3 runs | 739 to 782 ms |
-| The same at an emulated 20 Mbit/s and 40 ms delay, 1 run | 4.5 s |
-| Memory of the page's process | about 270 MB, against 103 to 127 MB for a blank page |
-
-Not measured: a real GPU, Safari, a real phone, and scrolling a long list.
-These supplied measurements describe that bundle, not the planned timeline.
-
-The rest of this section is the trial.
-The unchanged app did not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there.
-The app's own code was never reached.
-
-With the stubs below it builds and draws the sample data in headless Chromium 161 and Firefox 162.
-Both drew with Rune's CPU fallback by default.
-Chromium also drew with WebGPU on a software adapter (SwiftShader), only with the fallback forced off and flags for a software Vulkan.
-Firefox offered no adapter.
-Safari and every real GPU are untried.
-
-The stubs, none committed, and why each was needed:
-
-- Build: `ureq` left out of the web build, the `getrandom` browser features, a library target and a web entry point.
-- Network: synchronous `XMLHttpRequest` behind `client.rs`'s `Fetch`.
-  It freezes the page, and has no timeout, upload or redirect rule.
-- Crashes: the browser's clock for `SystemTime::now`, no temporary-directory sweep, and no clock-refresh threads, so times on screen go stale.
-- Sign-in: a session token and the console's address put in the browser's storage (the address screen refuses `http`).
-- Serving: a throwaway proxy served the bundle and forwarded `/api`, `/auth` and `/files` to `yardd`.
-
-So stubbed, threads opened, a typed message sent, Ctrl+V pasted, Settings drew, and the draft and place survived a reload.
-
-Files, from a post and from the shelf, tried in Chromium: pictures and text open in the app.
-A PDF opens `yardd`'s viewer in a new tab, which asks for the passkey again (not pressed).
-A picture's Share, the app's only way to save a file, stops the whole app (Chromium and Firefox).
-
-| Gap in the trial | Status on main | Cause | Size |
-|---|---|---|---|
-| No network calls | **Not built.** The web bundle uses showcase data and refuses real reads and writes | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
-| Times do not refresh | **Not built.** Showcase times shift at startup, not afterwards | No threads; the refresh timers need another source | S |
-| Sign-in: "this device cannot use a passkey" | **Not built.** The showcase refuses sign-in | No web passkey code | M |
-| The session is lost on reload | **Not built.** The web version has no sign-in; it is to use the console's session cookie (`identities.md` section 4, The web version's session) | Rune has no credential store on the web; the console's session cookie is unused by the app | M |
-| `yardd` cannot serve it | **Not built.** The bundle is built in CI but is not served by `yardd` | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
-| No notifications | **Not built.** Web Push is missing | Apple only; the server would need Web Push | L |
-| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | **Not built.** The showcase refuses uploads | No picker or in-memory path in the app | M |
-| A picture's Share crashes the app; no file can be saved | **Not built.** Startup skips the temporary-directory sweep on web, but sharing still needs a browser download path | `app/src/ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
-| CJK and emoji draw as boxes (Firefox drew one emoji) | **Not built.** The trial's font gap remains | Rune embeds Latin fonts and finds no system fonts | M |
-| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | **Not built.** The web-specific keyboard work remains | As on Linux; the same change closes both | S |
-| The sign-in sheet stayed over a loaded app | **Not built.** The showcase has no restored session; the trial's race still needs a connected web client to address it | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
-| The address field needs a click before typing | **Not built.** The showcase opens Home rather than the address screen | The screen never focuses it (`app/src/ui/field.rs`, read in code, so every platform) | S |
-
-Also not measured or tried: input methods, time zones.
-The release bundle is about 22 MB, 9.0 MB under gzip.
-Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on.
-A follow-up check in Safari and on a real GPU is size S.
-
-A web app needs no build per person if the user's own `yardd` serves it: its page is then at the console's address, which the passkey already belongs to, and the app can take the address from the page.
-It must be that origin, as `yardd` allows no cross-origin calls.
-UNVERIFIED: read in code; no browser signed in with a passkey.
-
 ### Android and Windows
 
 Read in code only; neither was built or run.
@@ -330,8 +249,8 @@ The numbers come from the first measurement (`app-footprint.md`, 2026-12-13): 12
 |---|---|---|
 | At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
 | After an hour of normal use, the same window | 200 MB (OPEN: provisional until t-1014 measures it) | 1% |
-| Hidden by Command-H (`--measure-state hidden`, a whole-app hide) | 80 MB: 67 MB was measured as a window hide before t-1108, one drawing surface kept; whole-app hide measured on 2026-12-23 at 66 to 68 MB at 60 s (`--measure-state`); OPEN: a Command-H key press on the Mac, which t-826's next run takes (`app-footprint.md`, Hidden and minimised). Lowered to 40 MB once Rune releases it (t-924) | 0.5%: 0.02% was measured as a window hide; whole-app hide 0.13 to 0.15% (2026-12-23); OPEN: a Command-H key press not measured |
-| Minimised | 120 MB: measured 99 MB, two drawing surfaces kept. Lowered to 40 MB once Rune releases them (t-924) | 0.5%: measured 0.02% |
+| Hidden by Command-H (`--measure-state hidden`, a whole-app hide) | 40 MB: ordinary runs reached 32.1 to 32.3 MB at 60 s. A hide during a redraw can retain the last frame and reach about 63 MB (`app-footprint.md`, Hidden and minimised). OPEN: a Command-H key press on the Mac, which t-826's next run takes | 0.5%: 0.02% was measured as a window hide; whole-app hide 0.13 to 0.15% (2026-12-23); OPEN: a Command-H key press not measured |
+| Minimised | 40 MB: ordinary runs reached 31.9 to 32.5 MB at 60 s (`app-footprint.md`, Hidden and minimised) | 0.5%: measured 0.02% |
 
 The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed.
 Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.

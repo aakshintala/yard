@@ -343,7 +343,7 @@ pub(crate) fn met_part(store: &Store, name: &str, role: &Role) -> Result<String,
 }
 
 /// The root of the thread `subject`'s posts are in, if it has one.
-pub(super) fn thread_of(store: &Store, subject: Subject) -> Result<Option<i64>, BriefError> {
+pub(crate) fn thread_of(store: &Store, subject: Subject) -> Result<Option<i64>, BriefError> {
     Ok(match (subject.kind, subject.id) {
         (SubjectKind::Topic, Some(id)) => Some(id),
         // A park's topic is where its posts are.
@@ -513,7 +513,7 @@ fn new_on_park(
         ),
         false => String::new(),
     };
-    let rows = store.events(event.ticket)?;
+    let rows = store.ticket_events_after(event.ticket, after)?;
     let rows: Vec<&crate::store::EventRow> = rows
         .iter()
         .filter(|row| row.seq > after && row.seq != event.seq)

@@ -116,8 +116,15 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     ] {
         append(&world, ticket, &event);
     }
-    // A record from before a job ended with its event: the build job ended
-    // and committed B, and the pass died before `build.done`.
+    // The build ended and committed B, and the pass died before `build.done`.
+    world
+        .store
+        .append_event(
+            ticket,
+            "build.baseline",
+            &serde_json::json!({"head": "base"}),
+        )
+        .unwrap();
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let state = JobState::Succeeded;
     let asked = world
@@ -203,6 +210,88 @@ fn questions_work_committed_before_an_empty_build_counts() {
             "{edit:?}: {report:?}"
         );
         assert!(world.record(ticket).contains(&"build.done".to_string()));
+    }
+}
+
+#[test]
+fn edited_running_build_keeps_its_baseline_when_reattached() {
+    for (edit, has_start_state, baseline, head, built) in [
+        ("ticket.edited", false, "before-build", "c0", true),
+        ("ticket.edited", true, "before-build", "c0", true),
+        ("ticket.body_changed", true, "before-build", "c0", true),
+        ("ticket.edited", true, "B", "B", false),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        for event in [
+            Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: world.worktree(ticket),
+            },
+            Event::QuestionsAsked {
+                job: JobId(1),
+                questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
+                node: None,
+            },
+        ] {
+            append(&world, ticket, &event);
+        }
+        let run = world.store.start_run(ticket, "test-host").unwrap();
+        let asked = world
+            .store
+            .new_job(run, ticket, JobKind::Questions)
+            .unwrap();
+        world
+            .store
+            .finish_job(asked.id, JobState::Succeeded, &empty_report(&world), None)
+            .unwrap();
+        world
+            .store
+            .append_event(
+                ticket,
+                "build.baseline",
+                &serde_json::json!({"head": baseline}),
+            )
+            .unwrap();
+        let build = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+        if has_start_state {
+            world
+                .store
+                .append_event(
+                    ticket,
+                    "build.start_state",
+                    &serde_json::json!({"job": build.id, "head": baseline, "clean": true}),
+                )
+                .unwrap();
+        }
+        world
+            .store
+            .append_event(ticket, edit, &serde_json::json!({"by": "owner"}))
+            .unwrap();
+        // A committed head on main still counts, but an unchanged head
+        // ahead of main does not count as this build's work.
+        world.git.set_head(sha(head));
+        world.git.leave_unchanged();
+
+        let report = world.conductor("lane-a").run(ticket).unwrap();
+        let recorded = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "build.done" && event.payload["job"] == build.id.0);
+        assert_eq!(
+            recorded, built,
+            "{edit}, start state {has_start_state}: {:?}",
+            report.outcome
+        );
+        if !built {
+            assert!(
+                matches!(report.outcome, Outcome::Park(ref park) if park.reason == ParkReason::NothingBuilt)
+            );
+        }
     }
 }
 
@@ -582,6 +671,34 @@ fn an_adoption_is_refused_when_the_worktree_changes_while_it_is_checked() {
     // Clean at the first read, edited by the time the events are appended.
     world.git.leave_unchanged_for(1);
     adoption_refused(&world, ticket, "uncommitted changes");
+}
+
+/// Another role releases the park while GitHub is read: adopting then would
+/// write over the lane's own work.
+#[test]
+fn an_adoption_is_refused_when_the_record_changes_while_it_is_checked() {
+    let (world, path) = super::red_main::world_on_file();
+    let (ticket, _) = hand_pushed(&world, CheckState::Pending);
+    world.git.leave_unchanged();
+    let released = std::sync::atomic::AtomicBool::new(false);
+    world.code_host.on_read(move || {
+        if !released.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+            let other = Store::open(&path, clock).unwrap();
+            other
+                .append_event(ticket, "unparked", &serde_json::json!({"by": "yard"}))
+                .unwrap();
+        }
+    });
+    match adopt(&world, ticket) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains("record changed"), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let record = world.record(ticket);
+    assert_eq!(record.last().unwrap(), "unparked");
+    assert!(!record.contains(&"head.adopted".to_string()));
 }
 
 #[test]

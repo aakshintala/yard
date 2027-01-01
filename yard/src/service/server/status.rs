@@ -3,6 +3,7 @@
 mod backup;
 mod gh_record;
 mod github;
+use crate::StoreConfig;
 #[cfg(test)]
 mod machine_tests;
 pub(super) use gh_record::gh_record;
@@ -22,7 +23,11 @@ use crate::config::Config;
 use crate::dispatcher::{self, LaneUse, host_lanes, parked};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
-use crate::store::{Store, StoreError, TicketState};
+use crate::store::machine_asks::ASLEEP;
+use crate::store::{Reason, Store, StoreError, TicketState};
+
+/// The waits a rented machine causes (worker.md section 6b).
+const MACHINE_WAITS: [Reason; 2] = [Reason::HostWaking, Reason::HostSpend];
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
 /// the permissions [`authz::gh_token_permissions`] gives `actor`, with
@@ -469,6 +474,13 @@ pub(crate) fn status(
             .iter()
             .filter(|wait| wait.reason == "lane_cap" && wait.host.as_deref() == Some(name.as_str()))
             .count();
+        // Tickets a rented machine keeps waiting, with why (worker.md
+        // section 6b).
+        let machine_waits: Vec<_> = open_waits
+            .iter()
+            .filter(|wait| wait.host.as_deref() == Some(name.as_str()))
+            .filter(|wait| MACHINE_WAITS.iter().any(|why| why.name() == wait.reason))
+            .collect();
         // The lanes held for a repo here, each with the lanes its tickets
         // take now (repos.md section 5, "Lanes held for a repo").
         let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
@@ -478,6 +490,11 @@ pub(crate) fn status(
         let down_since = super::super::hosts::down_since(&store, config, shared, name)?;
         let now = crate::ports::job_runner::remote::now_ms();
         let alert = super::super::hosts::alerting(config, down_since, now);
+        // Asleep is not down (machines.md section 3).
+        let asleep = store
+            .live_rented_machine(name)?
+            .filter(|machine| !connected && down_since.is_none() && machine.wanted == ASLEEP)
+            .map(|machine| machine.why);
         // The guarded disks' free space and, for a host whose builds run
         // here, each slot directory's size (repos.md section 3).
         let gauges = host_slots.gauges();
@@ -522,8 +539,12 @@ pub(crate) fn status(
             })).collect::<Vec<_>>(),
             "down_since": down_since,
             "alert": alert,
+            "asleep": asleep,
             "lanes": lanes_json(in_use, caps.lanes, waiting_here, released, here.at_merge.len()),
             "lane_cap_waiting": lane_cap_waiting,
+            "machine_waiting": machine_waits.iter().map(|wait| json!({
+                "ticket": wait.ticket, "reason": wait.reason, "cause": wait.cause,
+            })).collect::<Vec<_>>(),
             "reserve": reserve.iter().map(|hold| json!({
                 "repo": hold.repo, "held": hold.held, "used": hold.used,
             })).collect::<Vec<_>>(),
@@ -545,7 +566,10 @@ pub(crate) fn status(
                  return, yard host forget {name}"
             ),
             (false, Some(at)) => format!("down since {at} (ms since the epoch)"),
-            (false, None) => "never connected".to_string(),
+            (false, None) => match &asleep {
+                Some(why) => format!("asleep: {why}"),
+                None => "never connected".to_string(),
+            },
         };
         let past: Vec<String> = crate::gauges::Limit::ALL
             .into_iter()
@@ -595,6 +619,15 @@ pub(crate) fn status(
             }
         ));
         host_lines.push(format!("; waiting for a lane {lane_cap_waiting}"));
+        for wait in &machine_waits {
+            let cause = wait.cause.as_deref().map(|cause| format!(" ({cause})"));
+            host_lines.push(format!(
+                "; {} waits {}{}",
+                wait.ticket,
+                wait.reason,
+                cause.unwrap_or_default()
+            ));
+        }
         host_lines.push(format!("; on checks without a lane {released}"));
         host_lines.push(at_merge);
         if !reserve.is_empty() {
@@ -851,7 +884,7 @@ pub(crate) fn status(
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
         "dispatch_stops": dispatch_stops,
-        "dropped_events": crate::conductor::event_read::dropped_count(),
+        "dropped_events": crate::store::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
         // The switch itself, which `yard-setup` reads: a down or refused
         // review worker does not say whether trust is on.
@@ -993,7 +1026,7 @@ pub(crate) fn status(
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
     text += &without_lane_text(&lanes);
-    if let Some(line) = crate::conductor::event_read::status_line() {
+    if let Some(line) = crate::store::event_read::status_line() {
         text += &format!("\n{line}");
     }
     text += &github_text;

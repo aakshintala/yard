@@ -11,6 +11,8 @@
 //! Edit it for: What adding or removing a role checks, refuses, writes or
 //! records.
 
+#[cfg(test)]
+use crate::StoreConfig;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -435,6 +437,7 @@ fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::testing::TicketEvents;
     use std::path::Path;
     use std::sync::Arc;
 

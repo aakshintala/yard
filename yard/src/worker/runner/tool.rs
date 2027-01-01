@@ -22,14 +22,16 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Whether `program` is found on `path` (itself when it has a `/`), its
 /// version, and whether `harness`'s own status command says it is signed in. It starts no
 /// model, and nothing the command prints is read. `signed_in` is `None` when
-/// the tool has no way to ask, or the command did not finish.
-pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
+/// the tool has no way to ask, or the command did not finish. With `models`,
+/// this user's Fiber home is checked for a role that runs on them.
+pub(crate) fn probe(harness: &str, program: &str, path: &str, models: &[String]) -> ToolReport {
     let Some(file) = find(program, path) else {
         return ToolReport {
             found: false,
             signed_in: None,
             login_unread: false,
             version: None,
+            home: None,
         };
     };
     let asks = harness::Driver::named(harness).and_then(harness::Driver::login_status_args);
@@ -39,10 +41,19 @@ pub(crate) fn probe(harness: &str, program: &str, path: &str) -> ToolReport {
         signed_in,
         login_unread: asks.is_some() && signed_in.is_none(),
         version: version(harness, &file, path),
+        home: (!models.is_empty()).then(|| fiber_home(models)),
     }
 }
 
-fn find(program: &str, path: &str) -> Option<PathBuf> {
+fn fiber_home(models: &[String]) -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .ok_or("this user has no HOME")?;
+    (models.iter()).try_for_each(|model| harness::fiber::check_role_home(&home, model))
+}
+
+pub(super) fn find(program: &str, path: &str) -> Option<PathBuf> {
     let runs = |file: &Path| {
         let Ok(c_path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
             return false;
@@ -68,7 +79,7 @@ fn succeeds(program: &Path, args: &[&str], path: &str) -> Option<bool> {
 /// The first line `program --version` prints, as the activation check reads
 /// it. It writes to a file with no name, so what it starts cannot keep a
 /// pipe open.
-fn version(harness: &str, program: &Path, path: &str) -> Option<String> {
+pub(super) fn version(harness: &str, program: &Path, path: &str) -> Option<String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
     let name = format!("yard-version-{}-{next}", std::process::id());
@@ -126,5 +137,60 @@ fn run(mut command: Command, limit: Duration) -> Option<ExitStatus> {
                 return None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::net::UnixListener;
+
+    /// The probe reads this process's HOME, so it is asked in a child:
+    /// changing the environment here would race other tests.
+    #[test]
+    fn the_probe_checks_the_fiber_home_for_every_model() {
+        // hermetic: this marker is set for the child launched just below.
+        if std::env::var_os("YARD_TEST_PROBE_HOME").is_some() {
+            let said = |models: &[&str]| {
+                let models: Vec<String> = models.iter().map(|m| m.to_string()).collect();
+                probe("fiber", "true", "/usr/bin:/bin", &models).home
+            };
+            assert_eq!(said(&[]), None);
+            let served = ["fiber/opencode-go/m", "fiber/opencode-go/n"];
+            assert_eq!(said(&served), Some(Ok(())));
+            let second = said(&["fiber/opencode-go/m", "fiber/codex/m"]);
+            let error = second.unwrap().unwrap_err();
+            assert!(error.contains("extensions/opencode"), "{error}");
+            return;
+        }
+        // A short path, for the socket's sake.
+        let home = PathBuf::from(format!("/tmp/yp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let extension = home.join(".fiber/extensions/opencode");
+        fs::create_dir_all(extension.join("providers")).unwrap();
+        fs::write(
+            extension.join("extension.json"),
+            r#"{"name":"github.com/aakshintala/fiber/providers/opencode",
+                "providers":{"opencode-go":[]}}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(home.join(".fiber/credentials/opencode-go")).unwrap();
+        fs::write(home.join(".fiber/credentials/opencode-go/label"), "").unwrap();
+        fs::create_dir_all(home.join(".fiber/run")).unwrap();
+        let _hub = UnixListener::bind(home.join(".fiber/run/hub")).unwrap();
+        let result = crate::testing::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::runner::tool::tests::the_probe_checks_the_fiber_home_for_every_model",
+            ])
+            .env("YARD_TEST_PROBE_HOME", "1")
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let _ = fs::remove_dir_all(&home);
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success(), "{out}");
+        assert!(out.contains("1 passed"), "{out}");
     }
 }

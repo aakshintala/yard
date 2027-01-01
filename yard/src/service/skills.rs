@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::Shared;
 use super::daemon::named_thread;
+use crate::StoreConfig;
 use crate::cli::{live_git, live_github};
 use crate::config::{Config, Live};
 use crate::ports::clock::Clock;
@@ -47,7 +48,10 @@ pub(super) fn start(current: &Live, yard: &Path, clock: &Arc<dyn Clock>, shared:
         loop {
             // Taken before the read, so a reload during it starts another.
             shared.skills_wake.take();
-            refresher.round();
+            {
+                let _cpu = shared.work.cpu_span("skills refresh");
+                refresher.round();
+            }
             shared.skills_wake.wait(EVERY);
         }
     });

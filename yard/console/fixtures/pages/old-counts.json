@@ -1,0 +1,13 @@
+{
+  "name": "old-counts",
+  "role": "scout",
+  "revision": 1,
+  "created_at": 1796040600000,
+  "updated_at": 1796040600000,
+  "role_configured": false,
+  "filling": false,
+  "refresh_secs": 0,
+  "failure": null,
+  "failures": {},
+  "page": null
+}

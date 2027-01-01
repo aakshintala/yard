@@ -61,6 +61,9 @@ impl Briefs {
 /// The standalone page-writing guide, shipped without adding it to briefs.
 #[cfg(test)]
 pub const PAGES_GUIDE: &str = include_str!("../briefs/pages.md");
+/// The spend dashboard a role publishes, as [`PAGES_GUIDE`] names it.
+#[cfg(test)]
+pub const SPEND_PAGE: &str = include_str!("../briefs/spend-page.md");
 
 /// The worked cards (`docs/design/console-cards.md`, What roles are told).
 /// `yard guide question` prints them; `improve.md` names their path where it
@@ -515,5 +518,26 @@ mod tests {
         assert!(text.contains("## Cards\n"), "{text}");
         assert!(text.contains(&format!("Three worked cards: `{path}`.")));
         assert!(text.contains("Run `yard card check <file>` before posting"));
+    }
+
+    #[test]
+    fn the_status_and_stand_up_briefs_give_the_four_headings_in_order() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let headings = [
+            "**What changed**",
+            "**What's going right**",
+            "**What's going wrong**",
+            "**What I'm doing next**",
+        ];
+        for name in ["status.md", "standup.md"] {
+            let text = std::fs::read_to_string(shipped.join(name)).unwrap();
+            let mut from = 0;
+            for heading in headings {
+                let at = text[from..]
+                    .find(heading)
+                    .unwrap_or_else(|| panic!("{name}: {heading} is missing or out of order"));
+                from += at + heading.len();
+            }
+        }
     }
 }

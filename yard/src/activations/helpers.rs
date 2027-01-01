@@ -324,12 +324,17 @@ fn start_recorded(
         }
     };
     let (worktree, token, placed) = match start {
-        Start::Here { cwd, .. } => {
+        Start::Here { cwd, jobs, .. } => {
+            let expires = crate::types::Timestamp(store.now().0 + timeout_ms as i64);
+            let token = super::remote::helper_token(store, config, jobs, helper, expires)
+                .map_err(failed)?;
             let worktree = match cwd {
                 Some(cwd) => cwd.to_path_buf(),
+                // On another machine, the folder of the account there.
+                None if token.is_some() => PathBuf::new(),
                 None => own_dir(config, &helper.role),
             };
-            (worktree, None, None)
+            (worktree, token, None)
         }
         Start::Placed(place) => {
             // Placed first, so a worktree made and then not used is still
@@ -452,8 +457,8 @@ fn launch_with_token(
         conflict: None,
         merge_review: None,
         docs: String::new(),
-        // A `--slot` helper's token runs its own job's builds; any other
-        // helper holds none.
+        // A `--slot` helper's token runs its own job's builds; one on
+        // another machine reaches `yardd` by its token; any other holds none.
         token,
         lane: Default::default(),
         token_limit: None,
@@ -566,7 +571,12 @@ pub(super) fn poll_helpers(
         .helpers(activation, true)
         .map_err(|error| error.to_string())?
     {
-        poll_helper(store, jobs, &helper, Duration::ZERO)?;
+        if poll_helper(store, jobs, &helper, Duration::ZERO)?
+            .state
+            .is_none()
+        {
+            super::remote::reopen_helper(store, jobs, &helper);
+        }
     }
     Ok(())
 }
@@ -579,7 +589,12 @@ pub(crate) fn poll_caller_helpers(store: &Store, jobs: &dyn JobRunner) -> Result
         .running_caller_helpers()
         .map_err(|error| error.to_string())?
     {
-        poll_helper(store, jobs, &helper, Duration::ZERO)?;
+        if poll_helper(store, jobs, &helper, Duration::ZERO)?
+            .state
+            .is_none()
+        {
+            super::remote::reopen_helper(store, jobs, &helper);
+        }
     }
     Ok(())
 }

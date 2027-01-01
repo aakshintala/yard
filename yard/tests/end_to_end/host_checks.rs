@@ -6,6 +6,7 @@ use super::check_failures::local_failure;
 use super::receipts::jobs_of;
 use super::*;
 use crate::hermetic;
+use yard::StoreConfig;
 use yard::conductor::OtherHosts;
 use yard::config::HostCheck;
 use yard::store::StoreError;
@@ -169,12 +170,68 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
+/// Queue tracking reuses a recent read, but refreshes after a long host check.
+#[test]
+fn ci_wait_refreshes_only_after_a_long_host_check() {
+    struct TimedMac<'a> {
+        mac: &'a Mac,
+        clock: &'a FakeClock,
+        duration: Duration,
+    }
+    impl OtherHosts for TimedMac<'_> {
+        fn on_host(
+            &self,
+            host: &str,
+            check: &str,
+            run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+        ) -> Result<(), PortError> {
+            self.mac.on_host(host, check, run)?;
+            self.clock.advance(self.duration);
+            Ok(())
+        }
+    }
+    for (duration, expected_reads) in [
+        (Duration::ZERO, 1),
+        (Duration::from_millis(9_999), 1),
+        (Duration::from_secs(10), 2),
+    ] {
+        let world = World::new();
+        let mac = Mac::new();
+        world.git.set_changed_paths(&["app/Sources/View.swift"]);
+        world.code_host.open_with(CheckState::Pending);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.run(ticket);
+        let timed = TimedMac {
+            mac: &mac,
+            clock: &world.clock,
+            duration,
+        };
+        let mut conductor = checked_on(&world, &mac, "test-host");
+        conductor.others = Some(&timed);
+        let before = world.code_host.pr_reads();
+        assert_eq!(
+            conductor.run(ticket).unwrap().outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending,
+            }
+        );
+        assert_eq!(mac.checks().len(), 1);
+        assert_eq!(
+            world.code_host.pr_reads() - before,
+            expected_reads,
+            "{duration:?}"
+        );
+    }
+}
+
 /// A reload while a host check runs must stop further PR reads.
 #[test]
 fn enabling_access_only_during_host_check_stops_further_pr_reads() {
     struct ReloadDuringCheck<'a> {
         mac: &'a Mac,
         github: &'a FakeCodeHost,
+        clock: &'a FakeClock,
         access: &'a Cell<bool>,
         reads_at_reload: &'a Cell<u32>,
     }
@@ -186,6 +243,7 @@ fn enabling_access_only_during_host_check_stops_further_pr_reads() {
             run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
         ) -> Result<(), PortError> {
             self.mac.on_host(host, check, run)?;
+            self.clock.advance(Duration::from_secs(10));
             self.reads_at_reload.set(self.github.pr_reads());
             self.access.set(true);
             Ok(())
@@ -202,6 +260,7 @@ fn enabling_access_only_during_host_check_stops_further_pr_reads() {
     let reload = ReloadDuringCheck {
         mac: &mac,
         github: &world.code_host,
+        clock: &world.clock,
         access: &access,
         reads_at_reload: &reads,
     };
@@ -268,13 +327,14 @@ fn a_yielding_ticket_starts_no_host_check() {
     );
 }
 
-/// Checks starting while a host check runs end the queue stretch in that
+/// Checks starting while a long host check runs end the queue stretch in that
 /// same pass, before the fix can cancel another ticket's runs.
 #[test]
 fn a_host_check_does_not_leave_a_started_ci_check_queued() {
     struct Starting<'a> {
         mac: &'a Mac,
         github: &'a FakeCodeHost,
+        clock: &'a FakeClock,
     }
     impl OtherHosts for Starting<'_> {
         fn on_host(
@@ -286,7 +346,9 @@ fn a_host_check_does_not_leave_a_started_ci_check_queued() {
             let mut running = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
             running.checks[0].queued = false;
             self.github.set_pr(PrNumber(1), running).unwrap();
-            self.mac.on_host(host, check, run)
+            self.mac.on_host(host, check, run)?;
+            self.clock.advance(Duration::from_secs(10));
+            Ok(())
         }
     }
     let world = World::new();
@@ -304,6 +366,7 @@ fn a_host_check_does_not_leave_a_started_ci_check_queued() {
     let starting = Starting {
         mac: &mac,
         github: &world.code_host,
+        clock: &world.clock,
     };
     let mut conductor = checked_on(&world, &mac, "test-host");
     conductor.others = Some(&starting);
@@ -854,6 +917,7 @@ fn mac_facts(why: Option<&str>) -> yard::conductor::HostFacts {
     yard::conductor::HostFacts {
         marks: [("mac".to_string(), why.map(str::to_string))].into(),
         kinds: Default::default(),
+        only_marked: Default::default(),
     }
 }
 
@@ -953,6 +1017,18 @@ fn a_second_host_check_failure_after_a_fix_moves_the_fix_round_to_the_mac() {
     assert!(conductor.run(ticket).is_err());
     assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
     assert!(fixes_of(&world).is_empty());
+    // The Linux CI routing already moved this unmarked ticket off the Mac.
+    // A later failure of the same host check must still mark it back there.
+    world
+        .store
+        .append_event(
+            ticket,
+            "placement.moved",
+            &serde_json::json!({
+                "from": "mac", "to": "test-host", "by": "yardd", "saved": "none", "why": "linux_ci"
+            }),
+        )
+        .unwrap();
     conductor.retake = None;
 
     let outcome = drive_with(&world, &conductor, ticket);

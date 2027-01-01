@@ -527,23 +527,15 @@ impl Conductor<'_> {
             .is_some_and(|park| (park.step, park.reason) == (report.step, report.reason));
         let mut written = true;
         let mut failure = None;
-        self.store.append_held_if(self.held(ticket.id), |rows| {
+        self.store.append_held_if(self.held(ticket.id), || {
             if from_findings || of_group {
-                let mut events = Vec::with_capacity(rows.len());
-                for row in rows {
-                    match Event::from_row(row) {
-                        Ok(event) => events.push(event),
-                        Err(source) => {
-                            failure = Some(ConductorError::BadEvent {
-                                seq: row.seq,
-                                name: row.name.clone(),
-                                source,
-                            });
-                            return Ok(None);
-                        }
+                let latest = match self.recorded_facts(ticket.id) {
+                    Ok(latest) => latest,
+                    Err(error) => {
+                        failure = Some(error);
+                        return Ok(None);
                     }
-                }
-                let latest = Facts::fold(&events);
+                };
                 let placed = place(self.shape(ticket), &latest, pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
@@ -609,7 +601,8 @@ impl Conductor<'_> {
         };
         let now = self.store.now();
         let window = self.settings().ci_start();
-        if ci_missing_report(&self.store.events(id)?, now, commit, window, step).is_none() {
+        let ci_rows = || self.store.events_named(id, &CI_MISSING_ROWS);
+        if ci_missing_report(&ci_rows()?, now, commit, window, step).is_none() {
             return Ok((None, false));
         }
         if mergeable == Mergeable::Unknown {
@@ -623,14 +616,9 @@ impl Conductor<'_> {
                 .ok_or(ConductorError::Missing("a worktree"))?;
             if self.git.conflicts_with_main(worktree, commit)? {
                 // An unpark while Git was reading main starts the window again.
-                let expired = ci_missing_report(
-                    &self.store.events(id)?,
-                    self.store.now(),
-                    commit,
-                    window,
-                    step,
-                )
-                .is_some();
+                let expired =
+                    ci_missing_report(&ci_rows()?, self.store.now(), commit, window, step)
+                        .is_some();
                 return Ok((None, expired));
             }
         }
@@ -657,8 +645,8 @@ impl Conductor<'_> {
         };
         let cause = ci_missing_cause(commit, workflows, changed);
         let mut parked = None;
-        self.store.append_held_if(self.held(id), |rows| {
-            let Some(mut report) = ci_missing_report(rows, now, commit, window, step) else {
+        self.store.append_held_if(self.held(id), || {
+            let Some(mut report) = ci_missing_report(&ci_rows()?, now, commit, window, step) else {
                 return Ok(None);
             };
             report.seen = format!("{cause}; {}", report.seen);
@@ -726,18 +714,54 @@ impl Conductor<'_> {
         let now = self.store.review_epoch()?;
         if now != facts.review_epoch {
             drop(held);
-            let payload = json!({
-                "ticket": ticket.to_string(),
-                "about": act.word(),
-                "read": facts.review_epoch,
-                "now": now,
-            });
-            self.store
-                .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+            self.record_fenced(act, ticket, facts, now)?;
             return Ok(None);
         }
         gate.after_check(act);
         Ok(Some(held))
+    }
+
+    /// Record that `act` was not done: the review trust counter is `now`, not
+    /// the one this pass read with its events.
+    pub(super) fn record_fenced(
+        &self,
+        act: Act,
+        ticket: TicketId,
+        facts: &Facts,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let payload = json!({
+            "ticket": ticket.to_string(),
+            "about": act.word(),
+            "read": facts.review_epoch,
+            "now": now,
+        });
+        self.store
+            .append_event(ticket, crate::store::REVIEW_PASS_FENCED, &payload)?;
+        Ok(())
+    }
+
+    /// Record the review post about to go out on `head`. It asks for no
+    /// claim: a pass that lost its own still ends at its merge lock or merge.
+    /// The gate stops a `trust-on` of this process; the counter is read again
+    /// in the transaction that writes the record, so one from anywhere else
+    /// stops the post too. `false`, with the fence recorded, when it moved.
+    pub(super) fn record_post(
+        &self,
+        ticket: &Ticket,
+        head: &CommitSha,
+        facts: &Facts,
+    ) -> Result<bool, StoreError> {
+        self.store.atomically(|| {
+            let now = self.store.review_epoch()?;
+            if now != facts.review_epoch {
+                self.record_fenced(Act::Post, ticket.id, facts, now)?;
+                return Ok(false);
+            }
+            self.store
+                .record_review_post(ticket.id, &ticket.repo, head, facts.review_epoch)?;
+            Ok(true)
+        })
     }
 
     /// With review trust on, whether `head`'s newest `yard/review` was
@@ -746,7 +770,8 @@ impl Conductor<'_> {
     /// posts; or the record held the head before `trust-on` and shows a
     /// merge tried on it or no review of it since): then the reviews and verifies on it are asked for
     /// again ([`crate::store::REVIEW_ASKED_AGAIN`]), once per counter, and
-    /// the head is not merged on that status.
+    /// the head is not merged on that status. The record is read and the ask
+    /// written in one transaction.
     pub(super) fn asked_again(
         &self,
         ticket: TicketId,
@@ -757,40 +782,43 @@ impl Conductor<'_> {
         if facts.review_epoch == 0 {
             return Ok(false);
         }
-        let rows = self.store.events(ticket)?;
-        let already = rows.iter().any(|row| {
-            row.name == crate::store::REVIEW_ASKED_AGAIN
-                && row.payload["commit"] == head.0
-                && row.payload["epoch"] == facts.review_epoch
-        });
-        if already {
-            return Ok(false);
-        }
-        let stale = match self.store.review_post_epoch(ticket, head)? {
-            Some(posted) => posted < facts.review_epoch,
-            // No counter recorded: the status may be one posted before the
-            // upgrade, which wrote none. A head the record held before
-            // `trust-on` (an event on it, or a merge refused on it) may carry
-            // such a status; a head first seen after it cannot.
-            None => {
-                // `recorded`: the post was recorded before it went out, so
-                // none now means the record of its counter was lost.
-                recorded
-                    || self.store.head_older_than_trust(ticket, head)?
-                    || rows.iter().any(|row| {
-                        matches!(
-                            Event::from_row(row),
-                            Ok(Event::MergeRefused { commit, .. }) if commit == *head
-                        )
-                    })
+        self.store.atomically(|| {
+            let names = [crate::store::REVIEW_ASKED_AGAIN, "merge.refused"];
+            let rows = self.store.events_named(ticket, &names)?;
+            let already = rows.iter().any(|row| {
+                row.name == crate::store::REVIEW_ASKED_AGAIN
+                    && row.payload["commit"] == head.0
+                    && row.payload["epoch"] == facts.review_epoch
+            });
+            if already {
+                return Ok(false);
             }
-        };
-        if stale {
-            let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
-            self.store
-                .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
-        }
-        Ok(stale)
+            let stale = match self.store.review_post_epoch(ticket, head)? {
+                Some(posted) => posted < facts.review_epoch,
+                // No counter recorded: the status may be one posted before the
+                // upgrade, which wrote none. A head the record held before
+                // `trust-on` (an event on it, or a merge refused on it) may carry
+                // such a status; a head first seen after it cannot.
+                None => {
+                    // `recorded`: the post was recorded before it went out, so
+                    // none now means the record of its counter was lost.
+                    recorded
+                        || self.store.head_older_than_trust(ticket, head)?
+                        || rows.iter().any(|row| {
+                            matches!(
+                                Event::from_row(row),
+                                Ok(Event::MergeRefused { commit, .. }) if commit == *head
+                            )
+                        })
+                }
+            };
+            if stale {
+                let payload = json!({"commit": head.0, "epoch": facts.review_epoch});
+                self.store
+                    .append_event(ticket, crate::store::REVIEW_ASKED_AGAIN, &payload)?;
+            }
+            Ok(stale)
+        })
     }
 
     /// The actor a `kind` job's record carries: the review worker's, for a
@@ -866,65 +894,106 @@ impl Conductor<'_> {
         ticket: TicketId,
         open: &[FindingId],
     ) -> Result<Vec<(FindingId, JobId, crate::ports::job_runner::Quote)>, ConductorError> {
-        let mut verifies = Vec::new();
-        for event in self.events(ticket)? {
-            if let Event::Verified { job, open, .. } = event {
+        let mut quotes = Vec::new();
+        for id in open {
+            for (_, job) in self.store.verifies_keeping(ticket, *id)? {
                 let form = self.store.handoff(job)?.map(|handoff| handoff.form);
-                verifies.push((job, open, form));
+                let quote = fix_quotes::latest_quotes(&[(job, vec![*id], form)], &[*id]);
+                if !quote.is_empty() {
+                    quotes.extend(quote);
+                    break;
+                }
             }
         }
-        Ok(fix_quotes::latest_quotes(&verifies, open))
+        Ok(quotes)
     }
 
-    /// Of `sent`, the findings that survived an earlier fix (t-1816).
+    /// Of `sent`, the findings an earlier fix was sent and a verify that ran
+    /// after that fix left open, with or without a quote (t-1816). A finding a
+    /// verify added is not one until a fix has been sent it.
     pub(super) fn survived_fix(
         &self,
         ticket: TicketId,
         sent: &[FindingId],
     ) -> Result<Vec<FindingId>, ConductorError> {
-        Ok(fix_quotes::survived_fix(&self.events(ticket)?, sent))
-    }
-
-    /// The jobs `yard job stop` stopped, with the stopper and reason for
-    /// the park's explanation. Read the stop records once.
-    #[inline(never)]
-    pub(super) fn stopped_jobs(
-        &self,
-        ticket: TicketId,
-    ) -> Result<Vec<(JobId, String)>, ConductorError> {
-        Ok(self
-            .events(ticket)?
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::JobStopped { job, by, why, .. } => {
-                    let explanation = match why.filter(|why| !why.is_empty()) {
-                        Some(why) => format!("{by}: {why}"),
-                        None => by,
-                    };
-                    Some((job, explanation))
-                }
-                _ => None,
-            })
-            .collect())
-    }
-
-    /// The facts [`Conductor::events`] fold to, from the ticket's kept state.
-    /// The history is read where that state cannot answer: with review trust
-    /// on, which leaves some records out as they are read; with an event that
-    /// does not parse, for this pass's own error; or before a rebuild.
-    pub(super) fn recorded_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
-        if !self.store.review_trusted()? {
-            match self.store.facts(ticket) {
-                Ok(facts) => return Ok(facts),
-                Err(StoreError::BadEvent { .. } | StoreError::StateNotReady { .. }) => {}
-                Err(error) => return Err(error.into()),
+        let mut survived = Vec::new();
+        for id in sent {
+            // A fix before any verify that kept it is before the newest.
+            if let Some((verify, _)) = self.store.verifies_keeping(ticket, *id)?.first()
+                && self.store.fix_sent_before(ticket, *id, *verify)?
+            {
+                survived.push(*id);
             }
         }
-        Ok(Facts::fold(&self.events(ticket)?))
+        Ok(survived)
     }
 
-    pub(super) fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = self.store.counting(self.store.events(ticket)?)?;
+    /// Who stopped `job` with `yard job stop`, and why, for the park's
+    /// explanation. `None`: nobody did.
+    #[inline(never)]
+    pub(super) fn stopped_job(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<Option<String>, ConductorError> {
+        let stops = self
+            .store
+            .events_keyed(ticket, &["job.stopped"], EventKey::Job, job.0)?;
+        Ok(self
+            .counted(stops)?
+            .into_iter()
+            .find_map(|event| match event {
+                Event::JobStopped { by, why, .. } => {
+                    Some(match why.filter(|why| !why.is_empty()) {
+                        Some(why) => format!("{by}: {why}"),
+                        None => by,
+                    })
+                }
+                _ => None,
+            }))
+    }
+
+    /// The facts of the ticket's events, from the ticket's kept state
+    /// of the reviews that count. The history is read only where that state
+    /// cannot answer: with an event that does not parse, for this pass's own
+    /// error, or before a rebuild.
+    pub(super) fn recorded_facts(&self, ticket: TicketId) -> Result<Facts, ConductorError> {
+        Ok(self.recorded_state(ticket)?.facts)
+    }
+
+    /// The fold's state behind [`Conductor::recorded_facts`], for a reader
+    /// that adds an event not yet written.
+    pub(super) fn recorded_state(&self, ticket: TicketId) -> Result<EventState, ConductorError> {
+        crate::store::event_read::counted_state(self.store, ticket).map_err(|error| match error {
+            StoreError::BadEvent {
+                seq, name, source, ..
+            } => ConductorError::BadEvent { seq, name, source },
+            error => error.into(),
+        })
+    }
+
+    /// Of the ticket's events, those called one of `names`, read without the
+    /// ticket's others. For what one kind of record says, never to fold: the
+    /// ticket's progress is [`Conductor::recorded_facts`].
+    pub(super) fn events_named(
+        &self,
+        ticket: TicketId,
+        names: &[&str],
+    ) -> Result<Vec<Event>, ConductorError> {
+        // Whether a review counts also turns on a later ask for it again.
+        let mut read = names.to_vec();
+        if names
+            .iter()
+            .any(|name| crate::store::is_review_record(name))
+        {
+            read.push(crate::store::REVIEW_ASKED_AGAIN);
+        }
+        self.counted(self.store.events_named(ticket, &read)?)
+    }
+
+    /// The `rows` that count, each read strictly.
+    pub(super) fn counted(&self, rows: Vec<EventRow>) -> Result<Vec<Event>, ConductorError> {
+        let rows = self.store.counting(rows)?;
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,

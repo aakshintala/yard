@@ -1,4 +1,5 @@
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn sighting_hold_refuses_unreachable_issues_and_missing_logins_without_writes() {
@@ -977,6 +978,89 @@ fn milestones_are_ranked_and_listed() {
         other.unwrap().text,
         "no milestones\n0 finished milestones not shown; --all lists them"
     );
+}
+
+#[test]
+fn ticket_new_names_a_milestone_or_says_it_has_none() {
+    // example/gadgets is a second repo with no milestones.
+    let world = World::on(
+        "new-milestone",
+        &(testing::full("yard.db")
+            + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\nrole = \"surveyor\"\ncheck = \"true\"\n"),
+    );
+    let first = world.new_ticket("A", &[]);
+    world.value(&["ticket", "milestone", first["id"].as_str().unwrap(), "v1"]);
+    // v0 is finished: its one ticket is closed, so it must not be listed.
+    let done = world.new_ticket("Done", &[]);
+    let done_id = done["id"].as_str().unwrap();
+    world.value(&["ticket", "milestone", done_id, "v0"]);
+    world.value(&[
+        "ticket", "close", done_id, "--note", "done", "--by", "surveyor",
+    ]);
+    let file = |repo: &str, more: &[&str]| {
+        let args = [
+            &[
+                "ticket",
+                "new",
+                "--repo",
+                repo,
+                "--summary",
+                "S",
+                "--title",
+                "B",
+            ][..],
+            more,
+        ]
+        .concat();
+        world.yard(&args)
+    };
+    // Named: set in the filing write.
+    let named = file("example/widgets", &["--milestone", "v1"]).unwrap();
+    assert_eq!(named.value["milestone"], "v1");
+    assert!(!named.text.contains("no milestone"), "{}", named.text);
+    // Unknown: refused, files nothing, lists the unfinished milestones.
+    let before = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    let unknown = file("example/widgets", &["--milestone", "v9"]).unwrap_err();
+    assert_eq!(
+        unknown.to_string(),
+        "v9 is no milestone of example/widgets; its unfinished milestones: v1"
+    );
+    let after = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    assert_eq!(before, after);
+    // Left out: filed, with the line saying so and how to set one.
+    let left_out = file("example/widgets", &[]).unwrap();
+    assert_eq!(left_out.value["milestone"], Value::Null);
+    assert_eq!(left_out.value["milestone_missing"], true);
+    let id = left_out.value["id"].as_str().unwrap();
+    assert!(
+        left_out.text.ends_with(&format!(
+            "\n{id} has no milestone: it sorts after every ranked ticket; \
+             set one with `yard ticket milestone {id} <name>`"
+        )),
+        "{}",
+        left_out.text
+    );
+    // A repo with no milestones: filed, and no such line.
+    let gadget = file("example/gadgets", &[]).unwrap();
+    assert!(!gadget.text.contains("no milestone"), "{}", gadget.text);
+    assert!(gadget.value.get("milestone_missing").is_none());
+    // A milestone that only example/gadgets has is no milestone of
+    // example/widgets: refused, and nothing filed.
+    let other = file("example/gadgets", &[]).unwrap();
+    world.value(&[
+        "ticket",
+        "milestone",
+        other.value["id"].as_str().unwrap(),
+        "vg",
+    ]);
+    let before = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    let cross = file("example/widgets", &["--milestone", "vg"]).unwrap_err();
+    assert_eq!(
+        cross.to_string(),
+        "vg is no milestone of example/widgets; its unfinished milestones: v1"
+    );
+    let after = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    assert_eq!(before, after);
 }
 
 #[test]
@@ -2689,6 +2773,10 @@ fn events_and_ack_print_the_record() {
         events.text,
         "1\t1000\tpush.done\t{\"commit\":\"c1\"}\n2\t1000\trounds.acknowledged\t{\"by\":\"flywheel\"}"
     );
+    assert_eq!(
+        world.yard(&["events", "t-999"]).unwrap_err().to_string(),
+        "ticket t-999 does not exist"
+    );
 }
 
 /// D-630-1: `yard approve` records `second_review.approved` only from
@@ -2779,6 +2867,57 @@ fn approve_takes_only_the_role_and_the_pushed_head() {
         "{}",
         shown.text
     );
+}
+
+#[test]
+fn ack_and_approve_do_not_refold_a_long_ticket() {
+    let mut world = World::new("bounded-ack-approve");
+    world.new_ticket("Work", &[]);
+    let id = TicketId(1);
+    world
+        .config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .second_review = Some(crate::config::SecondReview {
+        paths: vec!["src".into()],
+        role: "surveyor".into(),
+        check_paths: Vec::new(),
+    });
+    world
+        .store
+        .append_event(id, "build.done", &json!({"job": 1, "commit": "c1"}))
+        .unwrap();
+    world
+        .store
+        .append_event(id, "push.done", &json!({"commit": "c1"}))
+        .unwrap();
+    world.store.append_event(id, "parked", &json!({
+        "step": "fix", "reason": "round_limit", "seen": "round is past max_round", "logs": []
+    })).unwrap();
+    world
+        .store
+        .append_event(id, crate::values::constants::SPEND_STOPPED, &json!({}))
+        .unwrap();
+    for _ in 0..100 {
+        world.store.append_event(id, "padding", &json!({})).unwrap();
+    }
+    let work = crate::store::testing::count_operation(&mut world.store);
+    let refused = world.yard(&["ack", "t-1", "--by", "flywheel"]).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("no unpark or ack admits another"),
+        "{refused}"
+    );
+    assert!(work.taken().event_rows < 20, "{:?}", work.taken());
+    drop(work);
+    let work = crate::store::testing::count_operation(&mut world.store);
+    let approved = world
+        .yard(&["approve", "t-1", "--head", "c1", "--by", "surveyor"])
+        .unwrap();
+    assert_eq!(approved.value[0]["name"], "second_review.approved");
+    assert!(work.taken().event_rows < 20, "{:?}", work.taken());
 }
 
 #[test]

@@ -29,7 +29,7 @@ mod approval;
 mod force;
 mod keys;
 mod limits;
-mod opening;
+pub mod opening;
 mod repo;
 mod view;
 
@@ -204,6 +204,39 @@ pub fn set(
     set_decided(file, store, name, text, (by, why), None)
 }
 
+/// Change one skill without losing the other selections, in the same transaction.
+pub(crate) fn set_one_skill(
+    file: &Config,
+    store: &Store,
+    name: &str,
+    skill: &str,
+    value: &str,
+    by: &str,
+) -> Result<SettingEvent, StoreError> {
+    store.joined(|| {
+        let key = Key::of(file, name).map_err(StoreError::SettingRefused)?;
+        if !matches!(key.path.as_slice(), [table, _, field] if table == "roles" && field == "skills")
+            && !matches!(key.path.as_slice(), [table, _, _, field] if table == "pipeline" && field == "skills")
+        {
+            return Err(StoreError::SettingRefused("target must be a role or pipeline skill selection".into()));
+        }
+        if skill.is_empty() || !matches!(value, "off" | "useful" | "always") {
+            return Err(StoreError::SettingRefused("give a skill and off, useful or always".into()));
+        }
+        let current = in_force(file, store)?;
+        let mut table = parse_value(&shown(&current, &key)).map_err(StoreError::SettingRefused)?
+            .as_table().cloned().ok_or_else(|| StoreError::SettingRefused("invalid skill selection".into()))?;
+        let mut retained = table.clone();
+        retained.remove(skill);
+        match value {
+            "off" => { table.remove(skill); }
+            _ => { table.insert(skill.to_owned(), toml::Value::String(value.to_owned())); }
+        }
+        let text = written(&toml::Value::Table(table)).ok_or_else(|| StoreError::SettingRefused("invalid skill selection".into()))?;
+        approval::set_retaining(file, store, name, Some(&text), (by, "Skills selection"), None, Some(&retained))
+    })
+}
+
 /// `yard set --dry-run` for a repo's key: every check [`set`] makes but
 /// `--why` and decision approval, writing nothing. The two lines are the state now and
 /// the state asked for, each written from the value as yard parsed it.
@@ -215,7 +248,7 @@ pub(crate) fn dry_run(
     by: &str,
 ) -> Result<(String, String), StoreError> {
     let refused = StoreError::SettingRefused;
-    let (key, value) = asked(file, name, text, by).map_err(refused)?;
+    let (key, value) = asked(file, name, text, by, None).map_err(refused)?;
     let [table, named, field] = &key.path[..] else {
         return Err(refused(format!(
             "{name}: --dry-run is for the repos.<name>.* keys"
@@ -248,15 +281,73 @@ fn asked(
     name: &str,
     text: Option<&str>,
     by: &str,
+    retained: Option<&toml::Table>,
 ) -> Result<(Key, Option<String>), String> {
     let key = Key::of(file, name)?;
     if let ("repos", Some(named)) = (key.path[0].as_str(), key.path.get(1)) {
         repo::owned(file, name, named, by)?;
     }
+    if let [table, role, field] = &key.path[..]
+        && table == "roles"
+        && field == "skills"
+        && !crate::store::holds_settings(by)
+        && file.chief() != Some(by)
+        && role != by
+    {
+        return Err(format!(
+            "{name}: {by} may only change their own role's skills"
+        ));
+    }
+    if let [table, pipeline, _, field] = &key.path[..]
+        && table == "pipeline"
+        && field == "skills"
+        && !crate::store::holds_settings(by)
+        && file.chief() != Some(by)
+    {
+        use crate::values::ticket::TicketKind;
+        let mut used = false;
+        for (repo, settings) in &file.repos {
+            let uses = [TicketKind::Task, TicketKind::Bug, TicketKind::Sweep]
+                .into_iter()
+                .any(|kind| {
+                    settings
+                        .pipeline
+                        .as_ref()
+                        .map_or("default", |choice| choice.name(kind))
+                        == pipeline
+                });
+            used |= uses;
+            if uses && file.repo_role(repo) != Some(by) {
+                return Err(format!(
+                    "{name}: {by} does not own {repo}, which uses {pipeline}"
+                ));
+            }
+        }
+        if !used {
+            return Err(format!(
+                "{name}: no repo uses {pipeline}, so only the chief, owner or admin may change it"
+            ));
+        }
+    }
     // Stored as TOML writes it, so `from` and `to` read alike.
     let value = match text {
         Some(text) => {
             let held = key.value(file, text)?;
+            if key.path.last().is_some_and(|field| field == "skills") {
+                let pack = crate::skills::Pack::of(file)
+                    .ok_or_else(|| format!("{name}: no skills pack configured"))?;
+                let index = pack
+                    .state()
+                    .index
+                    .ok_or_else(|| format!("{name}: skills pack has not been read"))?;
+                for (skill, value) in held.as_table().into_iter().flatten() {
+                    if index.skill(skill).is_none()
+                        && retained.and_then(|table| table.get(skill)) != Some(value)
+                    {
+                        return Err(format!("{name}: no skill named {skill} in the pack"));
+                    }
+                }
+            }
             limits::one_way(file, name, &held, by)?;
             let value = parse_value(text)?;
             Some(written(&value).unwrap_or_else(|| text.trim().to_string()))

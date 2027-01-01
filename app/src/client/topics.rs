@@ -274,6 +274,8 @@ pub(crate) struct NewThread {
     pub(crate) to: Option<To>,
     pub(crate) tags: Vec<String>,
     pub(crate) cc: Vec<String>,
+    /// Skills selected in the message; each is sent at most once.
+    pub(crate) skills: Vec<String>,
     /// The ids of the files uploaded for it.
     pub(crate) files: Vec<u64>,
     /// The owner's picks; `None` is Auto, which is sent as nothing.
@@ -295,6 +297,15 @@ impl NewThread {
             "tags": self.tags,
             "files": self.files,
         });
+        if !self.skills.is_empty() {
+            let mut unique = Vec::new();
+            for skill in &self.skills {
+                if !unique.contains(&skill) {
+                    unique.push(skill);
+                }
+            }
+            body["skills"] = json!(unique);
+        }
         if let Some(model) = &self.model {
             body["model"] = json!(model);
         }
@@ -375,8 +386,9 @@ mod tests {
     fn a_new_thread_is_sent_as_json() {
         let fake = Fake::console();
         let new = NewThread {
-            text: "@surveyor hi".into(),
+            text: "@surveyor hi /review /review".into(),
             to: Some(To::One("surveyor".into())),
+            skills: vec!["review".into(), "review".into()],
             ..NewThread::default()
         };
         start(&fake, ORIGIN, &new).unwrap();
@@ -386,7 +398,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&written[0].2).unwrap();
         assert_eq!(
             body,
-            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "files": []})
+            json!({"text": "@surveyor hi /review /review", "work": null, "to": "surveyor", "tags": [], "files": [], "skills": ["review"]})
         );
         fake.answer_writes(
             400,

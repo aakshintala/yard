@@ -13,6 +13,7 @@
 //! library's: signature, origin, relying party, user verification and the
 //! counter.
 
+use crate::StoreConfig;
 use std::time::Duration;
 
 use base64::Engine;
@@ -379,6 +380,7 @@ impl Console {
                 | Target::Work(_)
                 | Target::Works
                 | Target::AppReport
+                | Target::AppSpeed
                 | Target::Place(_)
                 | Target::Subscribe(_)
                 | Target::Unsubscribe(_)
@@ -414,7 +416,8 @@ impl Console {
             // tier of an answer to a keep-list question.
             // Where a role runs is the owner's choice, and a move stops work.
             Some(
-                Target::Unpark(_)
+                Target::SkillSet
+                | Target::Unpark(_)
                 | Target::ParkMove(_)
                 | Target::Confirm(_)
                 | Target::RoleHost(_)

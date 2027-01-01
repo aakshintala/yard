@@ -28,6 +28,8 @@ pub mod hosts;
 mod job_log;
 mod lines;
 mod live_lanes;
+pub(crate) mod live_reminders;
+pub mod machines;
 mod outside;
 pub mod owner;
 pub(crate) mod pass;
@@ -43,6 +45,7 @@ mod skills;
 pub(crate) mod slot;
 pub(crate) mod tokens;
 pub(crate) mod tools;
+pub(crate) mod work_log;
 pub(crate) mod workers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -61,7 +64,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, Check};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::Workers;
-use crate::store::{EventRow, Store, StoreError};
+use crate::store::{EventRow, LastClosed, Store, StoreError};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Starts};
@@ -85,8 +88,6 @@ pub use pass::{
 };
 
 /// Construct the configured private network without enabling renting.
-/// The orchestration that uses it is not yet built.
-#[allow(dead_code)]
 pub(crate) fn private_network(
     config: &Config,
 ) -> Option<crate::ports::network::tailscale::Tailscale> {
@@ -165,10 +166,14 @@ pub struct Shared {
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
+    /// What yardd is doing, with its memory.
+    pub(crate) work: Arc<work_log::WorkLog>,
     /// The console's heavy reads being answered now.
     heavy: console::heavy::Reads,
     /// What the console answers at once, counted.
     places: console::places::Places,
+    /// The figures of the live pages someone has open, in memory only.
+    pages: console::pages::Figures,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub(crate) tokens: TokenCache,
@@ -177,6 +182,9 @@ pub struct Shared {
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
+    /// Whether a deploy treats rented hosts apart: `machines::asks::READY`,
+    /// which a test turns off to see what an installed yard does.
+    renting: std::sync::atomic::AtomicBool,
     /// What the console tells the notification sender: which device's
     /// console is in view, and the tests asked for.
     pub(crate) push: Arc<crate::push::Hub>,
@@ -189,6 +197,12 @@ pub struct Shared {
     pub(crate) wake: Arc<dispatcher::Wake>,
     /// Raised by a config reload, so the skills pack is read at once.
     pub(crate) skills_wake: Arc<dispatcher::Wake>,
+    /// The rented hosts that take no new work though their worker may be
+    /// connected: they sleep or are going to, or are being set up.
+    resting: Mutex<BTreeSet<String>>,
+    /// The hours of a host a repo's new ticket is taken to need, and the
+    /// closed tickets that say so.
+    host_hours: Mutex<std::collections::BTreeMap<String, (LastClosed, f64)>>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -197,6 +211,8 @@ pub struct Shared {
     /// Per repo, held while its issues are polled or imported, so the two
     /// never run together (move.md section 5).
     issue_turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Per-repo observer and publish mark, held only at the start and end of a sync.
+    issue_sync_idle: Mutex<HashMap<String, Arc<Mutex<live_lanes::sync_idle::Idle>>>>,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -497,6 +513,36 @@ impl State {
 }
 
 impl Shared {
+    /// Note whether a rented host rests.
+    pub(crate) fn rest(&self, host: &str, rests: bool) {
+        let mut resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        match rests {
+            true => resting.insert(host.to_string()),
+            false => resting.remove(host),
+        };
+    }
+
+    /// The hours of a host a new ticket of `repo` is taken to need, counted
+    /// again once another of its tickets has closed.
+    pub(crate) fn host_hours(&self, store: &Store, repo: &str) -> Result<f64, StoreError> {
+        let closed = store.last_closed(repo)?;
+        let mut kept = self.host_hours.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, hours)) = kept.get(repo)
+            && *of == closed
+        {
+            return Ok(*hours);
+        }
+        let hours = store.host_hours(&closed)?;
+        kept.insert(repo.to_string(), (closed, hours));
+        Ok(hours)
+    }
+
+    /// Whether a rented host rests.
+    pub(crate) fn rests(&self, host: &str) -> bool {
+        let resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        resting.contains(host)
+    }
+
     /// Add the requests counted since the last call to today's tallies; what
     /// cannot be written is kept for the next one.
     pub(crate) fn save_request_tallies(&self, store: &Store) -> Result<(), StoreError> {
@@ -523,7 +569,9 @@ impl Shared {
     ) -> Option<RwLockReadGuard<'_, ()>> {
         use crate::ports::job_runner::role::accounts;
         let held = self.hold_accounts();
-        (accounts(config) == accounts(&live.get())).then_some(held)
+        let now = live.get();
+        (accounts(config) == accounts(&now) && config.role_machines() == now.role_machines())
+            .then_some(held)
     }
 
     /// The reload's side of [`Shared::hold_accounts`].
@@ -577,6 +625,7 @@ impl Shared {
     }
 
     pub fn new(build_cap: u32) -> Shared {
+        let work = Arc::<work_log::WorkLog>::default();
         Shared {
             milestones_told: Default::default(),
             state: Mutex::new(State::default()),
@@ -597,19 +646,25 @@ impl Shared {
             sizes: slot::SlotSizes::default(),
             sweeps: Default::default(),
             waits: AtomicUsize::new(0),
-            requests: requests::Requests::default(),
+            requests: requests::Requests::noting(work.clone()),
+            work,
             heavy: console::heavy::Reads::default(),
             places: console::places::Places::default(),
+            pages: console::pages::Figures::default(),
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
+            renting: std::sync::atomic::AtomicBool::new(machines::asks::READY),
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
             skills_wake: Arc::default(),
+            resting: Mutex::default(),
+            host_hours: Mutex::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
+            issue_sync_idle: Mutex::new(HashMap::new()),
         }
     }
 
@@ -671,6 +726,16 @@ impl Shared {
     pub(crate) fn read_local_gauges(&self) {
         self.read_local_gauges
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn renting(&self) -> bool {
+        self.renting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_renting(&self) {
+        self.renting
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn reads_local_gauges(&self) -> bool {

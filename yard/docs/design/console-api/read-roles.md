@@ -1,3 +1,26 @@
+### GET /api/skills
+
+Returns `configured`, `version`, `read_at` and `skills` from the last read of the configured pack.
+Each skill has `name`, `description` and `bytes` (the size of `SKILL.md`).
+Without `[skills]`, `configured` is false, `version` and `read_at` are null and `skills` is empty.
+When configured but not yet read, `configured` is true with the same empty values.
+The response also has `roles` and `pipelines`, from the settings in force, including names absent from the collection.
+Each role has `name`, `display_name` (falling back to the id) and `skills`, an object from selected skill names to `useful` or `always`.
+Each pipeline has `name`, `repos` (every configured repo using it for any ticket kind), and `nodes`; each job or review node has `name`, `label` (its brief or review kind in plain words), and `skills` in the same form.
+An absent skill is off; a selected name absent from `skills` in the collection is missing and can only be turned off.
+The lists are still present without a collection; clients may show only the no-collection message then.
+
+Fixture: `fixtures/skills.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `configured` | bool | Whether the config has `[skills]` | config |
+| `version` | string or null | The pack version of the last read | the skills pack |
+| `read_at` | ms or null | When the pack was last read | the skills pack |
+| `skills[].name` | string | The skill's name | the pack's index |
+| `skills[].description` | string | Its description | the pack's index |
+| `skills[].bytes` | int | The size of its `SKILL.md` | the pack's index |
+
 ### GET /api/roles
 
 Built by t-3059: [role-machines.md](../role-machines.md), section 9's placement reads separate selected and actual machines, including unreachable, waiting-for-machine and stop-pending states.

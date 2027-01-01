@@ -8,18 +8,7 @@ Unresolved observations about settings are tracked in `docs/design/open-findings
 ## The problem
 
 Running yard means changing things in answer to the day: a provider is out of quota, a host is short of memory, a check has become slower, a model is too weak for a step.
-Three things stand in the way.
-
-| What | Today |
-|---|---|
-| Some of those values are compiled in | A read of the non-test source on 2026-12-05 found no model name, program path, label or host in code. It found about 60 numbers: how many errors park a ticket, the spend brake, git's and GitHub's timeouts, how long saved work is kept, the console's alert windows. Changing one is a release |
-| The file is read once | `yardd` loads `yard.toml` at start and hands each component its own copy. A changed key takes a restart. Only the worker rereads its file, and only its two ceilings |
-| The file is not a role's | identities.md section 1 keeps the config file for the owner, because it also holds each role's grants, the identities and the token budgets. So a change of model for the fix step is an edit only the owner can make |
-
-Example.
-On 2026-12-05 a second host was given lanes.
-Its jobs were refused because the model each step runs was allowed on one host and not the other, by a list compiled into another program.
-Fixing it needed no judgement, and took three sessions and an owner.
+Those changes must need no release, no restart and, for a role's decisions, no owner edit.
 
 ## The rule
 
@@ -34,7 +23,6 @@ A value is a constant in code only when it is one of:
 | A format | The grammar of an imported issue's body; how a brief's sections are cut |
 
 A new number in code that fits none of these is a review finding.
-contracts.md, Rules, gains this paragraph.
 
 ## Two kinds of setting
 
@@ -43,7 +31,7 @@ contracts.md, Rules, gains this paragraph.
 | Operating | The file gives the default; `yard set` gives the value in force | Any role, and admin | The next use: the next job, the next tick |
 | Kept | The file only | Admin, with `yard config reload` | At the reload |
 
-Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin`: the owner's time zone, in which card text and printed times are written and a typed `at:` without `Z` is read (contracts.md, Printed times) (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's other labels, logins and import rules; the pipelines (pipeline.md).
+Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] pages`, whether pages are shown (pages.md, Filling an open page; on by default); `[console] time_zone`, an IANA name such as `Europe/Berlin`: the owner's time zone, in which card text and printed times are written and a typed `at:` without `Z` is read (contracts.md, Printed times) (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's other labels, logins and import rules; the pipelines except their skill selections (pipeline.md; the exception is in Skill selections below).
 These are permissions, identities, places, or commands.
 The file is still the owner's.
 `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`.
@@ -78,9 +66,11 @@ Operating settings, the whole list:
 |---|---|---|
 | `models.<step>`, and each tier of it | The file's | A list of model names from the pool (below); under `review_family = "different"`, the review, behaviour and verify lists keep an entry of a family outside the author lists (models.md) |
 | `roles.<name>.model` | The file's | As above |
+| `roles.<name>.skills`, `pipeline.<name>.<node>.skills` | The file's | Skill names from the last-read pack, each `"always"` or `"useful"`; ownership applies below |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
 | `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane, or for a job slot under a full job cap, on its host before `yardd` moves it to a host with a free lane and job slot (parks.md section 3, Moved after a lane wait) |
+| `service.pages` | true | true or false. Whether the app is offered the page on a post; off, every reader gets its plain form alone (pages.md, "A page on a post"). The app has no control for it |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
@@ -144,6 +134,17 @@ Rejected: every key settable by command.
 A role could then grant itself a right, or change the command `yardd` runs as a check.
 Rejected: the file only, with a reload.
 No release and no restart, but each change waits for the owner, for a decision the owner has no reason to make.
+
+## Skill selections
+
+`pipeline.<name>.<node>.skills` and `roles.<name>.skills` are operating settings, shown with their file and in-force values by `yard settings`.
+They select existing instructions rather than changing the pipeline's graph, commands, checks or review rules, so they are the sole exception to the pipeline's kept keys.
+A role may change a pipeline node's selection only when at least one repo uses that pipeline and it owns every repo using it, or it is the chief; a role may change its own selection, and the chief may change any role's.
+Admin and the owner may also change these selections.
+Each value is a whole table of skill names to `"always"` or `"useful"`; every name must be in the last-read pack, and a missing pack or unknown name is refused.
+A clear returns to the file's value.
+The new selection takes effect at the next job or role run; a running or resumed job or conversation keeps its pin (skills.md).
+No other pipeline key becomes settable.
 
 ## Repo settings: approved rollout (t-1746)
 
@@ -326,10 +327,9 @@ Backing one repo out and pausing all of yard are separate decisions by possibly 
 ## The other program's list
 
 Yard starts every harness itself (harness.md (The harness layer)), and which harness serves which model is `[harness.<name>]` in the file.
-No lane host needs a wrapper that names a ruling for each model.
 
 Rejected: a key that carries a ruling per model, passed by `yardd`.
-It is code for another program's guard, which yard no longer runs, to save copying nine lines to each host.
+It is code for another program's guard, which yard no longer runs.
 
 ## Later
 

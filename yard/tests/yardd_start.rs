@@ -4,6 +4,7 @@
 
 use crate::hermetic;
 use crate::roles_d;
+use yard::StoreConfig;
 
 use std::path::PathBuf;
 use std::process::{Child, Stdio};

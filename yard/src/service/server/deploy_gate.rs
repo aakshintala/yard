@@ -22,7 +22,8 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
         | Command::Credential(_) => true,
         Command::Status(args) => args.role.is_none() && args.note.is_none(),
         Command::Page { command } => match command {
-            PageCommand::Check { .. } | PageCommand::Fill { .. } => true,
+            PageCommand::Check { .. } | PageCommand::Fill { .. } | PageCommand::List => true,
+            PageCommand::Put { .. } | PageCommand::Remove { .. } => false,
         },
         Command::Pipeline { command } => match command {
             PipelineCommand::Show { .. } | PipelineCommand::Check { .. } => true,
@@ -266,7 +267,12 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             ToolsCommand::Deploy { .. } => false,
         },
         Command::Host { command } => match command {
-            HostCommand::Forget { .. } | HostCommand::Resume { .. } => false,
+            HostCommand::Forget { .. }
+            | HostCommand::Resume { .. }
+            | HostCommand::Rent { .. }
+            | HostCommand::Sleep { .. }
+            | HostCommand::Delete { .. }
+            | HostCommand::List => false,
         },
         Command::Alert { command } => match command {
             AlertCommand::Hand { .. } => false,

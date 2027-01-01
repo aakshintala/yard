@@ -1,12 +1,43 @@
 //! Tests of a store opened as the config says, and of what stays true of its
 //! lock, its migration marker and its old records.
 
+use crate::StoreConfig;
 use std::sync::Arc;
+
+#[test]
+fn configured_access_only_repos_are_passed_to_the_store() {
+    let dir = crate::testing::TempDir::new("store-access", "configured");
+    let mut config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+    let mut restricted = config.repos["example/widgets"].clone();
+    restricted.access_only = true;
+    config.repos.insert("example/restricted".into(), restricted);
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    assert!(store.repo_access_only("example/restricted"));
+    assert!(!store.repo_access_only("example/widgets"));
+    assert!(!store.repo_access_only("example/unknown"));
+}
+
+#[test]
+fn a_binary_run_records_its_version_and_deploy_time() {
+    let (store, clock) = crate::store::testing::store();
+    store.start_yardd_run_of("0.9.0").unwrap();
+    let old = store.now();
+    clock.advance(std::time::Duration::from_secs(60));
+    store.start_yardd_run().unwrap();
+    let run = store.yardd_run_now().unwrap().unwrap();
+    assert_eq!(
+        run.version.as_deref(),
+        Some(crate::values::constants::VERSION)
+    );
+    assert_eq!(run.started_at, store.now());
+    assert!(run.deployed_at <= run.started_at && run.deployed_at >= old);
+}
 
 use serde_json::json;
 
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{open_park_roots, stale_root, store_from_before, ticket};
 use crate::store::{JobEnd, SplitLimit, Store, StoreError, held_elsewhere};
 use crate::types::TicketId;

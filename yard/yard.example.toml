@@ -37,10 +37,11 @@ role = "flywheel"
 # optional. A table goes after this repo's own keys:
 #   [[repos."example/widgets".alert_workflows]]
 #   workflow = "nightly.yml"
-# The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
-# its scans, clippy, the build of every test target and the tests of the
-# modules the change touches (docs/design/ci-throughput.md section 4):
-#   check = "bash yard/scripts/local-check.sh"
+# The local check, run with /bin/sh -c in the worktree. Yard's tracked
+# replacement runs scans, fmt, conditional clippy and path-specific checks,
+# but no server tests (docs/design/ci-throughput.md section 4). After merge
+# the chief can adopt it from main with:
+#   check = 's="$(git show origin/main:yard/scripts/lane-check.sh)" && bash -c "$s" lane-check'
 check = "cargo test"
 # Optional: a shell command that runs the tests named in its arguments. A
 # failed check's failing tests run again once in the worktree, and those
@@ -109,6 +110,11 @@ check_tests = "cargo test -- --exact"
 # Optional: also when CI's failure was the reason for the merge. Needs
 # ci_covers_check_on. Default false.
 #   skip_check_after_ci_failed = true
+# CI checks that run on Linux. A Linux-only failure on a Mac can move the
+# next fix to a connected Linux host; identical entries must not appear in
+# mac_checks. In either list, * matches any text; all other characters are
+# literal. Checks matched by both lists count as neither platform.
+# linux_checks = ["check", "app", "tests (*)", "app-tests (*)"]
 # Optional: checks run before the merge on a named host, each a name, a
 # host, globs matched against the PR's diff with main, and a command run in a
 # scratch checkout of the pushed head under that host's build slot. One runs
@@ -550,6 +556,10 @@ deploy_drain_minutes = 45
 # yardd moves it to a host with a free one, in seconds. 0 turns the move off;
 # otherwise 300 to 86400. An operating setting (yard set). Default 1800.
 lane_wait_move_secs = 1800
+# Optional: whether the app is offered the pages on posts. false leaves each
+# post its text and the page's plain form. An operating setting (yard set).
+# Default true.
+pages = true
 # Optional: the group the socket is given (mode 0660), so its members reach
 # it. Absent, the socket keeps yardd's own group. The box sets yard-clients
 # (deploy/INSTALL.md).
@@ -610,6 +620,9 @@ worker_token_days = 30
 # The command that starts yardd, which System shows while yardd is not
 # answering. With none, System names no command.
 # start_command = "systemctl --user start yardd"
+# Whether pages are shown. Off, no live page is listed or filled and none of
+# their queries runs. Read again on a reload.
+# pages = true
 # Files on a post: the largest file and the most files/ holds, in bytes,
 # and the kinds taken (png, jpeg, webp, gif, pdf, html, svg, markdown, csv,
 # json, text; default all).
@@ -712,6 +725,15 @@ sweep_minutes = 15
 # That runner's socket. Default /run/<account>/runner.sock; refused without
 # account.
 # runner = "/run/yard-role-coordinator/runner.sock"
+# The role's account on another host, as a table after every other key here:
+# what deploy/provision-role.py set up there (docs/design/role-machines.md,
+# section 2). All four are required. Placing a role on another host is still
+# refused, so this has no effect yet.
+# [machines.<host>]
+# account = "yard-role-coordinator"
+# uid = 12001
+# runner = "/run/yard-role-coordinator/runner.sock"
+# policy_digest = "<64 hex digits>"
 # How many of its activations run at once. Default 2; 0 is refused.
 # max_parallel = 2
 # How long one activation may run, in minutes. Default 30.
@@ -766,6 +788,8 @@ ratifier = "flywheel"
 [roles.flywheel]
 activations = false
 ratifier = "surveyor"
+# Optional, when [skills] is configured: selected skills for each role run.
+# skills = { tdd = "always", codebase-design = "useful" }
 [roles.switchyard]
 activations = false
 ratifier = "surveyor"
@@ -839,6 +863,14 @@ every_hours = 4
 # Unset, there is no pack. In force at `yard config reload`.
 # [skills]
 # repo = "example/skills"
+#
+# A pipeline's job and review nodes name the skills their jobs get: "always"
+# puts the skill's text in the brief, "useful" names it there. Under
+# pipeline.default, a table holding only skills adds to the built-in node.
+# [pipeline.default.build]
+# skills = { tdd = "always", codebase-design = "useful" }
+# [pipeline.default.code_review]
+# skills = { code-review = "useful" }
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first

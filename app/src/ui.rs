@@ -22,7 +22,6 @@ use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
 
 use crate::bundle::{self, Info};
-#[cfg(not(target_arch = "wasm32"))]
 use crate::client::Http;
 use crate::client::{Fetch, ReadError};
 use crate::flags::Flags;
@@ -62,18 +61,21 @@ pub mod tickets;
 /// The list of screens. Each line is `Variant: module`, where `src/ui/<module>.rs` holds
 /// `pub struct Variant` and `pub fn view(&Variant, &Kit, back: bool, &Device) -> El`; `back` is true when a
 /// screen is under it on the stack. A new screen adds two lines: `pub mod <module>;` above, and
-/// `Variant: module` here.
+/// `Variant: module` here. After the `;` are the screens whose content `State` holds, drawn by
+/// `view(&State, &Kit, back, &Device)`.
 macro_rules! screens {
-    ($($variant:ident: $module:ident),* $(,)?) => {
+    ($($variant:ident: $module:ident),* ; $($held:ident: $from:ident),* $(,)?) => {
         // The stack holds few screens; their size does not matter.
         #[allow(clippy::large_enum_variant)]
         pub(crate) enum Screen {
             $($variant($module::$variant),)*
+            $($held($from::$held),)*
         }
 
-        fn draw(screen: &Screen, k: &Kit, back: bool, device: &Device) -> El {
+        fn draw(st: &State, screen: &Screen, k: &Kit, back: bool, device: &Device) -> El {
             match screen {
                 $(Screen::$variant(s) => $module::view(s, k, back, device),)*
+                $(Screen::$held(_) => $from::view(st, k, back, device),)*
             }
         }
 
@@ -81,6 +83,7 @@ macro_rules! screens {
         fn name(screen: &Screen) -> &'static str {
             match screen {
                 $(Screen::$variant(_) => stringify!($variant),)*
+                $(Screen::$held(_) => stringify!($held),)*
             }
         }
     };
@@ -113,13 +116,18 @@ screens! {
     TextFile: text_file,
     Recent: recent,
     TicketSheet: ticket_sheet,
-    Tickets: tickets,
+    Tickets: tickets;
+    Pages: pages,
 }
 
 mod about;
 #[cfg(test)]
 mod about_tests;
 pub(crate) mod answers;
+#[cfg(target_os = "macos")]
+mod app_measure;
+#[cfg(any(target_os = "macos", test))]
+mod app_scroll_measure;
 pub(crate) mod attach;
 pub(crate) mod bar;
 pub(crate) mod card;
@@ -127,6 +135,7 @@ pub(crate) mod cards;
 mod code;
 pub(crate) mod compose;
 mod conversation;
+mod daily_speed;
 mod destination_picker;
 mod dialog_surface;
 mod display_names;
@@ -150,12 +159,12 @@ mod needs;
 mod new_thread;
 mod notify;
 mod owner_cards;
-// Only the feature-gated inspection window draws a page today.
-#[cfg_attr(not(test), allow(dead_code))]
 mod page;
 mod page_cache;
-#[cfg(all(feature = "page-viewer", not(target_arch = "wasm32")))]
+mod page_frame;
+#[cfg(feature = "page-viewer")]
 pub mod page_viewer;
+mod pages;
 mod pause;
 mod phone_box;
 mod placement;
@@ -167,6 +176,7 @@ pub(crate) mod rich;
 mod rounds;
 mod row_text;
 pub(crate) mod signin;
+mod skills;
 pub(crate) mod split;
 mod system_fuel;
 mod system_glance;
@@ -198,7 +208,7 @@ mod foot_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
-mod sample_tests;
+mod skills_tests;
 #[cfg(test)]
 mod system_layout_tests;
 #[cfg(test)]
@@ -210,13 +220,6 @@ pub(crate) mod system_tests;
 pub const APP_ID: &str = "dev.yard.app";
 /// The settings key of the kept origin.
 const ORIGIN: &str = "origin";
-
-/// Keeps `origin` in `prefs`, as an address that passed is kept: the next State opens on Home.
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn keep_origin(prefs: &mut Prefs, origin: &str) {
-    // Prefs held in memory, where a set cannot fail.
-    let _ = crate::prefs::set(prefs, ORIGIN, &origin.to_owned());
-}
 
 /// From this width the window is the left column, the main column and the rail (Amendment
 /// 2026-12-06 (10)); under it, one screen at a time with the bottom bar.
@@ -238,10 +241,7 @@ use state::stack;
 
 /// The state `AppSpec` names; `app_with`'s `init` takes its place.
 fn launch() -> State {
-    #[cfg(not(target_arch = "wasm32"))]
     let (fetch, prefs) = (Arc::new(Http::new()), Prefs::open(APP_ID));
-    #[cfg(target_arch = "wasm32")]
-    let (fetch, prefs) = (Arc::new(crate::sample::Sample), crate::sample::prefs());
     State::new(fetch, prefs, Device::this(), None)
 }
 
@@ -250,10 +250,6 @@ fn launch() -> State {
 const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn keep_clock_fresh(handle: AppHandle<State>) {
-    // A browser has no threads; the web build's times do not refresh by themselves yet.
-    if cfg!(target_arch = "wasm32") {
-        return;
-    }
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(CLOCK_TICK);
@@ -290,7 +286,7 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 pub(crate) fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     app_with(fetch, prefs, device, Flags::default())
 }
@@ -316,6 +312,7 @@ pub(crate) fn app_with(
     };
     // Whether the owner can see the window decides whether a post drawn is seen (app.md, Direct).
     let mut app = App::new(spec)
+        .release_surface_when_hidden(std::time::Duration::from_secs(5))
         .on_key_capture(keys)
         .on_visibility(shown)
         .on_focus(front)
@@ -344,7 +341,24 @@ pub(crate) fn app_with(
     if cfg!(target_os = "macos") {
         app = app.color_scheme(chosen);
     }
+    #[cfg(target_os = "macos")]
+    let timing = flags.measure_app.then(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(app_measure::Timing::new(
+            crate::platform::process_start::process_start(),
+            flags.measure.is_none(),
+        )))
+    });
+    // Rune holds one such callback, so ordinary use is not timed in a measuring run.
+    #[cfg(target_os = "macos")]
+    if let Some(timing) = timing.clone() {
+        app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
+    }
+    let ordinary = daily_speed::wanted(&flags);
+    if ordinary {
+        app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
+    }
     let handle = app.handle();
+    let reports = handle.clone();
     let ready = handle.clone();
     let clock = handle.clone();
     let count = handle.clone();
@@ -357,6 +371,16 @@ pub(crate) fn app_with(
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
         st.keep_session = flags.data_dir.is_none();
         st.measure = flags.measure.map(|m| measure::Run::new(m, Some(handle)));
+        #[cfg(target_os = "macos")]
+        {
+            st.app_measure = timing;
+        }
+        if ordinary {
+            st.speed = Some(daily_speed::Tracker::new(&st).into());
+            crate::platform::on_reports(move |found| {
+                reports.update(move |st, _| daily_speed::reported(st, &found));
+            });
+        }
         st
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.
@@ -370,6 +394,21 @@ pub(crate) fn app_with(
             mac::keep_count_fresh(count.clone());
         }
     })
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::fixtures::Fake;
+
+    #[test]
+    fn app_requests_surface_release_after_five_seconds() {
+        let app = app(Arc::new(Fake::console()), Prefs::memory(), Device::this());
+        assert_eq!(
+            app.release_surface_hidden,
+            Some(std::time::Duration::from_secs(5))
+        );
+    }
 }
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the

@@ -5,14 +5,12 @@
 //! ticket, the jobs' reports, the decisions and the evidence, and the GitHub
 //! port redacts what is sent.
 
+use crate::store::WHY_NO_TEST;
 use crate::templates::{Part, PrTemplate};
 use crate::types::{FindingId, JobId};
 
 /// The most lines a `CHANGED:` or `CHECK:` block shows.
 pub(crate) const BLOCK_LINES: usize = 5;
-
-/// How a build's `left_out` line that says why it wrote no test starts.
-pub(crate) const WHY_NO_TEST: &str = "Why no test:";
 
 /// What a PR body is made of.
 #[derive(Debug, Default)]
@@ -35,6 +33,9 @@ pub(crate) struct Parts<'a> {
     /// Why a bug's build made no failing test, from its handoff's
     /// `Why no test:` line.
     pub(crate) why_no_test: Option<String>,
+    /// For a bug whose cause was found by reading the code alone: that it
+    /// was never reproduced, where the cause is and the test that failed.
+    pub(crate) unreproduced: Option<String>,
     /// Each role decision as its list line.
     pub(crate) decisions: Vec<String>,
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
@@ -129,6 +130,12 @@ pub(crate) fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
         if !placed && let Some(why) = &parts.why_no_test {
             lines.push(format!("{WHY_NO_TEST} {why}"));
         }
+        // The claim is never dropped for a template with no place for it.
+        if !template.holds("unreproduced")
+            && let Some(claim) = &parts.unreproduced
+        {
+            lines.push(claim.clone());
+        }
         block(&Some(lines))
     };
     template.fill(
@@ -147,6 +154,7 @@ pub(crate) fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             "check" => text(parts.check_block()),
             "left_out" => text(left_out()),
             "why_no_test" => text(parts.why_no_test.clone().unwrap_or_default()),
+            "unreproduced" => text(parts.unreproduced.clone().unwrap_or_default()),
             "weakened" => text(block(&parts.weakened)),
             "done_when" => headed_part("Done when"),
             "decisions" => text(parts.decisions.join("\n")),
@@ -387,6 +395,7 @@ mod tests {
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
             why_no_test: Some("No test can reach the clock.".to_string()),
+            unreproduced: Some("This bug was never reproduced.".to_string()),
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),
@@ -417,6 +426,7 @@ mod tests {
             "## How to check\n\n- `cargo test widget`: 3 pass",
             "## Left out\n\n- The four-item case.",
             "## Why no test\n\nNo test can reach the clock.",
+            "## Never reproduced\n\nThis bug was never reproduced.",
             "## Weakened tests\n\n- `widget_full` asserts less.",
             "## Done when\n\n- [ ] a test",
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
@@ -435,16 +445,19 @@ mod tests {
     fn a_template_with_no_place_for_why_no_test_keeps_it_under_left_out() {
         let parts = Parts {
             why_no_test: Some("No test can reach the clock.".to_string()),
+            unreproduced: Some("This bug was never reproduced.".to_string()),
             ..Parts::default()
         };
         let template = PrTemplate::parse("{link}\n\n## Left out\n\n{left_out}\n").unwrap();
         assert_eq!(
             render(&template, &parts),
-            "## Left out\n\n- Why no test: No test can reach the clock."
+            "## Left out\n\n- Why no test: No test can reach the clock.\n\
+             - This bug was never reproduced."
         );
         assert_eq!(
             render(&PrTemplate::default(), &parts),
-            "## Why no test\n\nNo test can reach the clock."
+            "## Why no test\n\nNo test can reach the clock.\n\n\
+             ## Never reproduced\n\nThis bug was never reproduced."
         );
     }
 
@@ -462,6 +475,7 @@ mod tests {
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
             why_no_test: None,
+            unreproduced: None,
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),

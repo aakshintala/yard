@@ -325,8 +325,7 @@ pub(super) fn subject_part(
                 true => "(none listed)".to_string(),
                 false => done_when.join("\n"),
             };
-            let events = store.events(ticket.id)?;
-            let last = &events[events.len().saturating_sub(EVENTS_CAP)..];
+            let last = store.last_events(ticket.id, EVENTS_CAP)?;
             shown_event = last.last().map(|event| event.seq);
             let lines: Vec<String> = last.iter().map(event_line).collect();
             // The whole lead stays when the subject fits the budget. Over

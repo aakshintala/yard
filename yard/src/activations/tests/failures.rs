@@ -2,6 +2,7 @@
 //! and what closes or answers the subject before it is raised (D-1075, t-1114).
 
 use super::*;
+use crate::StoreConfig;
 
 #[test]
 fn failed_closed_ticket_commitment_restarts() {

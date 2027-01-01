@@ -8,7 +8,6 @@ mod adopt;
 mod describe;
 mod drive;
 pub(crate) use crate::ticket_state::event;
-pub(crate) mod event_read;
 pub(crate) use crate::ticket_state::evidence;
 mod fix_quotes;
 mod hand_verdict;
@@ -35,8 +34,8 @@ pub use drive::{
     Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, MainSince, OtherHosts,
     PortReleases, RERUN_FIRST_BRIEF, Releases, Report, SLOT_KEPT_BRIEF, check_ci_ended_add,
     check_main_green_add, check_release_add, check_run_ended_add, end_unwaited_ci, ends_by_form,
-    ends_only_through_tool, first_containing, is_reviewer, log_failures, main_since, run_end_line,
-    run_outcome, run_unreadable_line,
+    ends_only_through_tool, first_containing, github_wait_over, is_reviewer, log_failures,
+    main_since, run_end_line, run_outcome, run_unreadable_line,
 };
 pub(crate) use drive::{ParkedJob, amendment_items, overlap_open, overlap_stands, parked_job};
 // Compatibility path for branches still sending amendments through the conductor.
@@ -49,7 +48,7 @@ pub use event::{
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
 pub(crate) use pipeline::Pipeline;
-pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place, position};
+pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
 #[allow(unused_imports)] // Compatibility paths for callers moving to values.

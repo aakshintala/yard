@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+use crate::service::work_log::WorkLog;
 use crate::store::{Store, StoreError};
 use crate::types::Timestamp;
 
@@ -30,6 +31,8 @@ pub(super) struct Checks {
     boundary: Option<i64>,
     /// The results of the checks now running; closed when all have run.
     running: Option<Receiver<(i64, Result<i64, String>)>>,
+    /// Where its thread's CPU is counted.
+    work: Arc<WorkLog>,
 }
 
 impl Default for Checks {
@@ -52,7 +55,13 @@ impl Checks {
             count,
             boundary: None,
             running: None,
+            work: Arc::default(),
         }
+    }
+
+    /// Count the CPU of its thread in `work`.
+    pub(super) fn noting(self, work: Arc<WorkLog>) -> Checks {
+        Checks { work, ..self }
     }
 
     /// Store what the running checks have read, then start the checks of a
@@ -82,10 +91,12 @@ impl Checks {
         }
         let path = store.count_path()?;
         let count = self.count.clone();
+        let work = self.work.clone();
         let (send, receive) = channel();
         std::thread::Builder::new()
             .name("counts".to_string())
             .spawn(move || {
+                let _cpu = work.cpu_span("count checks");
                 for check in checks {
                     let read = count(&path, &check.role, &check.query);
                     if send.send((check.id, read)).is_err() {

@@ -717,6 +717,7 @@ fn two_assertions_checked_against_one_stored_passkey_each_update_the_newest() {
                 file_name: None,
                 visible: None,
                 bearer: false,
+                host: None,
                 body: b"{}",
             })
             .unwrap()
@@ -1034,6 +1035,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 file_name: None,
                 visible: None,
                 bearer: false,
+                host: None,
                 body: signed_body.as_bytes(),
             })
             .unwrap();
@@ -1081,6 +1083,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
         start_command: None,
+        pages: true,
         file_max_bytes: 10_000_000,
         files_max_total_bytes: 5_000_000_000,
         file_kinds: crate::store::FileKind::ALL.to_vec(),

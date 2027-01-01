@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::store::outside::{OutsideDraft, UNCERTAIN};
@@ -195,11 +196,12 @@ fn run(mut tick: impl FnMut() -> Result<(), StoreError>, mut wait: impl FnMut() 
     }
 }
 
-pub(super) fn start(current: &crate::config::Live) {
-    let current = current.clone();
+pub(super) fn start(current: &crate::config::Live, shared: &super::Shared) {
+    let (current, work) = (current.clone(), shared.work.clone());
     super::named_thread("outside-posts", move || {
         run(
             || {
+                let _cpu = work.cpu_span("outside posts");
                 let config = current.get();
                 let store = Store::open_configured(&config, Arc::new(SystemClock))?;
                 let api = config

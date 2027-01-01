@@ -136,6 +136,29 @@ pub struct ToolReport {
     /// The first line `--version` prints; `None` when it could not be read.
     #[serde(default)]
     pub version: Option<String>,
+    /// Whether the account's Fiber home could start a role on each of the
+    /// `models` asked about, or why not; `None` when none was, or from a
+    /// runner that does not check it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Result<(), String>>,
+}
+
+/// The reply to `tool_check`: how an attempt at a tool's activation check
+/// stands in the account the runner serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum TargetCheck {
+    /// The runner's config names no check.
+    Unset,
+    /// A check of the tool runs: this attempt, or an earlier one.
+    Running,
+    /// The attempt is over. `failure` says why its report does not count;
+    /// `report` is what the check printed, `None` when it left nothing
+    /// readable.
+    Ended {
+        failure: Option<String>,
+        report: Option<String>,
+    },
 }
 
 /// `cargo --version` in one repo's clone: its exit status (`None` when it
@@ -536,11 +559,25 @@ pub enum Message {
     Cargo { id: u64, repos: Vec<String> },
     /// yardd's doctor, to a role's own runner: whether `harness`'s
     /// `program` is on the runner's `path` and signed in, as the runner's
-    /// user. The reply carries a [`ToolReport`].
+    /// user. `models` are the role's models on Fiber, whose home is then
+    /// checked as a start checks it. The reply carries a [`ToolReport`].
     Tool {
         id: u64,
         harness: String,
         program: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        models: Vec<String>,
+    },
+    /// yardd to a placed role's account runner: what became of the attempt
+    /// `run` to check `version` of `harness`'s `program`, started now when it
+    /// never was and no other check of the tool runs. The command is the
+    /// runner's own config's. The reply carries a [`TargetCheck`].
+    ToolCheck {
+        id: u64,
+        harness: String,
+        program: String,
+        version: String,
+        run: String,
     },
     /// Doctor asks the runner which build is running, not which is on disk.
     Build { id: u64 },
@@ -704,6 +741,7 @@ impl Message {
             | Message::Repos { id }
             | Message::Cargo { id, .. }
             | Message::Tool { id, .. }
+            | Message::ToolCheck { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::CloneRepo { id, .. }
@@ -749,6 +787,7 @@ impl Message {
             | Message::Repos { id }
             | Message::Cargo { id, .. }
             | Message::Tool { id, .. }
+            | Message::ToolCheck { id, .. }
             | Message::Build { id }
             | Message::ToolsTree { id, .. }
             | Message::CloneRepo { id, .. }

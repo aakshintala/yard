@@ -9,7 +9,10 @@
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
 //! error answer and is closed.
 
+use crate::StoreConfig;
 use crate::ports::github::reader::reading;
+#[cfg(test)]
+use crate::store::testing::TicketEvents;
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -149,6 +152,7 @@ impl Server {
                     continue;
                 }
             };
+            let _cpu = server.shared.work.cpu_span("socket accept");
             if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 open.fetch_sub(1, Ordering::SeqCst);
                 let reason = format!("{MAX_CONNECTIONS} connections are open; answered busy");
@@ -425,6 +429,22 @@ impl Server {
                     deploying = true;
                     return Err(CliError::Deploying(deploying_text(&deploy)));
                 }
+            }
+            if from.is_some()
+                && matches!(
+                    request.command,
+                    Command::Host {
+                        command: HostCommand::Rent { .. }
+                            | HostCommand::Sleep { .. }
+                            | HostCommand::Delete { .. }
+                            | HostCommand::List,
+                    }
+                )
+            {
+                let error =
+                    CliError::Service("rented host commands are refused over the network".into());
+                refused(&error);
+                return Err(error);
             }
             refuse_reserved(&request.command).inspect_err(refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
@@ -777,7 +797,46 @@ impl Server {
             _ => None,
         };
         let cap = role.map(|role| crate::cli::skill::output_cap(&config, role));
-        crate::cli::skill::skill_command(command, &config, self.clock.now(), cap)
+        let activation = match &caller.token {
+            Presented::Valid(token) if role.is_some() => token.activation_id,
+            _ => None,
+        };
+        let pin = match activation {
+            Some(id) => {
+                Store::open_configured(&config, self.clock.clone())?.activation_skills(id)?
+            }
+            None => self.job_pin(&config, caller)?,
+        };
+        crate::cli::skill::skill_command(command, &config, self.clock.now(), cap, pin.as_ref())
+    }
+
+    /// What a lane's or a review job's token may read of the skills pack: its
+    /// own job's pin, under every `enforce` value. `None` for any other
+    /// caller, who reads the pack.
+    fn job_pin(
+        &self,
+        config: &crate::config::Config,
+        caller: &Caller,
+    ) -> Result<Option<crate::skills::Pin>, CliError> {
+        let name = caller.actor.name();
+        if !(name.starts_with("lane:") || name.starts_with("reviewer:")) {
+            return Ok(None);
+        }
+        // A claim's token names no job, so it reads nothing.
+        let job = match &caller.token {
+            Presented::Valid(token) => token.scope["job"].as_str(),
+            _ => None,
+        };
+        let pin = match job {
+            Some(job) => Store::open_configured(config, self.clock.clone())?.job_skills(job)?,
+            None => None,
+        };
+        match pin.filter(|pin| !pin.skills.is_empty()) {
+            Some(pin) => Ok(Some(pin)),
+            None => Err(CliError::Service(format!(
+                "{name} may not read the skills pack: its job's node names no skill"
+            ))),
+        }
     }
 
     #[allow(clippy::large_stack_frames)] // the stored-settings read grew the frame past the lint; it runs once on a big thread stack
@@ -1292,6 +1351,13 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 crate::cli::host_resume(&store, host, step, by.as_deref().unwrap_or("admin"))
             }
+            Command::Host {
+                command:
+                    command @ (HostCommand::Rent { .. }
+                    | HostCommand::Sleep { .. }
+                    | HostCommand::Delete { .. }
+                    | HostCommand::List),
+            } => self.rented_host(command),
             Command::Restart {
                 command: RestartCommand::Role { role },
             } => {
@@ -1487,6 +1553,8 @@ mod own_stop_tests;
 mod park_until_tests;
 #[cfg(test)]
 mod post_edit_tests;
+#[cfg(test)]
+mod rented_host_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]

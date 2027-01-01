@@ -34,6 +34,7 @@ mod reminders;
 mod resume;
 mod role_alerts;
 mod role_names;
+mod role_skills;
 mod role_sweeps;
 mod sessions;
 mod settlement;
@@ -45,6 +46,8 @@ mod starts;
 mod status;
 mod stop_sweeps;
 mod sweeps;
+mod target_check;
+mod thread_skills;
 mod ticket_wait;
 mod tool_check;
 mod triggers;
@@ -52,6 +55,7 @@ mod unstarted;
 mod wake_models;
 mod warm;
 
+use crate::StoreConfig;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,6 +67,7 @@ use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::JobOutput;
 use crate::ports::job_runner::Usage;
 use crate::ports::job_runner::fake::FakeJobRunner;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::ticket;
 use crate::store::{
     ActivationState, EndReason, LessonKind, NewLesson, NewPost, PostFilter, PostKind, SessionDay,

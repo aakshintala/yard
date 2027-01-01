@@ -98,7 +98,7 @@ It reads and shows; it limits nothing.
 |---|---|
 | Which tickets | Every open ticket the claim step has taken and that has not merged. A ticket never claimed is in no count, and neither is a closed one |
 | Stopped | One whose last record is a park or a spend stop. It is counted in `stopped` and in no phase |
-| Lane or next job | Its open wait's reason keeps its next job from starting: `lane_cap`, `outranked`, `repo_lanes`, `open_prs`, `job_cap`, `memory`, `disk`, `cpu`, `host`, `no_tools`, `paused`, `sweep`, `spend`, `backoff`, `no_model` or `dispatch_stopped` (worker.md 6b) |
+| Lane or next job | Its open wait's reason keeps its next job from starting: `lane_cap`, `outranked`, `repo_lanes`, `open_prs`, `job_cap`, `memory`, `disk`, `cpu`, `host`, `host_waking`, `host_spend`, `no_tools`, `paused`, `sweep`, `spend`, `backoff`, `no_model` or `dispatch_stopped` (worker.md 6b) |
 | Waiting on CI | A ticket whose open wait is `ci` or `ci_queued` is in GitHub tests, whatever its derived step: the events alone do not show that CI is still running |
 | The other five | Any other ticket is where its step is, derived as the ticket list derives it, with no PR read. Writing and fixing: questions, diagnose, plan, plan verify, build, fix, merge main. Review: review, verify. Checks: check, command, so the build-slot queue of a check is here, and that of a build or fix under writing. GitHub tests: push, open PR, wait CI, rerun CI. Waiting to merge: merge, after merge. Where a pipeline runs checks beside reviews, the ticket is at the first of them with no result |
 | Waiting | The ticket has an open `ticket_waits` row. A ticket with a model job running has none |
@@ -142,7 +142,7 @@ Yard checks fuel before it starts work; the gauge informs and asks nothing, and 
 | `silent` | `[{role, since}]` |
 | `start_command` | Null with none set |
 | On each of `hosts[]` | `connected`, `since` (when it connected, or when it went away), `jobs` (its job slots), `jobs_busy`, `waiting: {lanes, builds, jobs}` (distinct tickets whose open `ticket_waits` row names the host with reason `lane_cap`, `build_slot` or `job_cap`; a row with no host counts on none) and `worker: {version, build, protocol, refused, threads}` (for a host not connected, the last it sent, null if never) |
-| `ready_any_lane` | Additive integer: distinct unplaced tickets with an open capacity wait (`lane_cap`, `job_cap` or `outranked`) and no host, ready for any lane. Old closed rows are not rewritten. A new unplaced capacity wait names a host only for a host-marked ticket or when exactly one configured host passes `serves()`, the repo's kind rule and `mark_bars()`; full lanes do not restrict eligibility. Placed waits are unchanged. Older servers omit it, read as zero. |
+| `ready_any_lane` | Additive integer: distinct unplaced tickets with an open capacity wait (`lane_cap`, `job_cap` or `outranked`) and no host, ready for any lane. A new unplaced capacity wait names a host only for a host-marked ticket or when exactly one configured host passes `serves()`, the repo's kind rule and `mark_bars()`; full lanes do not restrict eligibility. Placed waits are unchanged. Older servers omit it, read as zero. |
 | On each of `waiting[]` | `why`: the ticket's open `ticket_waits` row, `{reason, host, cause, detail, since}`, which the page words from worker.md 6b's reasons, null before its first tick ("Not looked at yet") |
 
 `waiting[]`, `passkeys[]`, `backup` and `recorded_answers[]` stay in the read.

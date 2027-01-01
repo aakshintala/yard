@@ -157,17 +157,17 @@ pub(crate) fn would_park(
         // it is logged and the scan goes on, so one bad ticket does not stop
         // `yardd` starting. The ticket's own pass reads its record strictly,
         // fails, and parks by the error streak (t-1090).
-        let events = match super::event_read::strict(&store.events(ticket.id)?) {
-            Ok(events) => events,
-            Err(error) => {
+        let facts = match crate::store::event_read::strict_facts(store, ticket.id) {
+            Ok(facts) => facts,
+            Err(error @ crate::store::StoreError::BadEvent { .. }) => {
                 eprintln!(
                     "yardd: {} not checked for a pipeline park: {error}",
                     ticket.id
                 );
                 continue;
             }
+            Err(error) => return Err(error),
         };
-        let facts = super::Facts::fold(&events);
         if facts.finished || facts.merged {
             continue;
         }
@@ -205,6 +205,7 @@ mod configured_tests {
     use super::tests::DEFAULT;
     use super::tests::has;
     use super::*;
+    use crate::store::testing::TicketEvents;
     /// An unparseable event on one ticket does not stop the scan of the
     /// others (t-1090).
     #[test]
@@ -227,6 +228,7 @@ mod configured_tests {
     fn a_loaded_label_gate_sends_a_labelled_ticket_to_its_node_and_not_another() {
         use crate::conductor::event::Event;
         use crate::conductor::{Facts, Position, Shape, Step, place};
+        use crate::store::testing::FactsFold;
         use crate::store::{Moved, testing};
         let text = DEFAULT.replace(
             "when = \"diagnose_first\"",

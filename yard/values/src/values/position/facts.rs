@@ -204,6 +204,12 @@ pub struct Facts {
     /// a code or behaviour kind, the node it names or the default
     /// pipeline's of that kind.
     pub reviewed_nodes: Vec<String>,
+    /// The newest job of a recorded review whose node is not
+    /// `second_review`, a reopened ticket's earlier ones included.
+    pub last_first_review: Option<JobId>,
+    /// The job of each recorded `second_review`, a reopened ticket's earlier
+    /// ones included.
+    pub second_reviews: Vec<JobId>,
     /// Every placement on record, with the reviews ended since: a review a
     /// placement covers has not read the head until it ends again
     /// (`Pipeline::has_read`).
@@ -755,6 +761,8 @@ pub struct MergeRepair {
     pub main: CommitSha,
     /// The files that conflicted.
     pub files: Vec<String>,
+    /// The head the merge began from, for one still owed.
+    pub from: Option<CommitSha>,
     /// The fix job, once it finished the merge.
     pub job: Option<JobId>,
     /// The ticket's newest job when the repair started; see

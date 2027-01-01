@@ -1,6 +1,7 @@
 //! Access-only repos must not spend requests or start factory work.
 
 use super::*;
+use crate::StoreConfig;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct ReloadingPass {
@@ -86,7 +87,7 @@ fn a_reload_during_a_job_saves_work_frees_the_lane_and_resumes_when_disabled() {
     assert_eq!(shared.slots(&config.service.host).in_use(), 0);
     assert!(
         store
-            .history(id)
+            .events_named(id, &[crate::store::WIP_SAVED])
             .unwrap()
             .iter()
             .any(|event| event.name == crate::store::WIP_SAVED)

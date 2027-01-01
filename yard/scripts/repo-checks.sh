@@ -18,8 +18,8 @@
 #   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
-#   hermetic     scripts/hermetic.sh, the hermetic-test lint, and the
-#                literal-main source scan: no build
+#   hermetic     scripts/hermetic.sh, the hermetic-test lint, literal-main,
+#                and the ticket-history boundary source scan: no build
 #   features     no dev-dependency changes the features of a package the
 #                normal build uses (t-851): `cargo tree` (CARGO names its
 #                cargo, default `cargo`), no build. `cargo test` resolves
@@ -421,16 +421,16 @@ run_rules() {
 
 check_merge_check() {
   python3 yard/scripts/released-steps.py check || return 1
-  grep '^yard/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' | sort >"$scratch/migrations"
+  grep '^yard/store/src/store/migrations/[^/]*\.sql$' "$list" | sed 's|.*/||' | sort >"$scratch/migrations"
   if [ ! -s "$scratch/migrations" ]; then
-    echo "yard/src/store/migrations:1: no migrations"
+    echo "yard/store/src/store/migrations:1: no migrations"
     return 1
   fi
   migration_count=$(awk '$0 != "0000_baseline.sql" { n++ } END { print n+0 }' "$scratch/migrations")
   if [ "$migration_count" -gt 50 ]; then
-    echo "yard/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
+    echo "yard/store/src/store/migrations:1: warning: $migration_count migrations follow the baseline; a squash is due (contracts.md, Migrations)"
   fi
-  if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
+  if ! migration_clashes yard/store/src/store/migrations yard/store/src/store/migration_checks.rs "$scratch/migrations"; then
     echo "Rename the newer migration to a version after every migration on the base branch:"
     echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
     return 1
@@ -656,6 +656,23 @@ check_briefs() {
 # `UNDECIDED:` prefix. Until RR4 the fix and verify briefs treat it as an
 # undecided finding, so a fix proposes a doc line and a verify holds a
 # user-visible one for surveyor.
+# t-3309: a status note and the stand-up summary take the owner's four headings,
+# in this order (roles.md, "The template"); the stand-up has no From you.
+= yard/briefs/status.md
+*;;has;;**What changed**
+*;;has;;**What's going right**
+*;;has;;**What's going wrong**
+*;;has;;**What I'm doing next**
+*;;has;;**From you:**
+*;;lacks;;## Needs you
+
+= yard/briefs/standup.md
+*;;has;;**What changed**
+*;;has;;**What's going right**
+*;;has;;**What's going wrong**
+*;;has;;**What I'm doing next**
+*;;lacks;;From you
+
 = yard/briefs/verify.md
 *;;has;;UNDECIDED
 *;;has;;`spec_gap`
@@ -791,6 +808,7 @@ check_hermetic() {
   hermetic_status=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
   python3 -B yard/scripts/literal-main.py || hermetic_status=$?
+  python3 -B yard/scripts/ticket-history.py || hermetic_status=$?
   return "$hermetic_status"
 }
 

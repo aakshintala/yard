@@ -14,15 +14,12 @@ A post's address is the thread's address with `/post/<id>` after it.
   The page loads no image, frame or script a post names.
   A URL in a body is a link that opens in a new tab with no referrer; `#<post id>` is the only other thing made a link.
   A ticket's page links its pull request's files view as "Changes".
-- The typeface was served by `yardd` from `yard/console/fonts/`; the files went with the page (t-1129).
-  The page loaded nothing from another origin.
 - The console follows the device's light or dark setting.
 - Colour: yellow marks what needs the owner and nothing else.
   An unread count is drawn in the text colour.
   The role marks are the only other colour.
   An event line is small and grey.
-- Role marks are drawn from `console/marks.json`.
-  The file stays, compiled into `yardd` and the app; its `/marks.json` route went with the page (t-1129).
+- Role marks are drawn from `console/marks.json`, compiled into `yardd` and the app.
 - `GET /api/tickets`, `/api/roles` and `/api/activity` stay served; the role sheet is reached from the head of a Direct conversation.
 - The page draws no line that describes its own working: nothing such as "Older threads load as you scroll up" or "<n> done tickets continue below".
 - Text size: a role's post and the owner's post use the same text size.
@@ -70,7 +67,7 @@ The left column is always in view and holds what a home page would.
 
 | Item | Rule |
 |---|---|
-| The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Recent with the Needs you count and no bold; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, System; and at the foot the System at a glance glyph beside the Settings gear. Tickets and System are yard's own places, as an app's screens: another app on the same primitives brings its own |
+| The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Recent with the Needs you count and no bold; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, Pages while pages are on (pages.md, "Pages in the app"), System; and at the foot the System at a glance glyph beside the Settings gear. Tickets, Pages and System are yard's own places, as an app's screens: another app on the same primitives brings its own |
 | The health dot | Beside "Yard": good while yard runs, the paused mark while paused, bad while `yardd` is not answering or the dispatcher is stalled (D-2603-2). Paused, stalled and down also show the word, "stalled" for the dispatcher. Not answering wins, then paused, then stalled. It opens System. The System row shows the same dot and word while yard is paused, stalled or down, and nothing while it runs |
 | A channel's row | Bold while it holds an unread thread (Unread). Its count is the threads in it that are unread; its accessible name ends with the count, as "<name>, 2 unread" |
 | A role's row under Direct | Follows the channel rule: its count is `direct[].unread`, the role's unread threads, drawn while it is above zero, and it is bold while `direct[].unread` is above zero. `direct[].needs_you` is not drawn on the row; those threads are in Needs you and its count. Its accessible name ends with the count after the state, as "<name>, idle, 2 unread". Its mark or picture carries the dot of `direct[].state` (app.md, "A role's state under Direct") |
@@ -110,7 +107,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Settings | A gear at the top right of home, named "Settings", with the "System at a glance" glyph to its left |
 | A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> threads, <m> need you" (with m at 0, "<n> threads"; with one, "1 needs you"), the Shelf glyph (at every width, before ⋯), and a round ⋯ where More holds Hide, and in the app Settings above it (app.md, "A channel's Settings") (a channel with nothing for More shows no ⋯). The name and the counts line wrap to two lines at most, then end with "…", at every text size and width; a name with no spaces breaks inside the word, the full name stays whole for VoiceOver, and on the Mac the cut name shows whole in a tooltip (D-1506-1). From 900px the channel's header card writes it "#<name>", with no space. A role's page is the same, with the role's name and no "#", and its pill is one button, named "About <Role>" and its counts, that opens the role's sheet ([A role's sheet](settings-reports.md#a-roles-sheet)). Back goes to home |
 | A thread's top | A round Back button, "Thread" with its place in a pill, and a round ⋯. Back goes to the channel, the role's page or Inbox the thread was opened from, or else to the thread's own channel |
-| Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
+| Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the history. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
 | The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, and Send shows while it is open or holds text |
 
 From 900px nothing floats over content but a channel's unread pill (A channel and a role's page, New replies): a window has room for a header row, and floating panels cover text the reader is scrolling to.

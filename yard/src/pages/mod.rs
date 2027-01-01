@@ -256,8 +256,10 @@ pub struct Refusal {
 mod fill_tests;
 
 mod fill;
+pub(crate) mod html;
 mod text;
-pub use fill::fill;
+pub(crate) use fill::{QUERY_TIME, fill_with, run_all};
+pub use fill::{fill, fill_as};
 pub use text::plain_text;
 
 /// Parse and validate a page without evaluating its queries.
@@ -280,17 +282,7 @@ pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
     if page.v != 1 {
         errors.push(refusal("v", "version must be 1"));
     }
-    if page.queries.len() > 10 {
-        errors.push(refusal("queries", "at most 10 queries"));
-    }
-    for (name, query) in &page.queries {
-        if !one_select(query) {
-            errors.push(refusal(
-                &format!("queries.{name}"),
-                "query must be one SELECT",
-            ));
-        }
-    }
+    check_queries(&page.queries, &mut errors);
     let mut count = 0;
     validate_parts(
         &page.parts,
@@ -309,15 +301,24 @@ pub fn parse(input: &[u8]) -> Result<Page, Vec<Refusal>> {
         Err(errors)
     }
 }
+fn check_queries(queries: &BTreeMap<String, String>, errors: &mut Vec<Refusal>) {
+    if queries.len() > 10 {
+        errors.push(refusal("queries", "at most 10 queries"));
+    }
+    for (name, query) in queries {
+        if !one_select(query) {
+            errors.push(refusal(
+                &format!("queries.{name}"),
+                "query must be one SELECT",
+            ));
+        }
+    }
+}
 // A semicolon in a quoted SQLite string or identifier is not a statement separator.
 // Queries are still run through the normal read-only query path when filling.
 fn one_select(query: &str) -> bool {
     let q = query.trim();
-    if !q.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("select"))
-        || !q
-            .get(6..7)
-            .is_some_and(|s| s.chars().all(char::is_whitespace))
-    {
+    if !yard_store::store::starts_a_select(q) {
         return false;
     }
     let bytes = q.as_bytes();
@@ -848,6 +849,29 @@ mod tests {
         );
         assert!(one_select("SELECT ';' AS value;"));
         assert!(!one_select("SELECT 1; SELECT 2"));
+    }
+    #[test]
+    fn query_prefixes_and_statement_boundaries() {
+        let check = |query: &str| {
+            let page =
+                serde_json::json!({"v": 1, "title": "query", "queries": {"q": query}, "parts": []});
+            parse(page.to_string().as_bytes()).is_ok()
+        };
+        for query in [
+            "WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "-- leading comment\n/* another */ WITH x AS (SELECT 1 AS a) SELECT a FROM x",
+            "/* comment */ SELECT 1",
+            "WITH RECURSIVE days(d) AS (SELECT date('2026-01-01') UNION ALL SELECT date(d, '+1 day') FROM days WHERE d < '2026-01-03') SELECT d FROM days",
+        ] {
+            assert!(check(query), "{query}");
+        }
+        for query in [
+            "WITH x AS (SELECT 1) SELECT 1; SELECT 2",
+            "-- comment\nWITH x AS (SELECT 1) SELECT 1; /* comment */ SELECT 2",
+            "VALUES (1)",
+        ] {
+            assert!(!check(query), "{query}");
+        }
     }
     #[test]
     fn query_comments_do_not_change_statement_boundaries() {

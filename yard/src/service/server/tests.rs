@@ -1,4 +1,5 @@
 use super::*;
+use crate::StoreConfig;
 use crate::ports::github::redact::RedactorConfig;
 
 use crate::config::Config;
@@ -1334,7 +1335,7 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     let rows = store.events(id).unwrap();
     let row = rows.last().unwrap();
     for _ in 0..2 {
-        crate::conductor::event_read::lenient(std::slice::from_ref(row));
+        crate::store::event_read::lenient(std::slice::from_ref(row));
     }
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert_eq!(value["dropped_events"], 2);

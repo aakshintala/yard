@@ -204,7 +204,7 @@ pub(super) fn first_lists_landed(st: &State) -> bool {
 }
 
 /// Whether every Home read in this pass has landed.
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
 }
@@ -525,14 +525,14 @@ pub(crate) fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .child(header(home, Some(device), k))
             .child(channels(&lists.nav, Some(home.more), k, !device.phone))
             .child(direct(&lists.nav, k))
-            .child(yard(Some(lists), health, k)),
+            .child(yard(Some(lists), health, device.phone, k)),
         // Down, with no lists to draw: the System row stays the way to System.
         (Some(note), _) if health.is_some() => col()
             .w_full()
             .pb(foot)
             .child(header(home, Some(device), k))
             .child(note)
-            .child(yard(None, health, k)),
+            .child(yard(None, health, device.phone, k)),
         (Some(note), _) => col()
             .w_full()
             .child(header(home, Some(device), k))
@@ -598,13 +598,15 @@ pub(crate) fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .child(recent)
                 .child(channels(&lists.nav, None, k, !device.phone))
                 .child(direct(&lists.nav, k))
-                .child(yard(Some(lists), health, k))
+                .child(yard(Some(lists), health, device.phone, k))
         }
-        (Some(note), _) if health.is_some() => col()
-            .w_full()
-            .pb(16.0)
-            .child(note)
-            .child(yard(None, health, k)),
+        (Some(note), _) if health.is_some() => {
+            col()
+                .w_full()
+                .pb(16.0)
+                .child(note)
+                .child(yard(None, health, device.phone, k))
+        }
         (Some(note), _) => note,
         _ => unreachable!("not_ready covers the other reads"),
     };

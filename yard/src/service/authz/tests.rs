@@ -99,6 +99,26 @@ fn page_check_is_for_roles_owner_and_admin_only() {
         assert!(always_applied(&command(&args)));
         assert!(owner_token_may(&command(&args)));
     }
+    row(&["page", "list"], &Fixed::default(), "yyyyy----");
+}
+
+/// pages.md, "Named pages": a page is kept by a role under its own name
+/// alone, and admin only removes; both hold under every `enforce` value.
+#[test]
+fn a_named_page_is_written_by_its_own_role_and_removed_by_admin_too() {
+    let facts = Fixed::default();
+    for (args, allowed) in [
+        (&["page", "put", "spend", "page.json"][..], "--yyy----"),
+        (&["page", "remove", "spend"], "-yyyy----"),
+    ] {
+        row(args, &facts, allowed);
+        assert!(always_applied(&command(args)));
+        assert!(!owner_token_may(&command(args)));
+        let other: Vec<_> = args.iter().copied().chain(["--by", "surveyor"]).collect();
+        let flywheel = Actor::Identity("role:flywheel".to_string());
+        let refused = authorize(&flywheel, &command(&other), &facts, config()).unwrap_err();
+        assert!(refused.0.contains("as another role"), "{refused}");
+    }
 }
 
 fn command(args: &[&str]) -> Command {
@@ -1185,6 +1205,44 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
 }
 
 #[test]
+fn rented_host_commands_are_chief_and_admin_only() {
+    let mut config = config().clone();
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    for args in [
+        vec!["host", "rent", "box"],
+        vec!["host", "sleep", "box"],
+        vec!["host", "sleep", "box", "--now"],
+        vec!["host", "delete", "box"],
+        vec!["host", "list"],
+    ] {
+        let command = command(&args);
+        assert!(always_applied(&command));
+        for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
+            assert!(
+                authorize(&actor, &command, &holding(), &config).is_ok(),
+                "{args:?}: {actor:?}"
+            );
+        }
+        for actor in [
+            Actor::Owner,
+            Actor::Identity("role:surveyor".into()),
+            Actor::Identity("lane:t-1".into()),
+            Actor::Identity("worker:box".into()),
+        ] {
+            assert!(
+                authorize(&actor, &command, &holding(), &config).is_err(),
+                "{args:?}: {actor:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_admin_and_the_chief_change_a_deploy() {
     let mut config = config().clone();
     let mut chief = config.role("chief");
@@ -1249,6 +1307,7 @@ fn role_github_tokens_are_scoped_to_named_repos_and_the_chief() {
         )
         .unwrap_err();
         assert!(error.0.contains("o/other"));
+        assert!(error.0.contains("without a token"), "{}", error.0);
         assert_eq!(
             gh_token_permissions(&actor, false, false, &config),
             Some(exact.clone())
@@ -1701,6 +1760,23 @@ fn the_store_answers_from_the_claim_and_the_record() {
         .append_event(ticket, crate::dispatcher::UNPARKED, &serde_json::json!({}))
         .unwrap();
     assert_eq!(store.last_park(ticket).unwrap(), None);
+    // An unreadable merge is not a receipt, but it must not hide an older
+    // valid merge from the authorization check.
+    store
+        .append_event(ticket, "merge.done", &serde_json::json!({}))
+        .unwrap();
+    assert!(!store.merged(ticket).unwrap());
+    store
+        .append_event(
+            ticket,
+            "merge.done",
+            &serde_json::json!({"pr": 1, "commit": "abc"}),
+        )
+        .unwrap();
+    store
+        .append_event(ticket, "merge.done", &serde_json::json!({}))
+        .unwrap();
+    assert!(store.merged(ticket).unwrap());
     // The lease runs out: nobody holds the ticket.
     clock.advance(Duration::from_secs(61));
     assert_eq!(Facts::holder(&store, ticket).unwrap(), None);

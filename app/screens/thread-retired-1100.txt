@@ -28,8 +28,10 @@ idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
 home-tickets "" 0 533 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 - "Tickets" 16 541 249 20 bg=#e0e0e0 ink=#202020
 - "11" 275 545 9 12 bg=#e0e0e0 ink=#606060
-home-system "" 0 569 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 577 268 20 bg=#e0e0e0 ink=#202020
+home-pages "" 0 569 300 36 bg=#e0e0e0 ink=#202020 label="Pages"
+- "Pages" 16 577 268 20 bg=#e0e0e0 ink=#202020
+home-system "" 0 605 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 613 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 328 692 bg=#e0e0e0 ink=#202020

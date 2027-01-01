@@ -15,6 +15,9 @@ contracts.md, Board, holds the store's side.
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
 | Editing | Only the author may edit an eligible post's text, at the revision they read. Protected posts cannot be edited. No post is deleted. See Post edits below |
 
+A post may bring skills from the owner's pack, which the thread then follows (skills.md, Skills on posts).
+`yard read` prints the names after the post.
+
 ### Post edits
 
 `yard post edit <post> --at <revision> [--by <author>] --text <text>` replaces a post's text.
@@ -55,11 +58,30 @@ An unedited post returns `[]`; a missing post returns 404.
 `yard read --id <post> --history` reads the same history without changing read or pickup state.
 The store records each edit atomically as `post.edited` (contracts.md, Board).
 
+### A post's page
+
+A role's message or question may carry a page (pages.md, "A page on a post").
+An app that draws no pages needs no change: `GET /api/topics/{id}` puts the plain form inside the fields it already draws.
+
+- On a message, `posts[].text` is the post's text, a blank line and the plain form; on a question, the plain form is the last entry of `context`.
+  It stands in a Markdown `text` code block, so its lines and marks show as they are.
+- `posts[].page_text` is that block exactly as it was added, or null for a post with no page, so an app that draws the page can leave it out.
+- `posts[].page` is true when the post has a page to fetch.
+  It is false with no page, and on every post while `service.pages` is off.
+
+`GET /api/posts/{id}/page` returns the filled page (JSON v1, with `filled_at`) as it was posted.
+It uses the normal reader authorization, and answers 404 for a missing post, a post with no page, or any post while `service.pages` is off.
+Thread lists carry neither field and read no page data.
+
+The Mac app reads the page of each post it shows with `page` true, once, and draws it in place of `page_text` (pages.md, "A page on a post").
+While that read is under way or when it fails, it shows the plain form.
+On iPhone and iPad it never reads a page and always shows the plain form.
+
 ### Kinds
 
 | Kind | Rule |
 |---|---|
-| `question` | A question to the owner, which an `answer` answers. Keep-list approvals and signed answers hang off it. It is a root, and it stays in Needs you until answered, dismissed, closed with a note or withdrawn. The owner closes it with a note (Writes, `POST /api/questions/{id}/close`) to turn the question itself down with a reason: `yardd` resolves its thread with the card-resolved event "Closed by the owner with a note", and the note starts the asker once, by the rule that a settled thread still starts a role for a later post (roles.md section 3); no other subscriber starts for it, and for a question `yardd` asked the role is the one "A reply to `yardd`" names. No option is chosen: no `answer`, decision or `card_answer` is written and `question:<id>:answered` does not fire. The note never approves anything, whatever it says: this wins over the typed yes or no (identities.md section 4). A stopped ticket stays stopped, and its taker acts on the note. What the role is given, in the activation's brief and in `yard read`, says before the note "The owner closed your question without choosing an option. This is not an answer or an approval."; the line is derived when read, not stored in the post. An answer, a dismiss or a withdrawal that lands first wins, and the close is refused 409; after a close an answer is refused 409 and a dismiss changes nothing. The owner dismisses it without answering (Needs you, Dismiss): `yardd` resolves its thread with the card-resolved event "Dismissed by the owner", and the event is in the asking role's thread, which is how that role is told. Its asking role withdraws it with `yard card withdraw <id> --why <line>` when it stops mattering, for one with no ticket as for any: the event reads "Withdrawn by <role>: <why>", and the command is refused for a question the role did not ask or one already settled. When its ticket closes without a merge (the `Closed` phase of `phases[].name`), every question to the owner on that ticket still waiting, keep_list included, is withdrawn in the close's transaction, as parks.md section 3b withdraws a permissions question: `yardd` resolves its thread with the card-resolved event, whose text is "Withdrawn: t-<n> closed: <close reason>" (the reason's first line), or "Withdrawn: t-<n> closed" when the close gave none. It leaves Needs you, nothing is recorded as an answer, no activation starts for the asking role, and an answer to it after is refused 409. The thread read's `resolution` holds the event's text for a thread so settled (null when an answer settled it or it is open), so a card shows "Withdrawn: ..." or "Dismissed by the owner" in place of its answer controls without that event among the posts it loaded. A merged ticket's waiting questions stay, so a check asked for after the merge survives. An `answer` is addressed to its question's author. The owner answers it; a second answer is refused. `yard read --open-questions` lists the owner's questions |
+| `question` | A question to the owner, which an `answer` answers. Keep-list approvals and signed answers hang off it. It is inside the thread it is about, or a root when its subject has none, and it stays in Needs you until answered, dismissed, closed with a note or withdrawn. The owner closes it with a note (Writes, `POST /api/questions/{id}/close`) to turn the question itself down with a reason: `yardd` resolves its thread with the card-resolved event "Closed by the owner with a note", and the note starts the asker once, by the rule that a settled thread still starts a role for a later post (roles.md section 3); no other subscriber starts for it, and for a question `yardd` asked the role is the one "A reply to `yardd`" names. No option is chosen: no `answer`, decision or `card_answer` is written and `question:<id>:answered` does not fire. The note never approves anything, whatever it says: this wins over the typed yes or no (identities.md section 4). A stopped ticket stays stopped, and its taker acts on the note. What the role is given, in the activation's brief and in `yard read`, says before the note "The owner closed your question without choosing an option. This is not an answer or an approval."; the line is derived when read, not stored in the post. An answer, a dismiss or a withdrawal that lands first wins, and the close is refused 409; after a close an answer is refused 409 and a dismiss changes nothing. The owner dismisses it without answering (Needs you, Dismiss): `yardd` resolves its thread with the card-resolved event "Dismissed by the owner", and the event is in the asking role's thread, which is how that role is told. Its asking role withdraws it with `yard card withdraw <id> --why <line>` when it stops mattering, for one with no ticket as for any: the event reads "Withdrawn by <role>: <why>", and the command is refused for a question the role did not ask or one already settled. When its ticket closes without a merge (the `Closed` phase of `phases[].name`), every question to the owner on that ticket still waiting, keep_list included, is withdrawn in the close's transaction, as parks.md section 3b withdraws a permissions question: `yardd` resolves its thread with the card-resolved event, whose text is "Withdrawn: t-<n> closed: <close reason>" (the reason's first line), or "Withdrawn: t-<n> closed" when the close gave none. It leaves Needs you, nothing is recorded as an answer, no activation starts for the asking role, and an answer to it after is refused 409. The thread read's `resolution` holds the event's text for a thread so settled (null when an answer settled it or it is open), so a card shows "Withdrawn: ..." or "Dismissed by the owner" in place of its answer controls without that event among the posts it loaded. A merged ticket's waiting questions stay, so a check asked for after the merge survives. An `answer` is addressed to its question's author. The owner answers it; a second answer is refused. `yard read --open-questions` lists the owner's questions. What this row says of a question's thread holds for a root; one inside a thread settles alone (One question's own state) |
 | `decision` | A team decision, with its ratification |
 | `alert` | An alert. It is resolved when its cause ends, which the thread shows; it closes nothing |
 | `event` | Written only by `yardd` inside a thread: a placement, a live session attached or detached, an owner answer a role recorded with a thread (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`, or, for a keep-list record for its recorder only, `<role> recorded your answer, for <role> only; another role needs a confirmed record. Settings shows its words.`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Its body is one plain sentence. It starts nothing |
@@ -104,7 +126,6 @@ A template is never refused: newlines become spaces, and one over the template h
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`).
 A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` or `--ask` names, posts in it, is tagged in it (`--to` or `--ask` on a reply), or is named by a post's `--fyi` (below).
 A root addressed to `all` subscribes only its writer.
 A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1).
@@ -141,8 +162,10 @@ A plain `post` by the owner in a thread, after its root, starts only the roles i
    The writer of the post the owner chose with Reply (the stored quote, not a filled-in `reply_to`), when it is a configured role.
 3. **Lead.**
    In a Direct thread, its role.
-   In any other, walk back from the newest post before this one, the root included, to the first that points at a role: a role's post points at its writer; an owner's post at the roles it tagged, else at the role it quoted, and an owner's root at the roles it was sent to.
-   An owner's post that points at nobody is skipped, and so are posts by `yardd`.
+   In any other, walk back from the newest post before this one, the root included, to the first that points at a role.
+   A role's post points at its writer only if it replies to an owner's post, the writer opened the thread or is the root's addressee, or the owner tagged or quoted the writer earlier in the thread (t-3304).
+   An owner's post points at the roles it tagged, else at the role it quoted, and an owner's root at the roles it was sent to.
+   Other role posts and an owner's post that points at nobody are skipped, and so are posts by `yardd`.
 4. **None found**, such as a thread `yardd` opened where no role has posted: the role `yardd` picks ("A reply to `yardd`").
 
 A role whose declared wait is on the owner starts as well, whichever rule applied, and `--fyi` still keeps a role it names from starting.
@@ -234,11 +257,12 @@ Its next run's brief lists the post, unless it is in a stand-up's topic (roles.m
 - A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
 - `yardd` stores the names in `posts.fyi`, apart from `tags`.
   `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list.
-  The app shows these names in post headers as "fyi a, b"; the web page does not change.
+  The app shows these names in post headers as "fyi a, b".
 
 ### Needs you
 
 Needs you holds questions to the owner with no answer (and not dismissed, closed with a note or withdrawn), parks the owner takes, alerts to the owner whose cause is open and that the owner has not dismissed, and each `pending` owner answer a role recorded in session, as its confirm card (identities.md section 4a).
+Each question is an item of its own, so a thread that holds two open ones is in Needs you twice (One question's own state).
 Every other post is unread in its thread, and the thread list marks it.
 
 | Mark | Means | Clears |
@@ -257,14 +281,76 @@ To say why, the owner closes the question with a note instead (Kinds, `question`
 
 | Item | Rule |
 |---|---|
-| What can be dismissed | An alert or a question in Needs you: a topic whose root is an `alert` or a `question` addressed to `owner`, `yardd`'s or a role's. A park the owner takes cannot be dismissed: it ends only by the park's end |
+| What can be dismissed | An alert or a question in Needs you: a topic whose root is an `alert` or a `question` addressed to `owner`, `yardd`'s or a role's, or a question to the owner inside a thread, by its own id. A park the owner takes cannot be dismissed: it ends only by the park's end |
 | What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
-| What the thread shows | For an alert, an `event` from `owner`: "You dismissed this alert". For a question, `yardd`'s card-resolved event "Dismissed by the owner", which settles the thread: the question is not answered and an answer to it is refused 409. Neither is unread or adds to a count |
+| What the thread shows | For an alert, an `event` from `owner`: "You dismissed this alert". For a question, `yardd`'s card-resolved event "Dismissed by the owner", which settles the thread: the question is not answered and an answer to it is refused 409. Neither is unread or adds to a count. Dismissing a question inside a thread settles that question alone, and the rows below on the thread do not apply to it (One question's own state) |
 | Read | Dismissing marks the thread read up to its event, whether or not the owner opened it, so a dismissed alert is in no unread list or count on the page, the iPhone or the Mac. A reply after it is unread as any reply is (t-1143). Dismissing clears an unread mark too: it is the owner's own later act on the thread. A mark made after the dismiss holds as on any thread and does not bring the alert back to Needs you (D-1577-1) |
 | A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
 | What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |
 | Who dismisses | Only the owner. A role cannot dismiss an alert to the owner; it withdraws its own question with `yard card withdraw` (Kinds, `question`) |
 | Undo | None. The thread is still in its channel, and replying in it reaches the role as before |
+
+#### One question's own state
+
+A question to the owner is asked inside the thread it is about, with `yard post --kind question --to owner --reply-to <id>` (P-23175).
+It is a root only when its subject has no thread.
+The questions `yardd` writes are always roots, and no question thread from before was moved.
+
+| State | A root question | A question inside a thread |
+|---|---|---|
+| `open` | The thread is not settled | Nothing below has happened to it |
+| `answered` | An `answer` answers it | An `answer` answers it |
+| `dismissed` | "Dismissed by the owner" | An event replying to it, detail `question dismissed` |
+| `closed_with_note` | "Closed by the owner with a note" | An event replying to it, detail `question closed with a note` |
+| `withdrawn` | "Withdrawn by <role>: <why>", or its ticket closed | An event replying to it, detail `question withdrawn` |
+| `resolved` | Its thread settled any other way | Never |
+
+The events are `yardd`'s, so no state is stored beside the posts and old rows need no migration.
+A root question's rules are unchanged: it reads and settles its thread, as Kinds says.
+
+For a question inside a thread:
+
+- Dismissing it, closing it with a note, withdrawing it or answering it settles that question alone.
+  The thread, its root and its other questions stay as they were, and the thread's read mark does not move.
+- The first of these wins.
+  A later answer, note or withdrawal is refused, and a later dismiss changes nothing.
+  This holds for a root question too, when a later question has reopened its thread.
+- An answer starts the asker once and no other subscriber: the others read it on a later run.
+- A note is a post in the thread that replies to the question and quotes it.
+  It approves nothing, and starts the asker once and no other subscriber.
+- Its thread settling does not settle it: it can still be answered by its id.
+- Dismissed, closed with a note or withdrawn, it is read as text: `posts[].question`, `card` and `card_text` are `null`, and `posts[].text` holds all of it as Markdown: title, context, each option with its prose or its for and against, recommendation, whole diffs and card's text form.
+  An app from before `posts[].question_state` takes any question with no answer in an open thread as waiting, and would offer an answer yard refuses.
+  It is not given an `answered`, which such an app would show as "Answered".
+- Every approval names the question's id, never the thread.
+  The rules for a typed yes or no, a form card's buttons and an outside draft are unchanged (identities.md section 4).
+
+Asking inside a thread:
+
+- A question asked in a settled thread reopens it: `yardd` writes an event with detail `thread reopened`, naming the role that asked.
+  The thread then stays open when its questions are settled, as any conversation does, until something settles it again.
+- When a thread's root is settled while another question in it is open, the thread stays open for that question, by the same event.
+  A question that was inside an already settled thread before this rule shipped is not brought back to Needs you.
+- An archived or hidden channel, a muted thread, and one the owner is not subscribed to hold nothing back: the question is in Needs you and sends its notification.
+
+What waits on the owner:
+
+- A thread waits on the owner while it is open and holds an open question to the owner, its root or not.
+- Each open question is an item of its own in Needs you, in its counts and in the notifications.
+  A root that waits, an alert or a question, is one more.
+  Pressing an item opens the thread at that question's card.
+- The rail's "Waiting on you" and "Decisions" list each question.
+- A ticket's close without a merge withdraws every waiting question on it, a root or inside a thread.
+
+An app from before Needs you's `question` field:
+
+- An item's `id` is its thread's, so a press opens the thread, where each card answers by its own post's id.
+- Such an app draws controls on a thread's latest waiting question and on every form card, and none on an earlier question without a form card.
+  An earlier one is therefore read as text: `posts[].question` is `null`, and `posts[].text` holds all of it and ends "This question still waits for your answer. Update Yard to answer it here."
+  `posts[].open_question` holds its card's `text` and `question` for an app that answers each question on its own card.
+  Once the later ones are settled it is the latest, and is read as a card again.
+- The item's `kind` is `reply_question`, for which such an app offers no Dismiss: it would send `id`, which names the root.
+- When the root question has ended with no answer and its thread is still open, the root is given as text too, since such an app would draw it as waiting.
 
 ### Unread
 
@@ -272,7 +358,6 @@ The owner's last look at a thread is its `reads` row (topic, newest post seen, w
 A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread.
 A turn message never counts (Turn messages), and in a stand-up only a post for the owner does (Stand-ups).
 A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440).
-The migration seeds a row for each thread that exists at its newest post.
 Unread is held by `yardd`, so every device agrees.
 Unread adds to no count of what needs the owner.
 
@@ -313,7 +398,6 @@ The templates of this kind (D-1512-1):
 
 Everything that carries news is not one: a ledger outcome, a triage notice, a repeated-conflict report, alerts, parks and stopped jobs.
 A new template is visible unless its author marks it.
-Posts stored before the mark existed stay as they are.
 
 A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification.
 A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread.
@@ -374,9 +458,13 @@ The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 ### Channels
 
 A channel is a place to talk: something such as one design being built, or a flow of like threads that never ends.
-It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, `hidden`, `at`).
+It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, nullable `answers`, `hidden`, `at`).
 A channel stays current until hidden; the triage brief lists all unhidden channels together.
 Older apps continue to read `keeper: null` and `kind: "work"`.
+Nav includes `answers`, the stored role name or null, even when that role is no longer configured.
+An owner-created root in a channel, with no `to` and no tags, goes to its answering role when that role is configured and takes activations: it is subscribed and started as an ordinary addressed post, with no triage note or untriaged trouble.
+Any tag takes precedence; an unset or unavailable role, or General, uses the existing triage route.
+A move, reply, alert or role's own post does not use this setting, and the role gains no channel-management right.
 A root post carries `work` (a `works.id` or NULL).
 General is the threads with no channel that are not Direct, leaving out a `yardd` notice that needs nothing: a thread rooted by `yardd` that holds no post by the owner or a role (an `event`, such as a dismissal, does not count) and is not an open alert, an unanswered question, or anything else in Needs you (t-1194, D-1194-1).
 So a resolved or dismissed alert, and a notice to the owner such as "The queued CI job ...
@@ -407,11 +495,13 @@ It is not the chief of staff: triage is done in an activation, and the chief has
 | Alerts | An alert to the owner about a ticket goes in the channel of the newest thread on that ticket whose root is in a channel, otherwise General. An alert about no ticket goes to General. There is no alerts channel: Needs you already says what needs the owner |
 
 Editing and names (t-1507, D-1507-1).
-`POST /api/works/{slug}` and `yard work edit` change a channel's `name` and `scope` (its purpose).
+`POST /api/works/{slug}` and `yard work edit` change a channel's `name`, `scope` (its purpose) and answering role.
+Open and edit accept `--answers <role>` or `--no-answers`; the role must be configured, and an unknown name is refused.
+The API accepts `answers` as a role name or null; omission leaves it unchanged, including on older clients' edits.
 Its slug never changes, so its threads, tickets, shelf and links stay.
 Who may change what:
 
-- The owner changes any channel's name and purpose.
+- The owner changes any channel's name, purpose and answering role.
 - A configured role changes those of a channel it opened, with `yard work edit`.
 - A build or review job, or a role that did not open the channel, is refused, and the message says who may change it.
 - The role is taken from the caller's token, never from an option.
@@ -438,7 +528,6 @@ An alert root is listed as a topic and left out of `alerts[]`.
 A message in Direct is an ordinary thread, as a message in a channel is (P-13101; roles.md section 10, "Direct threads with the owner").
 What makes it Direct is its place: the owner and one role, no channel.
 The Direct conversation with a role is those threads, shown as one conversation.
-This replaces D-998-1, under which one standing topic held every message and its threads were worked out on each read.
 
 - A message from the Direct composer (`POST /api/topics` with `to` the role) opens a thread.
   So does the role's own new post to the owner.

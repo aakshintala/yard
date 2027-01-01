@@ -1,5 +1,6 @@
 //! Starting `yardd`: its socket, its checks, and the threads it runs.
 
+use crate::StoreConfig;
 use crate::ports::github::reader::reading;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -241,10 +242,21 @@ pub(super) fn load_keys_in(config: &Config, dir: Option<&Path>) -> Result<Vec<St
 }
 
 pub(super) fn check_install(config: &Config) -> Result<(), ServiceError> {
-    match crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config)) {
-        Some(failures) => Err(ServiceError::Install(failures)),
-        None => Ok(()),
+    if let Some(failures) = crate::cli::doctor::failures(&crate::cli::doctor::start_checks(config))
+    {
+        return Err(ServiceError::Install(failures));
     }
+    // Unlike doctor, this runs as yardd on startup and reload, so the
+    // directories are created by the account that will write into them.
+    for (name, dir) in crate::cli::doctor::placed_activation_dirs(config) {
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            ServiceError::Install(format!(
+                "role {name} .activations: {}: {error}",
+                dir.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 /// The build cap the config gives `host`, before any set in the store.
@@ -410,6 +422,8 @@ impl gate::HoldLedger for StoreHolds {
         }
         let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
         named_thread("hold-expiry", move || {
+            let work = shared.upgrade().map(|shared| shared.work.clone());
+            let _cpu = work.as_ref().map(|work| work.cpu_span("slot hold expiry"));
             let left = shared
                 .upgrade()
                 .and_then(|shared| super::slot::expire_on_worker(&shared, &hold.host, &hold));
@@ -441,6 +455,8 @@ impl gate::HoldLedger for StoreHolds {
         let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
         let expiring = self.expiring.clone();
         named_thread("hold-check", move || {
+            let work = shared.upgrade().map(|shared| shared.work.clone());
+            let _cpu = work.as_ref().map(|work| work.cpu_span("slot hold check"));
             if let Some(shared) = shared.upgrade() {
                 drop_if_unlisted(&config, &shared, &hold);
             }
@@ -540,6 +556,7 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
     let (config, yard, shared) = (config.clone(), yard.to_path_buf(), shared.clone());
     named_thread("reserver", move || {
         loop {
+            let cpu = shared.work.cpu_span("local job reservation");
             let done = Store::open_configured(&config, Arc::new(SystemClock))
                 .map_err(ServiceError::from)
                 .and_then(|store| {
@@ -553,6 +570,7 @@ fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
                 Ok(false) => {}
                 Err(error) => eprintln!("yardd: reserving the local jobs: {error}"),
             }
+            drop(cpu);
             std::thread::sleep(CONFIRM_POLL);
         }
         shared.wake.raise();
@@ -628,7 +646,7 @@ pub fn main() -> Result<(), ServiceError> {
     // The one config in force, which every component reads at each use and
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);
-    super::outside::start(&current);
+    super::outside::start(&current, &shared);
     let workers = shared.workers.clone();
     // The deployer runs whether or not `[tools]` is in the file now: it looks
     // at the config in force each time round, so a reload that adds or drops
@@ -653,10 +671,12 @@ pub fn main() -> Result<(), ServiceError> {
         clock: clock.clone(),
         lanes: lanes.clone(),
         busy: Default::default(),
+        work: shared.work.clone(),
     };
     named_thread("deliverer", move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
     start_deploys(&current, &args.config, &clock, &shared);
+    start_machines(&current, &clock, &shared, &lanes);
     super::skills::start(&current, &yard, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     named_thread("dispatcher", move || dispatcher.run());
@@ -693,8 +713,32 @@ pub(super) fn start_pusher(
         &Store::open_configured(&config, clock.clone())?,
     )?
     .following(current.clone());
-    named_thread("pusher", move || pusher.run());
+    let work = shared.work.clone();
+    named_thread("pusher", move || pusher.run(&work));
     Ok(())
+}
+
+/// Start the pass over rented machines, on a thread of its own since a
+/// service may take long to answer. Off until renting is turned on.
+fn start_machines(
+    current: &crate::config::Live,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+    lanes: &Arc<dyn Lanes>,
+) {
+    use super::machines::{asks::READY, watcher::Watcher};
+    if !READY {
+        return;
+    }
+    let watcher = Arc::new(Watcher::new(
+        current.clone(),
+        clock.clone(),
+        shared.clone(),
+        lanes.clone(),
+        Box::new(|config, name| Some(Arc::new(super::rental_for(config, name)?))),
+        Box::new(|config| Some(Arc::new(super::private_network(config)?))),
+    ));
+    named_thread("machines", move || watcher.run());
 }
 
 /// Start the engine that runs a deploy of yard itself, on a thread of its
@@ -735,7 +779,8 @@ pub(super) fn start_deployer(current: &crate::config::Live, yard: &Path, shared:
             Some((text.title, text.body))
         },
     ));
-    named_thread("tools", move || deployer.run());
+    let work = shared.work.clone();
+    named_thread("tools", move || deployer.run(&work));
 }
 
 /// Start the worker listener and the console, when the config asks for

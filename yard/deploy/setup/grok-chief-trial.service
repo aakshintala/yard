@@ -1,0 +1,12 @@
+# Template only: replace both absolute paths before use in an isolated account.
+[Unit]
+Description=Isolated Grok chief trial
+
+[Service]
+Type=forking
+WorkingDirectory=/absolute/path/to/scratch-fixtures
+ExecStart=/usr/bin/tmux -L yard-grok-chief-trial new-session -d -s yard-grok-chief-trial /bin/sh /absolute/path/to/yard/deploy/setup/grok-chief-trial --boot
+Restart=no
+
+[Install]
+WantedBy=default.target

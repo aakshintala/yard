@@ -109,6 +109,8 @@ pub struct State {
     pub(crate) signin: signin::SignIn,
     /// The channel and Direct pages left, for the session.
     pub(super) pages: page_cache::Cache,
+    /// The live pages of Pages; `pages` above is the threads' posts.
+    pub(super) live_pages: pages::Kept,
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     pub(super) spare_zoom: StageZoom,
@@ -119,6 +121,8 @@ pub struct State {
     /// What the owner is doing with Needs you's confirm cards, kept here so a write out outlives
     /// the screen that sent it.
     pub(super) confirms: answers::Cards,
+    /// The skills pack as last read, which a `/` in a message box lists.
+    pub(super) skills: super::skills::Kept,
     /// Where files attached to drafts are copied between launches.
     pub(super) attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -173,6 +177,8 @@ pub struct State {
     pub(super) unsaved: bool,
     /// A post's actions and a thread's ⋯ (`post_actions.rs`, `thread/menu.rs`).
     pub(super) acts: post_actions::Acts,
+    /// The posted pages read, and what the owner has done to them.
+    pub(super) posted: thread::pages::Pages,
     /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
     pub(crate) text_size: u32,
     /// Light or dark as chosen in Settings, kept on the device (`theme`).
@@ -182,6 +188,11 @@ pub struct State {
     pub(crate) keep_session: bool,
     /// The state `--measure-state` puts the window in (`measure.rs`).
     pub(super) measure: Option<measure::Run>,
+    /// Shared with the submission callback only during an opt-in measurement.
+    #[cfg(target_os = "macos")]
+    pub(super) app_measure: Option<std::rc::Rc<std::cell::RefCell<app_measure::Timing>>>,
+    /// The figures of ordinary use, off in a measuring run and a `--data-dir` copy.
+    pub(super) speed: Option<std::cell::RefCell<daily_speed::Tracker>>,
     /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
     pub(super) last: last::Last,
 }
@@ -212,8 +223,7 @@ impl State {
             None => Screen::Field(field::Field::new("")),
         };
         mark::forget();
-        // A browser has no Keychain: the web build keeps a session for the run alone.
-        let keychain = if cfg!(any(test, target_arch = "wasm32")) {
+        let keychain = if cfg!(test) {
             Credentials::memory()
         } else {
             Credentials::system()
@@ -226,6 +236,7 @@ impl State {
             keychain,
             signin: signin::SignIn::default(),
             pages: page_cache::Cache::default(),
+            live_pages: pages::Kept::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             ended: crate::ended::dir(prefs.path()),
@@ -251,11 +262,15 @@ impl State {
             unsaved: false,
             keep_session: true,
             measure: None,
+            #[cfg(target_os = "macos")]
+            app_measure: None,
+            speed: None,
             last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
             dismissals: Default::default(),
             confirms: Default::default(),
+            skills: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,
@@ -314,6 +329,7 @@ impl State {
             saving: HashSet::new(),
             history: None,
             acts: post_actions::Acts::new(),
+            posted: thread::pages::Pages::default(),
         }
     }
 
@@ -321,12 +337,6 @@ impl State {
     #[cfg(test)]
     pub(crate) fn due(&self) -> Option<f64> {
         self.due
-    }
-
-    /// Whether the first screen is Home, not the address field.
-    #[cfg(test)]
-    pub(crate) fn opens_on_home(&self) -> bool {
-        matches!(self.screens.first(), Some((_, Screen::Home(_))))
     }
 
     /// The origin kept from the last address that passed.

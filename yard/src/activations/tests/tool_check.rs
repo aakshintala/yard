@@ -4,16 +4,16 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::activations::tool_check::{RETRY_UNAVAILABLE_MS, settle};
+use crate::activations::tool_check::{RETRY_UNAVAILABLE_MS, expire, settle};
 
 /// A tool and a check of it, both shell scripts reading files the test
 /// writes.
-struct Tool {
-    h: Harness,
+pub(super) struct Tool {
+    pub(super) h: Harness,
 }
 
 impl Tool {
-    fn new() -> Tool {
+    pub(super) fn new() -> Tool {
         Tool::with("")
     }
 
@@ -48,13 +48,13 @@ impl Tool {
         tool
     }
 
-    fn version(&self, version: &str) {
+    pub(super) fn version(&self, version: &str) {
         std::fs::write(self.h._dir.path().join("version"), version).unwrap();
     }
 
     /// The check's report: its result, the required refusal step's and the
     /// optional compaction step's.
-    fn report(&self, result: &str, refusal: &str, compaction: &str) {
+    pub(super) fn report(&self, result: &str, refusal: &str, compaction: &str) {
         let version = std::fs::read_to_string(self.h._dir.path().join("version")).unwrap();
         let report = json!({"driver": "claude", "version": version, "result": result, "steps": [
             {"step": 6, "name": "refusal", "required": true,
@@ -65,7 +65,7 @@ impl Tool {
         std::fs::write(self.h._dir.path().join("report"), report.to_string()).unwrap();
     }
 
-    fn alerts(&self, to: &str) -> Vec<String> {
+    pub(super) fn alerts(&self, to: &str) -> Vec<String> {
         self.h
             .store
             .read_posts(&PostFilter {
@@ -80,21 +80,17 @@ impl Tool {
             .collect()
     }
 
-    fn open(&self, key: &str) -> bool {
-        self.h
-            .store
-            .open_card_for(key, None, true)
-            .unwrap()
-            .is_some()
+    pub(super) fn open(&self, key: &str) -> bool {
+        self.h.store.open_card_for(key, true).unwrap().is_some()
     }
 
-    fn runs(&self) -> usize {
+    pub(super) fn runs(&self) -> usize {
         std::fs::read_to_string(self.h._dir.path().join("runs"))
             .map_or(0, |runs| runs.lines().count())
     }
 
     /// Queue a run of the role on a new ticket.
-    fn queue(&self) -> i64 {
+    pub(super) fn queue(&self) -> i64 {
         let ticket = ticket(&self.h.store, "t", &[]).id;
         self.h.park(ticket);
         self.h.rows().last().unwrap().id
@@ -102,7 +98,7 @@ impl Tool {
 
     /// Whether a tick starts each of `ids`; it may start other runs of
     /// the role too.
-    fn starts(started: Vec<i64>, ids: &[i64]) {
+    pub(super) fn starts(started: Vec<i64>, ids: &[i64]) {
         assert!(ids.iter().all(|id| started.contains(id)), "{started:?}");
     }
 
@@ -113,9 +109,42 @@ impl Tool {
         self.h.tick()
     }
 
-    fn held(&self, id: i64) -> Option<String> {
+    pub(super) fn held(&self, id: i64) -> Option<String> {
         self.h.row(id).held
     }
+}
+
+#[test]
+fn a_timed_out_check_cannot_pass_even_if_it_wrote_a_pass_report() {
+    let mut tool = Tool::new();
+    let marker = tool.h._dir.path().join("check-started");
+    let report = tool.h._dir.path().join("report");
+    let script = format!("cat {report:?}; touch {marker:?}; sleep 60");
+    tool.h.config.jobs.activation_check =
+        Some(["/bin/sh", "-c", &script].map(str::to_string).to_vec());
+    let id = tool.queue();
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    for _ in 0..200 {
+        if marker.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(marker.exists(), "the check did not write its report");
+    expire(&tool.h.config.jobs.state, "claude");
+    assert_eq!(tool.h.tick(), Vec::<i64>::new());
+    assert_eq!(
+        tool.held(id).unwrap(),
+        "claude 1.0 is not checked: the check timed out"
+    );
+    assert_eq!(
+        tool.h
+            .store
+            .tool_check(&tool.h.config.service.host, "claude")
+            .unwrap()
+            .passed,
+        None
+    );
 }
 
 #[test]
@@ -433,10 +462,14 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
     let host = tool.h.config.service.host.clone();
     tool.h.store.tool_passed(&host, "claude", "1.0").unwrap();
     let digest = "a".repeat(64);
-    tool.h
-        .store
-        .tool_passed(&format!("third/yard-role/{digest}"), "claude", "1.0")
-        .unwrap();
+    for (place, version) in [
+        (format!("third/yard-role/{digest}"), "1.0"),
+        (format!("second/another-role/{digest}"), "1.0"),
+        (format!("second/yard-role/{}", "b".repeat(64)), "1.0"),
+        (format!("second/yard-role/{digest}"), "2.0"),
+    ] {
+        tool.h.store.tool_passed(&place, "claude", version).unwrap();
+    }
     let target = |signed_in| TargetTool {
         host: "second".to_string(),
         account: "yard-role".to_string(),
@@ -446,6 +479,7 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
             signed_in,
             login_unread: false,
             version: Some("1.0".to_string()),
+            home: None,
         },
     };
     tool.h.jobs.place_on(target(Some(false)));
@@ -461,7 +495,7 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
     assert_eq!(tool.h.tick(), Vec::<i64>::new());
     assert_eq!(
         tool.held(id).unwrap(),
-        "claude 1.0 has no activation check pass for account yard-role on second"
+        "claude 1.0 is being checked for account yard-role on second"
     );
 
     tool.h
@@ -478,7 +512,12 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
         "whether claude is logged in cannot be checked for account yard-role on second"
     );
 
+    tool.h.jobs.place_on(target(Some(true)));
+    Tool::starts(tool.h.tick(), &[id]);
+    assert_eq!(tool.held(id), None);
+
     // A runner that cannot be asked holds, though yardd's own tool passed.
+    let id = tool.queue();
     tool.h.jobs.unaskable("the link is down");
     assert_eq!(tool.h.tick(), Vec::<i64>::new());
     assert_eq!(
@@ -502,6 +541,7 @@ fn no_activation_check_still_holds_a_role_whose_account_is_not_ready() {
             signed_in,
             login_unread: false,
             version: None,
+            home: None,
         },
     };
     tool.h.jobs.place_on(target(false, None));
@@ -544,6 +584,7 @@ fn a_placed_role_starts_when_its_tool_has_no_way_to_ask_for_a_login() {
             signed_in: None,
             login_unread: false,
             version: Some("1.0".to_string()),
+            home: None,
         },
     });
     let id = tool.queue();

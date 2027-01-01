@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::{Shared, on_worker};
+use crate::StoreConfig;
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
 use crate::ports::job_runner::slots;
@@ -72,6 +73,7 @@ pub(crate) fn sweep_caches(config: &Config, shared: &Arc<Shared>) {
         let (config, shared, caps) = (config.clone(), shared.clone(), caps.clone());
         let host = host.to_string();
         std::thread::spawn(move || {
+            let _cpu = shared.work.cpu_span("slot cache sweep");
             match host.is_empty() {
                 true => sweep_here(&config, &caps),
                 false => sweep_on_worker(&config, &shared, &host, caps),

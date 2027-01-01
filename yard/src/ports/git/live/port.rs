@@ -1101,6 +1101,34 @@ impl Git for LiveGit {
         Ok((output.success && !head.is_empty()).then(|| CommitSha(head.to_string())))
     }
 
+    fn build_history(
+        &self,
+        worktree: &Worktree,
+        build: &CommitSha,
+    ) -> Result<Vec<CommitSha>, PortError> {
+        let path = &worktree.path;
+        if self
+            .git(path, &["rev-parse", "--is-shallow-repository"])?
+            .trim()
+            != "false"
+        {
+            return Err(failed("build history is shallow".to_string()));
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let relation = self.run(path, &["merge-base", "--is-ancestor", &build.0, &main])?;
+        if !relation.success {
+            return Err(failed(format!(
+                "build is not readable on main: {}",
+                relation.stderr.trim()
+            )));
+        }
+        let history = self.git(path, &["rev-list", &build.0])?;
+        Ok(history
+            .lines()
+            .map(|line| CommitSha(line.to_string()))
+            .collect())
+    }
+
     fn merge_base(
         &self,
         worktree: &Worktree,
@@ -2121,7 +2149,10 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let commit = self.closed_commit(&worktree, ticket)?;
+        let snapshot = self.closed_commit(&worktree, ticket)?;
+        let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+            return Ok(None);
+        };
         let _clone = self.lock_clone_of(&worktree)?;
         // The ref is yard's own: a second close replaces what a first one
         // that failed later left there.
@@ -2139,10 +2170,13 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let commit = self.closed_commit(&worktree, ticket)?;
+        let snapshot = self.closed_commit(&worktree, ticket)?;
+        let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+            return Ok(None);
+        };
         let reference = closed_ref(ticket);
         let files = self
-            .workflow_files_at(&worktree, &commit, Some(&reference))?
+            .workflow_files_at(&worktree, &snapshot, Some(&reference))?
             .files;
         Ok(Some(super::super::ClosedWorkflows { commit, files }))
     }

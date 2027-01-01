@@ -59,7 +59,12 @@ pub(crate) fn slot_dirs(config: &Config, shared: &Shared, host: &str) -> Vec<Slo
         let worktrees = config.worktrees.clone();
         Box::new(move || slots::slot_dirs(&worktrees))
     };
-    shared.sizes.of(host, read)
+    let work = shared.work.clone();
+    let counted = move || {
+        let _cpu = work.cpu_span("slot size read");
+        read()
+    };
+    shared.sizes.of(host, Box::new(counted))
 }
 
 impl SlotSizes {

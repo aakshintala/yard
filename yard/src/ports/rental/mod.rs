@@ -39,6 +39,20 @@ pub struct Machine {
     pub created: Option<String>,
     pub billing_multiplier: Option<f64>,
 }
+impl Machine {
+    /// `deadline` in Unix milliseconds: stated as Unix seconds or in RFC 3339,
+    /// UTC. `None` for any other form.
+    pub fn deadline_ms(&self) -> Option<i64> {
+        let text = self.deadline.as_deref()?;
+        if let Ok(seconds) = text.parse::<i64>() {
+            return seconds.checked_mul(1000);
+        }
+        let whole = text.split(['.', 'Z']).next()?;
+        crate::store::parse_stamp(&format!("{whole}Z"))
+            .filter(|_| text.ends_with('Z'))
+            .map(|at| at.0)
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Make {
     pub name: String,
@@ -97,6 +111,8 @@ pub struct Facts {
     pub disk_retention_days: Option<u64>,
     pub max_deadline_seconds: Option<u64>,
     pub sizes: Vec<(String, Option<f64>)>,
+    /// What each start costs beside its hours, in dollars.
+    pub start_charge: f64,
 }
 /// Current service prices; absent values mean the service did not state them.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +134,8 @@ pub trait Rental: Send + Sync {
     fn delete(&self, id: &str, confirmation: &str) -> Result<State>;
     fn set_deadline(&self, id: &str, deadline: u64) -> Result<Machine>;
     fn limits(&self) -> Result<Limits>;
+    /// Dollars the machine has cost from `since` to `until`, with the storage
+    /// charged so far; `None` when the service has no such figure.
     fn cost(&self, id: &str, since: &str, until: &str) -> Result<Option<f64>>;
     fn price(&self, size: &str) -> Result<Option<f64>>;
     fn price_details(&self, size: &str) -> Result<Price>;

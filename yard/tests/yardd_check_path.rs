@@ -4,6 +4,7 @@
 //! path` names, which nothing else on the machine's `PATH` holds.
 
 use crate::hermetic;
+use yard::store::testing::TicketEvents;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

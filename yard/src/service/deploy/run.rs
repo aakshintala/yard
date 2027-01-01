@@ -9,6 +9,7 @@
 //!
 //! Edit it for: What a step of a deploy does or waits for.
 
+use crate::StoreConfig;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -129,7 +130,9 @@ impl Engine {
     /// Look at the deploy until yardd ends.
     pub(crate) fn run(mut self) {
         let mut store = None;
+        let work = self.shared.work.clone();
         loop {
+            let cpu = work.cpu_span("deploy turn");
             if store.is_none() {
                 match Store::open_configured(&self.config.get(), self.clock.clone()) {
                     Ok(open) => store = Some(open),
@@ -141,6 +144,7 @@ impl Engine {
             {
                 eprintln!("yardd: deploy: {error}");
             }
+            drop(cpu);
             std::thread::sleep(EVERY);
         }
     }
@@ -150,7 +154,7 @@ impl Engine {
     /// at any point.
     pub(crate) fn turn(&mut self, store: &Store) -> Result<(), StoreError> {
         let config = self.config.get();
-        let Some(deploy) = store.deploy()? else {
+        let Some(mut deploy) = store.deploy()? else {
             // The watch may have ended it: its old caps go into force.
             if self.seen.is_some() {
                 apply_all(store, &config, &self.shared)?;
@@ -176,6 +180,17 @@ impl Engine {
             // A restarted yardd holds no job back before its caps are set.
             if deploy.step > DeployStep::Fetch {
                 apply_all(store, &config, &self.shared)?;
+            }
+        }
+        if deploy.confirmed_at.is_none() && deploy.ending.is_none() {
+            // One put to sleep since the start is not there to answer.
+            let mut asleep = super::checks::asleep(&config, store, &self.shared)?;
+            asleep.retain(|host| deploy.caps.contains_key(host));
+            if store.leave_out_asleep(deploy.id, &asleep)? {
+                let Some(now) = store.deploy()?.filter(|now| now.id == deploy.id) else {
+                    return Ok(());
+                };
+                deploy = now;
             }
         }
         if deploy.step == DeployStep::Caps {
@@ -271,7 +286,12 @@ impl Engine {
             return self.fail(store, config, &deploy, &why);
         }
         let yardd = yard.with_file_name("yardd");
-        match rehearsal::Task::start(&config.database, deploy.id, yardd, self.rehearse.clone()) {
+        let (rehearse, work) = (self.rehearse.clone(), self.shared.work.clone());
+        let counted: rehearsal::Rehearse = Arc::new(move |yardd, cancelled| {
+            let _cpu = work.cpu_span("deploy rehearsal");
+            rehearse(yardd, cancelled)
+        });
+        match rehearsal::Task::start(&config.database, deploy.id, yardd, counted) {
             Ok(task) => self.rehearsal = Some(task),
             Err(error) => {
                 let why = format!("The new build's rehearsal could not begin: {error}");
@@ -506,10 +526,15 @@ impl Engine {
             return Some(true);
         }
         if self.verification.is_none() {
+            let (verify, work) = (self.verify.clone(), self.shared.work.clone());
+            let counted: super::verification::Verify = Arc::new(move |cancelled| {
+                let _cpu = work.cpu_span("deploy verification");
+                verify(cancelled)
+            });
             match super::verification::Task::start(
                 &config.database,
                 deploy.id,
-                self.verify.clone(),
+                counted,
                 self.clock.clone(),
                 back_by(deploy),
             ) {
@@ -555,12 +580,18 @@ impl Engine {
         let paused = deploy
             .drained_at
             .map_or(0, |since| now.0.saturating_sub(since.0) / 60_000);
-        let left_out = match deploy.without.is_empty() {
-            true => "No host was left out.".to_string(),
-            false => format!(
+        let named = super::checks::named(deploy);
+        let mut left_out = Vec::new();
+        if !named.is_empty() {
+            left_out.push(format!(
                 "Left out: {}. Each takes no jobs until its worker connects and gets this build.",
-                deploy.without.join(", ")
-            ),
+                named.join(", ")
+            ));
+        }
+        left_out.extend(super::checks::asleep_line(deploy));
+        let left_out = match left_out.is_empty() {
+            true => "No host was left out.".to_string(),
+            false => left_out.join("\n\n"),
         };
         let mut warnings = self.shared.helpers.warnings(&prefix);
         warnings.extend(missing_reports.into_iter().map(|host| {
@@ -809,6 +840,7 @@ fn fetch_on(
     };
     let request = deploy.request_id();
     let one = |host: &String| {
+        let _cpu = shared.work.cpu_span("deploy fetch");
         let answer = if *host == config.service.host {
             let action = Action::Fetch {
                 commit: deploy.commit.clone(),

@@ -63,6 +63,7 @@ fn tool(reviewer: bool) -> RoleCapabilities {
         system_text: true,
         rules: false,
         hooks: false,
+        refused: None,
     }
 }
 
@@ -81,8 +82,8 @@ fn a_tool_that_cannot_run_a_role_is_refused_for_a_fallback_model_too() {
         assert_eq!(
             check(&config(&model), &declared).unwrap_err(),
             "[roles.coordinator]: model \"gemini-x\" runs on antigravity, which can't run a role yet: \
-             yard can't start it without your own connectors. Pick a model served by another \
-             tool."
+             its reviewer let through an upload it should have refused, and no other protection \
+             has been agreed. Pick a model served by another tool."
         );
     }
     check(&config(SOL), &declared).unwrap();
@@ -117,6 +118,39 @@ fn with_no_reviewer_only_what_is_missing_is_listed() {
         refusal(&format!("{ACCOUNT}; enforce is \"warn\""))
     );
     assert_eq!(said(true, Enforce::On), Ok(()));
+}
+
+#[test]
+fn fiber_is_accepted_only_with_the_roles_own_account_and_enforce_on() {
+    let fiber = "{ model = \"fiber/p/m\", effort = \"medium\", family = \"family-b\" }";
+    let said = |account: Option<&str>, enforce: Enforce| {
+        let mut config = config(fiber);
+        config.identity.enforce = enforce;
+        let roles = config.roles.as_mut().unwrap();
+        roles.get_mut("coordinator").unwrap().account = account.map(str::to_string);
+        check(&config, &declared)
+    };
+    assert_eq!(said(Some("yard-role-coordinator"), Enforce::On), Ok(()));
+    for (account, enforce, missing) in [
+        (None, Enforce::On, "Missing: its own account"),
+        (Some("yard"), Enforce::On, "Missing: its own account"),
+        (
+            Some("yard-role-coordinator"),
+            Enforce::Warn,
+            "Missing: enforce is \"warn\"",
+        ),
+        (
+            Some("yard-role-coordinator"),
+            Enforce::Off,
+            "Missing: enforce is \"off\"",
+        ),
+    ] {
+        let error = said(account, enforce).unwrap_err();
+        assert!(
+            error.contains("runs on fiber") && error.contains(missing),
+            "{error}"
+        );
+    }
 }
 
 #[test]

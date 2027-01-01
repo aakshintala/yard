@@ -197,6 +197,46 @@ fn on_the_mac_only_the_cards_send_answer_answers_and_the_boxs_send_replies() {
     only_the_cards_send_answer_answers((MAC.0, 2400.0));
 }
 
+/// t-3351: two open questions of one thread are two cards, each with its own controls, and one's
+/// answer or closing note names that one alone.
+#[test]
+fn each_open_question_of_a_thread_is_answered_or_closed_by_its_own_card() {
+    for size in [TALL, (MAC.0, 2400.0)] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |thread| {
+            let mut other = post(thread, 18).clone();
+            other["id"] = 900.into();
+            thread["posts"].as_array_mut().unwrap().push(other);
+            // As the console gives a question another waits after: text to an older app.
+            let earlier = post(thread, 18);
+            earlier["open_question"] =
+                json!({"text": earlier["text"], "question": earlier["question"]});
+            earlier["question"] = Value::Null;
+            earlier["text"] = "Update Yard to answer it here.".into();
+        });
+        let mut rt = opened(&fake, size, 10);
+        assert!(has(&rt, "pick-18-A") && has(&rt, "pick-900-A"));
+        assert!(!shows(&rt, "Update Yard to answer it here."));
+        // The earlier one, though another was asked since.
+        click(&mut rt, "pick-18-B");
+        assert!(has(&rt, "send-answer-18") && !has(&rt, "send-answer-900"));
+        click(&mut rt, "send-answer-18");
+        assert_eq!(
+            sent(&fake, "/api/questions/18/answer"),
+            [json!({"option": "B"})]
+        );
+        assert!(sent(&fake, "/api/questions/900/answer").is_empty());
+        click(&mut rt, "add-note-900");
+        typed(&mut rt, "note-900", "Neither");
+        click(&mut rt, "close-note-900");
+        assert_eq!(
+            sent(&fake, "/api/questions/900/close"),
+            [json!({"text": "Neither"})]
+        );
+        assert!(sent(&fake, "/api/questions/18/close").is_empty());
+    }
+}
+
 #[test]
 fn a_question_to_the_owner_answers_with_the_option_picked_and_the_cards_note() {
     let fake = Arc::new(Fake::console());
@@ -719,6 +759,125 @@ fn iphone_form_card_controls_have_44_point_targets() {
             );
         }
     }
+}
+
+#[test]
+fn conditional_field_and_length_error_follow_the_owners_edits() {
+    let fake = Arc::new(Fake::console());
+    let card = json!({"v":1,
+        "fields":[
+            {"type":"check","key":"more","label":"More"},
+            {"type":"text","key":"reason","label":"Reason","required":true,"min_len":2,"max_len":3,
+             "show_when":{"field":"more","equals":true}}
+        ],
+        "buttons":[{"id":"go","label":"Go","says":"Go"}],
+        "values":{"more":false,"reason":""}
+    });
+    serve(&fake, 10, with_card(card));
+    let mut rt = opened(&fake, TALL, 10);
+    assert!(!has(&rt, "field-18-reason"));
+    press_words(&mut rt, "field-18-more", "More");
+    assert!(has(&rt, "field-18-reason"));
+    assert!(shows(&rt, "Reason: required"));
+    click(&mut rt, "button-18-go");
+    assert!(sent(&fake, "/api/questions/18/answer").is_empty());
+    typed(&mut rt, "field-18-reason", "a");
+    assert!(shows(&rt, "Reason: enter at least 2 characters"));
+    typed(&mut rt, "field-18-reason", "b");
+    assert!(!has(&rt, "field-error-18-reason"));
+    assert!(!has(&rt, "card-error-18"));
+    typed(&mut rt, "field-18-reason", "cd");
+    assert!(shows(&rt, "Reason: enter at most 3 characters"));
+    press_words(&mut rt, "field-18-more", "More");
+    assert!(!has(&rt, "field-18-reason"));
+    click(&mut rt, "button-18-go");
+    assert_eq!(
+        sent(&fake, "/api/questions/18/answer"),
+        [json!({"source":"go","values":{"more":false}})]
+    );
+}
+
+#[test]
+fn conditional_fields_follow_number_values_and_unordered_selections() {
+    let fake = Arc::new(Fake::console());
+    let card = json!({"v":1,
+        "fields":[
+            {"type":"number","key":"n","label":"Number"},
+            {"type":"pick","key":"p","label":"Pick","many":true,
+             "options":[{"label":"A","value":"a"},{"label":"B","value":"b"}]},
+            {"type":"text","key":"x","label":"X","show_when":{"field":"n","equals":1.0}},
+            {"type":"text","key":"y","label":"Y","show_when":{"field":"p","equals":["a","b"]}},
+            {"type":"text","key":"z","label":"Z","show_when":{"field":"n","equals":null}}
+        ],
+        "buttons":[{"id":"go","label":"Go","says":"Go"}],
+        "values":{"n":1,"p":["b","a"],"x":"x","y":"y","z":"z"}
+    });
+    serve(&fake, 10, with_card(card));
+    let mut rt = opened(&fake, TALL, 10);
+    assert!(has(&rt, "field-18-x") && has(&rt, "field-18-y"));
+    rt.update(|st, _| {
+        let t = find(st, 10).unwrap();
+        t.cards
+            .forms
+            .get_mut(&18)
+            .unwrap()
+            .edits
+            .insert("n".into(), TextEdit::new("NaN"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "field-18-x") && !has(&rt, "field-18-z"));
+    rt.update(|st, _| {
+        let t = find(st, 10).unwrap();
+        t.cards
+            .forms
+            .get_mut(&18)
+            .unwrap()
+            .edits
+            .insert("n".into(), TextEdit::new("1"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "field-18-x"));
+    click(&mut rt, "button-18-go");
+    assert_eq!(
+        sent(&fake, "/api/questions/18/answer"),
+        [json!({"source":"go","values":{"n":1,"p":["b","a"],"x":"x","y":"y"}})]
+    );
+}
+
+#[test]
+fn restored_hidden_fields_keep_their_starting_values_when_revealed() {
+    let fake = Arc::new(Fake::console());
+    let card = json!({"v":1,
+        "fields":[
+            {"type":"check","key":"more","label":"More"},
+            {"type":"check","key":"c","label":"Check","show_when":{"field":"more","equals":true}},
+            {"type":"pick","key":"p","label":"Pick","many":true,"options":[{"label":"A","value":"a"},{"label":"B","value":"b"}],"show_when":{"field":"more","equals":true}},
+            {"type":"date","key":"d","label":"Date","show_when":{"field":"more","equals":true}},
+            {"type":"number","key":"n","label":"Number","min":1,"max":5,"show_when":{"field":"more","equals":true}}
+        ],
+        "buttons":[{"id":"go","label":"Go","says":"Go"}],
+        "values":{"more":false,"c":true,"p":["a"],"d":"2026-12-10","n":3}
+    });
+    serve(&fake, 10, with_card(card));
+    let mut rt = runtime(&fake, kept(KEPT), TALL);
+    rt.update(|st, _| {
+        let saved = std::collections::HashMap::from([(
+            18u64,
+            json!({"more":false}).as_object().unwrap().clone(),
+        )]);
+        st.put(&forms_key(KEPT, 10), &saved);
+        home::refresh(st);
+    });
+    until(&mut rt, home_settled);
+    rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+    until(&mut rt, settled);
+    assert!(!has(&rt, "field-18-c"));
+    press_words(&mut rt, "field-18-more", "More");
+    click(&mut rt, "button-18-go");
+    assert_eq!(
+        sent(&fake, "/api/questions/18/answer"),
+        [json!({"source":"go","values":{"more":true,"c":true,"p":["a"],"d":"2026-12-10","n":3}})]
+    );
 }
 
 #[test]

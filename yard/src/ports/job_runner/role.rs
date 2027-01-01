@@ -33,7 +33,7 @@ use super::{
 };
 use crate::ports::PortError;
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, Message, RelayRoute, SessionFacts};
+use crate::worker::protocol::{Ended, Message, RelayRoute, SessionFacts, TargetCheck};
 use crate::worker::runner::peer_ids;
 use std::sync::Arc;
 
@@ -116,7 +116,8 @@ pub(crate) fn marked_route(dir: &Path) -> Result<Option<RelayRoute>, PortError> 
 }
 
 /// A trusted saved route and the administrator-installed policy for its launch.
-/// Placement remains disabled; lifecycle callers supply only persisted routes.
+/// Built by `activations::remote`, from the saved route or, before one is saved,
+/// the administrator's mapping for the placement's host.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RemoteRole {
     pub(crate) route: RelayRoute,
@@ -319,19 +320,22 @@ impl RoleJobRunner<'_> {
     fn ask(&self, call: Message) -> Result<Message, PortError> {
         if let Some(remote) = &self.remote {
             crate::worker::protocol::lifecycle::role_call(&remote.route, &call).map_err(failed)?;
-            let connection = self
-                .workers
-                .and_then(|workers| workers.get(&remote.route.host))
-                .ok_or_else(|| PortError::HostDown {
-                    host: remote.route.host.clone(),
-                })?;
-            return connection.call(|id| Message::RoleCall {
+            return self.connection(remote)?.call(|id| Message::RoleCall {
                 id,
                 route: Box::new(remote.route.clone()),
                 call: Box::new(call.with_id(id)),
             });
         }
         self.to.ask(call)
+    }
+
+    /// The live link of the worker on `remote`'s machine.
+    fn connection(&self, remote: &RemoteRole) -> Result<Arc<super::remote::Connection>, PortError> {
+        self.workers
+            .and_then(|workers| workers.get(&remote.route.host))
+            .ok_or_else(|| PortError::HostDown {
+                host: remote.route.host.clone(),
+            })
     }
 
     /// The value a plain reply to `call` carries.
@@ -493,6 +497,26 @@ impl JobRunner for RoleJobRunner<'_> {
         self.value(Message::Jobs { id: 0 }).map(drop)
     }
 
+    fn open_relay(&self, key: &str) -> Result<(), PortError> {
+        let Some(remote) = &self.remote else {
+            return Ok(());
+        };
+        if remote.route.key != key {
+            return Err(failed("the relay's route is another job's".to_string()));
+        }
+        let answer = self.connection(remote)?.call(|id| Message::OpenRoleRelay {
+            id,
+            route: Box::new(remote.route.clone()),
+        })?;
+        match answer {
+            Message::Reply { ok, .. } if ok["url"].is_string() => Ok(()),
+            other => Err(failed(format!(
+                "{}: unexpected reply: {other:?}",
+                self.name()
+            ))),
+        }
+    }
+
     fn target_tool(
         &self,
         key: &str,
@@ -508,6 +532,8 @@ impl JobRunner for RoleJobRunner<'_> {
             id: 0,
             harness: harness.to_string(),
             program: program.to_string(),
+            // Each start checks a Fiber home itself.
+            models: Vec::new(),
         })?;
         Ok(Some(TargetTool {
             host: remote.route.host.clone(),
@@ -515,6 +541,26 @@ impl JobRunner for RoleJobRunner<'_> {
             policy_digest: remote.policy_digest.clone(),
             report,
         }))
+    }
+
+    fn target_check(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        if self.remote.is_none() {
+            return Err(failed(format!("{key} runs on no other machine")));
+        }
+        self.typed(Message::ToolCheck {
+            id: 0,
+            harness: harness.to_string(),
+            program: program.to_string(),
+            version: version.to_string(),
+            run: run.to_string(),
+        })
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -738,6 +784,11 @@ impl JobRunner for RoleJobRunner<'_> {
 /// The role a key's activation or helper is of; `None` for a job of no role.
 pub(crate) type RoleOf = Box<dyn Fn(&str) -> Result<Option<String>, PortError>>;
 
+/// The route to another machine of the job a key names; `None` for a job of
+/// this one, and an error, never `None`, for one placed elsewhere that has
+/// no usable route.
+pub(crate) type RemoteOf = Box<dyn Fn(&str) -> Result<Option<RemoteRole>, PortError>>;
+
 /// The activations' runner: `home`, `yardd`'s own, and the runners of the
 /// roles in `accounts`. A job goes where its mark says; one with an order in
 /// `home`'s state ran there, before its role had an account; a new one goes
@@ -749,7 +800,8 @@ pub(crate) struct RoleRouter {
     /// By role name.
     pub(crate) accounts: BTreeMap<String, RoleAccount>,
     pub(crate) role_of: RoleOf,
-    pub(crate) remote: BTreeMap<String, RemoteRole>,
+    /// Asked only for a job with neither a mark nor an order in `home`.
+    pub(crate) remote: RemoteOf,
     pub(crate) workers: Option<Arc<Workers>>,
 }
 
@@ -768,6 +820,17 @@ impl Place<'_> {
 }
 
 impl RoleRouter {
+    /// Sends the job keyed `key` to `remote`, or no longer elsewhere.
+    #[cfg(test)]
+    pub(crate) fn route_to(&mut self, key: &str, remote: Option<RemoteRole>) {
+        let key = key.to_string();
+        let before = std::mem::replace(&mut self.remote, Box::new(|_| Ok(None)));
+        self.remote = Box::new(move |asked| match asked == key {
+            true => Ok(remote.clone()),
+            false => before(asked),
+        });
+    }
+
     fn at(&self, key: &str) -> Result<Place<'_>, PortError> {
         check_key(key)?;
         let role = |to: RoleAccount, remote: Option<RemoteRole>| {
@@ -786,13 +849,13 @@ impl RoleRouter {
         if dir.join(ORDER).exists() {
             return Ok(Place::Home(&self.home));
         }
-        if let Some(remote) = self.remote.get(key) {
+        if let Some(remote) = (self.remote)(key)? {
             return Ok(role(
                 RoleAccount {
                     account: remote.route.account.clone(),
                     socket: remote.route.runner.clone().into(),
                 },
-                Some(remote.clone()),
+                Some(remote),
             ));
         }
         if self.accounts.is_empty() {
@@ -816,6 +879,10 @@ impl JobRunner for RoleRouter {
         self.at(key)?.runner().ready(key)
     }
 
+    fn open_relay(&self, key: &str) -> Result<(), PortError> {
+        self.at(key)?.runner().open_relay(key)
+    }
+
     fn target_tool(
         &self,
         key: &str,
@@ -823,6 +890,19 @@ impl JobRunner for RoleRouter {
         program: &str,
     ) -> Result<Option<TargetTool>, PortError> {
         self.at(key)?.runner().target_tool(key, harness, program)
+    }
+
+    fn target_check(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        self.at(key)?
+            .runner()
+            .target_check(key, harness, program, version, run)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

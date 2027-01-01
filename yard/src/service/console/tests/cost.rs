@@ -3,6 +3,7 @@
 
 use super::super::get::Route;
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::{JobKind, JobState};
 use crate::store::testing::{Taken, count_operation, execute, ticket};
 use crate::store::{NewPost, NewWork, PostKind};
@@ -70,7 +71,9 @@ struct Fixture {
     ticket: TicketId,
     session: i64,
     topic: i64,
+    paged: i64,
     file: i64,
+    live_file: i64,
     /// The body of the last request measured.
     answer: Vec<u8>,
 }
@@ -181,6 +184,22 @@ impl Fixture {
                 .unwrap()
                 .id;
         }
+        let paged = store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "with a page".into(),
+            })
+            .unwrap();
+        let page = crate::store::FilledPage {
+            json: json!({"v": 1, "title": "Cost", "parts": []}),
+            text: "Cost".into(),
+        };
+        store.put_page(&paged, &page).unwrap();
+        let paged = paged.id;
         store
             .set_picture(
                 "owner",
@@ -197,6 +216,20 @@ impl Fixture {
             )
             .unwrap()
             .id;
+        // It names no query, so its fill runs none.
+        let live_file = store
+            .add_file(
+                "cost.html",
+                br#"<script type="application/json" id="yard-queries">{}</script>"#,
+                "flywheel",
+                &world.config.file_limits(),
+            )
+            .unwrap()
+            .id;
+        // A page with written figures alone: its fill runs no query.
+        store
+            .put_live_page("cost", r#"{"v":1,"title":"Cost","parts":[]}"#, "flywheel")
+            .unwrap();
         let mut config = world.config.clone();
         config.console.as_mut().unwrap().app_ids = vec!["TEST.example.yard".into()];
         config.repos.get_mut("example/widgets").unwrap().report =
@@ -220,7 +253,9 @@ impl Fixture {
             ticket: live,
             session,
             topic,
+            paged,
             file,
+            live_file,
             answer: Vec::new(),
         }
     }
@@ -238,10 +273,13 @@ impl Fixture {
             Route::DirectShelf => "/api/direct/flywheel/shelf".into(),
             Route::Direct => "/api/direct/flywheel".into(),
             Route::Picture => "/api/pictures/owner".into(),
+            Route::Page => "/api/pages/cost".into(),
             Route::Viewer => format!("/files/{}", self.file),
             Route::File => format!("/api/files/{}", self.file),
             Route::FileText => format!("/api/files/{}/text", self.file),
+            Route::FileFigures => format!("/api/files/{}/figures", self.live_file),
             Route::PostHistory => format!("/api/posts/{}/history", self.topic),
+            Route::PostPage => format!("/api/posts/{}/page", self.paged),
             Route::Topic => format!("/api/topics/{}", self.topic),
             Route::Reports => "/api/reports?range=week".into(),
             Route::Search => "/api/search?q=zebra".into(),
@@ -251,12 +289,15 @@ impl Fixture {
             | Route::EnrolScript
             | Route::OriginScript
             | Route::ViewerScript
+            | Route::LiveFileScript
+            | Route::LiveProbe
             | Route::System
             | Route::Status
             | Route::Settings
             | Route::Activity
             | Route::Tickets
             | Route::Roles
+            | Route::Skills
             | Route::Rounds
             | Route::Standing
             | Route::NeedsYou
@@ -268,7 +309,8 @@ impl Fixture {
             | Route::Pause
             | Route::PauseScript
             | Route::Origin
-            | Route::Push => route.name().into(),
+            | Route::Push
+            | Route::Pages => route.name().into(),
         }
     }
 
@@ -298,6 +340,7 @@ impl Fixture {
             file_name: None,
             visible: Some("1"),
             bearer: false,
+            host: None,
             body: b"",
         });
         let taken = counted.taken();

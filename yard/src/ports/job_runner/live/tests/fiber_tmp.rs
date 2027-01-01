@@ -9,12 +9,24 @@ use std::sync::{Arc, Mutex};
 
 const SESSION: &str = "s_role";
 
-/// Keep the first session's environment for its resumes and inspect each
-/// activation's identity while its private files still exist.
+/// A clean role home, which a start requires. Keep the first session's
+/// environment for its resumes and inspect each activation's identity while
+/// its private files still exist. What the hub records goes beside the home,
+/// which may hold only what Fiber needs.
 fn hub(home: &Path, turns: usize) {
+    let extension = home.join("extensions/example");
+    fs::create_dir_all(&extension).unwrap();
+    fs::write(
+        extension.join("extension.json"),
+        r#"{"name":"github.com/aakshintala/fiber/providers/example",
+            "providers":{"example":[]}}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(home.join("credentials/example")).unwrap();
+    fs::write(home.join("credentials/example/label"), "").unwrap();
     fs::create_dir_all(home.join("run")).unwrap();
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
-    let home = home.to_path_buf();
+    let records = home.parent().unwrap().to_path_buf();
     thread::spawn(move || {
         let env = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         for turn in 1..=turns {
@@ -38,7 +50,7 @@ fn hub(home: &Path, turns: usize) {
                 let result = match command["command"].as_str().unwrap() {
                     "start" => {
                         started = true;
-                        fs::write(home.join("start.json"), args.to_string()).unwrap();
+                        fs::write(records.join("start.json"), args.to_string()).unwrap();
                         *env.lock().unwrap() = args["env"]
                             .as_array()
                             .unwrap()
@@ -83,7 +95,7 @@ fn hub(home: &Path, turns: usize) {
                             .unwrap();
                         assert!(shell.status.success());
                         fs::write(
-                            home.join(format!("observed-{turn}.json")),
+                            records.join(format!("observed-{turn}.json")),
                             json!({
                                 "shell": String::from_utf8(shell.stdout).unwrap(),
                                 "target": target, "token_mode": token_mode, "env_mode": env_mode,
@@ -139,7 +151,8 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
         .unwrap();
     assert_eq!(runner.wait(&first).unwrap(), JobState::Succeeded);
     let first_dir = setup.job_dir(first_key);
-    let start: Value = serde_json::from_slice(&fs::read(home.join("start.json")).unwrap()).unwrap();
+    let start: Value =
+        serde_json::from_slice(&fs::read(account.join("start.json")).unwrap()).unwrap();
     let env = start["env"].as_array().unwrap();
     let session = fs::read_to_string(first_dir.join("fiber-session-env")).unwrap();
     assert!(env.contains(&json!(format!("BASH_ENV={session}/role-env"))));
@@ -158,9 +171,9 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
             .contains(&json!("sandbox.enabled=true"))
     );
     let one: Value =
-        serde_json::from_slice(&fs::read(home.join("observed-1.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(account.join("observed-1.json")).unwrap()).unwrap();
     assert_eq!(one["shell"], "first-role-token\n9\n");
-    assert_eq!(one["target"], json!(first_dir));
+    assert_eq!(one["target"], json!(fs::canonicalize(&first_dir).unwrap()));
     assert_eq!(
         (one["token_mode"].as_u64(), one["env_mode"].as_u64()),
         (Some(0o600), Some(0o600))
@@ -182,9 +195,9 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
         session
     );
     let two: Value =
-        serde_json::from_slice(&fs::read(home.join("observed-2.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(account.join("observed-2.json")).unwrap()).unwrap();
     assert_eq!(two["shell"], "second-role-token\n10\n");
-    assert_eq!(two["target"], json!(second_dir));
+    assert_eq!(two["target"], json!(fs::canonicalize(&second_dir).unwrap()));
     assert_eq!(
         (two["token_mode"].as_u64(), two["env_mode"].as_u64()),
         (Some(0o600), Some(0o600))

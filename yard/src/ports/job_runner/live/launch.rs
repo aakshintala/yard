@@ -266,6 +266,7 @@ impl LiveJobRunner {
             template.insert_str(at, &format!("{}\n\n", section.trim_end()));
         }
         order.restore = spec.lane.restore.clone();
+        order.check_log = spec.lane.ci_log.clone();
         order.compact_window_tokens = spec.lane.compact_window_tokens;
         order.session_keep_days = spec
             .lane
@@ -309,8 +310,12 @@ impl LiveJobRunner {
                     true => details,
                     false => format!("{}\n\n{details}", rules.trim_end()),
                 };
+                let skills = match spec.lane.skills.held {
+                    true => String::new(),
+                    false => skills_section(briefs, &spec.lane.skills)?,
+                };
                 order.prompt = Some(format!(
-                    "{section}\n\n{}\n\n{end}",
+                    "{skills}{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
                 ));
                 return Ok(order);
@@ -327,7 +332,25 @@ impl LiveJobRunner {
             spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
-        order.prompt = Some(fill(&template, &spec, &self.config.base_branch, &generated));
+        // The skills join the static text, ahead of the ticket's parts. A
+        // resumed session that holds them is not sent them again.
+        let skills = match spec.lane.news.is_some() && spec.lane.skills.held {
+            true => String::new(),
+            false => skills_section(briefs, &spec.lane.skills)?,
+        };
+        let base = &self.config.base_branch;
+        order.prompt = Some(match skills.is_empty() {
+            true => fill(&template, &spec, base, &generated),
+            false => {
+                let at = template.find("{{docs}}").unwrap_or(template.len());
+                let (head, tail) = template.split_at(at);
+                format!(
+                    "{}{skills}{}",
+                    fill(head, &spec, base, &generated),
+                    fill(tail, &spec, base, &generated)
+                )
+            }
+        });
         Ok(order)
     }
 
@@ -454,12 +477,13 @@ impl LiveJobRunner {
             // A helper holds no token, whatever the host's or the order's,
             // and nothing in its order's environment can give it one; nor a
             // job key, since it ends no ticket's job.
-            // A helper started with `--slot` holds the token minted for its
-            // own job, its key as `YARD_JOB` for `yard slot run`, and a git
-            // that has no yard-issued push credential (t-1224).
+            // A helper started with `--slot`, or for a role on another
+            // machine, holds the token minted for its own job, its key as
+            // `YARD_JOB` for `yard slot run`, and a git that has no
+            // yard-issued push credential (t-1224).
             JobKind::Helper if slot_helper(order) => {
                 let token = token.as_ref().ok_or_else(|| {
-                    failed(format!("helper {key} started with --slot has no token"))
+                    failed(format!("helper {key} should hold a token and has none"))
                 })?;
                 let mut command = self.with_lane_token(command, Some(token))?;
                 for (name, value) in helper_env_of(order) {

@@ -334,7 +334,7 @@ FROM findings JOIN reviews ON reviews.id = findings.review_id GROUP BY 1, 2
 
 ### 2a. The diagnosis verdict
 
-The diagnosis gives its verdict in its form through `yard job end` (pipeline.md (The handoff form)): `verdict` `confirmed` or `not_found`, `symptoms`, and `cause` and `reproduce`; with them `file` and `line` for a confirmed cause and `ruled_out` for one not found, with the checks below.
+The diagnosis gives its verdict in its form through `yard job end` (pipeline.md (The handoff form)): `verdict` `confirmed`, `unreproduced` or `not_found`, and `symptoms`; `cause`, `file`, `line` and `reproduce` for a confirmed cause, `cause`, `file`, `line`, `explains` and `tried` for one found and not reproduced ("A cause with no reproduction" below), and `ruled_out` for one not found, with the checks below.
 The brief text and block below give the fields in block form.
 
 `briefs/diagnose.md` ends:
@@ -360,13 +360,20 @@ How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` 
 A confirmed verdict with no `file`, no `line`, no `local` (absent or null: the verdict does not assert a location the diagnosis did not establish), or both `test` and `command` NULL fails the parse; so does a not-found verdict with an empty `ruled_out`.
 A failed parse fails the job, which parks with `job_failed`.
 
-How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job` and `ruled_out`, each absent where the verdict has none.
+How it is recorded: `diagnose.done` gains `verdict` (`confirmed`, `unreproduced` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job`, `cause`, `explains`, `tried` and `ruled_out`, each absent where the verdict has none.
 A `diagnose.done` with no `verdict` (records from before this design) is read as `confirmed`, so nothing in flight parks.
 The build brief's diagnosis section (`with_diagnosis` in `drive.rs`) quotes the file, line and reproduction ahead of the report path, and the build brief adds: "The reproduction above must pass when you are done; keep it as a test."
 
 A cause with no reproduction.
 A diagnosis can find the cause by reading and still have nothing that fails now, because no test covers the code.
 A confirmed verdict still needs a reproduction that fails on this branch now, and the diagnose job may write that test (section 2e).
+When no attempt made the bug fail, the verdict is `unreproduced`, shown to readers as "cause found, not reproduced" (t-3075).
+It needs `symptoms`, `cause`, `file` and `line` as a confirmed one does, `explains` (why that line gives the reported behaviour) and `tried` (each attempt to reproduce it and what happened, at least one).
+`reproduce` and `ruled_out` are refused with it, and `explains` and `tried` with the other two.
+With several possible causes left, or a cause that cannot be tied to a line, the verdict is `not_found`.
+An `unreproduced` ticket goes on to the build with no park: a role sent 40 of the 52 tickets that stopped this way in three days on to build, and 36 of those merged.
+The build brief quotes the cause, file, line, `explains` and `tried` and says the bug was never reproduced; the build must then make a test fail before it fixes anything (section 2e).
+A yardd from before this verdict cannot be assumed to read it: from the first `unreproduced` record on, check that the older yardd can read the records before a rollback past this change.
 
 A defect whose cause a role has already confirmed before filing is filed as a `task`, with the cause and a failing test as the first done-when item, not as a `bug`.
 `bug` means the cause is not yet known.
@@ -534,6 +541,7 @@ As with a diagnosis-written test, the request applies in every repo without a se
 | The diagnosis gave | The author's brief |
 |---|---|
 | A `test` already in the repo | Says it already fails, and asks for no commit of a test alone |
+| A cause not reproduced (`unreproduced`) | Asks for a failing test in a commit of its own before any fix, quotes the cause, `explains` and `tried`, and says to end `blocked` with no fix when no test can be made to fail |
 | Only a `command`, no verdict, `not_found`, or no diagnosis | Asks for a failing test in a commit of its own before any fix, quoting the command when present as the way to see the bug: a command that shows a bug says nothing about whether a test could |
 
 The build gets this request whether or not a diagnosis ran.
@@ -551,6 +559,14 @@ Neither exception stops or parks a ticket for lack of a test commit.
 The review reads that reason as it reads any claim.
 Yard checks none of this; the repo's CI does.
 
+**A bug never reproduced** (verdict `unreproduced`) has no such way out, in a build or a fix job, whatever the ticket's kind (t-3075).
+A test that passes before the fix counts as no failing test.
+When no test can be made to fail, or it can fail only on another host, the job makes no fix and ends `blocked` with what it tried, and the ticket parks `job_failed` for the repo's role as any blocked build does.
+The build's `done` form names the test in `failing_test` and the line it failed with before the fix in `failure_line`; `yard job end` refuses it without them, under a repo's own configured form too.
+It also refuses a `Why no test:` line in the `left_out` of a build or a fix.
+Both hold while that diagnosis stands: a new diagnosis, a capture or a reopened ticket ends them.
+The PR body says the bug was never reproduced, where the cause was read and which test failed before the fix (descriptions.md, section 4); the review reads that as it reads any claim.
+
 What it does not check.
 The conductor does not check that the diff touches only tests: in a repo whose tests sit beside the code (Rust's `#[cfg(test)]` modules), a path rule cannot tell them apart.
 The review reads the test with the fix, as it reads any test, and the brief's rule stands.
@@ -558,31 +574,13 @@ The review reads the test with the fix, as it reads any test, and the brief's ru
 ## 3. A fix job's evidence (#144)
 
 A finding can ask for a measurement or an explanation and not a change: a cause, a count of runs.
-A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so without a block its evidence would reach nothing.
-The fix brief asks for a block per such finding, after the `F-<id>:` lines:
+A fix job that measures changes no file and makes no commit, and the PR body is built from commits, decisions and notes, so without evidence its measurement would reach nothing.
 
 The fix gives its claims and its evidence in its form through `yard job end` (pipeline.md (The handoff form)): `claims`, one per finding, `fixed`, `not_a_defect` or `cannot` with one line, and `evidence`, keyed `F-<id>`, at most 20 lines each, which `yard job end` refuses past that.
-The block below gives the evidence in block form.
+The conductor ignores evidence for a finding the job was not sent and records a `not_sent` note with that finding's id on `fix.done` as `evidence_notes`.
+The verify brief shows the note beside the finding.
 
-```
-EVIDENCE F-<id>:
-what the job ran or read, and what it showed
-```
-
-At most 20 lines; it ends at the first blank line, code fence, next `EVIDENCE` header or labelled line (`F-3:`, `CHANGED:`, `STATUS:`).
-`EVIDENCE <id>:` with a bare id is read the same.
-
-The conductor reads it leniently and says what it did.
-Each case is recorded on the fix job's `fix.done` as `evidence_notes` (finding id and case), and the verify brief shows the note beside the finding:
-
-| Case | What is kept |
-|---|---|
-| `repeated`: more than one block for a finding | The last |
-| `not_sent`: a block for a finding the job was not sent | Nothing |
-| `cut`: more than 20 lines | The first 19, then `(cut)` as the 20th |
-| `empty`: no text | Nothing: an empty block is no evidence |
-
-Each kept block is appended as `finding.evidence` {`job`, `finding`, `text`} in `fix.done`'s transaction, whether or not the job made a commit.
+Each kept entry is appended as `finding.evidence` {`job`, `finding`, `text`} in `fix.done`'s transaction, whether or not the job made a commit.
 The latest per finding is shown in two places: the PR body's `## Evidence` section, and beside the finding in the next verify brief.
 A fix with no commit is not pushed, so the conductor sets the PR body again before that verify.
 
@@ -664,6 +662,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
 | `src/conductor/event.rs` | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
 | `src/conductor/event.rs` | `diagnose.done` | Adds `host` and `host_refused` (t-823) |
+| `values/src/values/event.rs` | `diagnose.done` | Adds the verdict `unreproduced`, with `cause`, `explains` and `tried` (t-3075) |
 | `src/conductor/event.rs` | new | `diagnose.again` {`by`} |
 | contracts.md, the `reason` values | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
 | `src/conductor/event.rs` | `ticket.body_changed` | New: `old`, `ruling`, `by` |
@@ -672,7 +671,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" |
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" |
-| spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
+| spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED`, a cause found and not reproduced, or `CAUSE NOT FOUND`; only not found parks" |
 | `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
 | `src/conductor/event.rs` | new | `fix.evidence` {`job`, `text`}: a fix's free evidence when it was sent no finding (section 3, t-1237) |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |

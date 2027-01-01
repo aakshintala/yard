@@ -212,7 +212,13 @@ impl LiveGit {
         let commit = match outgoing {
             Outgoing::Head => self.head(path)?,
             Outgoing::Wip => self.wip_commit(&worktree)?,
-            Outgoing::Closed => self.closed_commit(&worktree, ticket)?,
+            Outgoing::Closed => {
+                let snapshot = self.closed_commit(&worktree, ticket)?;
+                let Some(commit) = self.prepare_closed(&worktree, ticket, &snapshot)? else {
+                    return Ok(None);
+                };
+                commit
+            }
             Outgoing::Commit(ref commit) => {
                 if commit.0.is_empty()
                     || !commit.0.chars().all(|c| c.is_ascii_hexdigit())

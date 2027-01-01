@@ -2,6 +2,9 @@
 //! installed version (`docs/design/harness.md`, "When a tool updates";
 //! t-1821). On when `[jobs] activation_check` names the check.
 //!
+//! A role placed on another machine is checked there, by its own account's
+//! runner: this module asks for an attempt and records how it ended.
+//!
 //! Edit for: when a version is checked, what holds a role, and how the
 //! check's report is read.
 
@@ -17,6 +20,7 @@ use serde::Deserialize;
 use crate::config::Config;
 use crate::ports::job_runner::{JobRunner, TargetTool};
 use crate::store::{Store, StoreError, ToolAlertAudience, ToolCheck};
+use crate::worker::protocol::TargetCheck;
 
 /// A check still running after this is killed and counts as unavailable.
 const TIMEOUT_SECS: u64 = 3600;
@@ -72,16 +76,16 @@ struct Step {
 /// from, by tool.
 pub(super) type Versions = HashMap<String, Result<(String, PathBuf), String>>;
 
-/// Why the run keyed `key` of `model` may not start yet, or `None` when its
+/// Why the run `key` of `role` on `model` may not start yet, or `None` when its
 /// tool lets it. A run placed on another machine is held by what that
-/// machine's runner finds in the role's account. For one on this host, starts
+/// machine's runner finds and checks in the role's account. For one on this host, starts
 /// the check of a version that has no pass, when none of the tool's is
 /// running.
 pub(super) fn holds(
     store: &Store,
     config: &Config,
     jobs: &dyn JobRunner,
-    key: &str,
+    (role, key): (&str, &str),
     model: &str,
     versions: &mut Versions,
 ) -> Result<Option<String>, StoreError> {
@@ -93,7 +97,13 @@ pub(super) fn holds(
     // `[]` turns the version hold off, not another machine's readiness.
     let off = check.is_some_and(<[String]>::is_empty);
     match jobs.target_tool(key, tool, &harness.program) {
-        Ok(Some(target)) => return target_holds(store, tool, &target, off),
+        Ok(Some(target)) => {
+            let ask = |version: &str, run: &str| {
+                jobs.target_check(key, tool, &harness.program, version, run)
+                    .map_err(|error| error.to_string())
+            };
+            return target_holds(store, config, role, tool, &target, off, &ask);
+        }
         Ok(None) => {}
         Err(error) => return Ok(Some(format!("{tool} cannot be asked about: {error}"))),
     }
@@ -117,15 +127,7 @@ pub(super) fn holds(
     let Some(check) = check else {
         return unchecked(store, config, host, tool, &kept, &version);
     };
-    let failed = kept.failed.filter(|(failed, _)| *failed == version);
-    let tried = kept.tried.filter(|(tried, _, _)| *tried == version);
-    let due = tried.as_ref().is_none_or(|(_, _, at)| {
-        let wait = match failed {
-            Some(_) => RETRY_FAILED_MS,
-            None => RETRY_UNAVAILABLE_MS,
-        };
-        store.now().0 - at >= wait
-    });
+    let Known { failed, tried, due } = known(store, kept, &version);
     let key = (config.jobs.state.clone(), tool.to_string());
     let mut running = running();
     if due && !running.contains_key(&key) {
@@ -150,14 +152,40 @@ pub(super) fn holds(
     }))
 }
 
-/// Why `target` does not let `tool` run. Its pass is the one kept for that
-/// machine, account and policy revision: a pass held anywhere else counts for
-/// nothing. Nothing here runs a check there.
+/// What earlier checks said of one version, and whether another is due.
+struct Known {
+    failed: Option<(String, String)>,
+    tried: Option<(String, String, i64)>,
+    due: bool,
+}
+
+fn known(store: &Store, kept: ToolCheck, version: &str) -> Known {
+    let failed = kept.failed.filter(|(failed, _)| failed == version);
+    let tried = kept.tried.filter(|(tried, _, _)| tried == version);
+    let due = tried.as_ref().is_none_or(|(_, _, at)| {
+        let wait = match failed {
+            Some(_) => RETRY_FAILED_MS,
+            None => RETRY_UNAVAILABLE_MS,
+        };
+        store.now().0 - at >= wait
+    });
+    Known { failed, tried, due }
+}
+
+/// Why `target` does not let `role` run `tool`. Its pass is the one kept for
+/// that machine, account and policy revision: a pass held anywhere else counts
+/// for nothing. When a check of the version is due, `ask` asks the runner
+/// there for the attempt, by a name that changes only once an attempt is
+/// recorded: asked again after a lost link or a restart, the runner answers
+/// for the same attempt and starts no other.
 fn target_holds(
     store: &Store,
+    config: &Config,
+    role: &str,
     tool: &str,
     target: &TargetTool,
     off: bool,
+    ask: &dyn Fn(&str, &str) -> Result<TargetCheck, String>,
 ) -> Result<Option<String>, StoreError> {
     let TargetTool {
         host,
@@ -185,9 +213,59 @@ fn target_holds(
             "the version of {tool} cannot be read {place}"
         )));
     };
-    let kept = store.tool_check(&format!("{host}/{account}/{policy_digest}"), tool)?;
-    Ok((kept.passed.as_ref() != Some(version))
-        .then(|| format!("{tool} {version} has no activation check pass {place}")))
+    let key = format!("{host}/{account}/{policy_digest}");
+    let kept = store.tool_check(&key, tool)?;
+    if kept.passed.as_ref() == Some(version) {
+        return Ok(None);
+    }
+    let last = kept.tried.as_ref().map_or(0, |(_, _, at)| *at);
+    let mut known = known(store, kept, version);
+    let mut running = false;
+    if known.due {
+        match ask(version, &format!("{policy_digest} {version} after {last}")) {
+            Err(why) => {
+                return Ok(Some(format!(
+                    "{tool} {version} cannot be checked {place}: {why}"
+                )));
+            }
+            Ok(TargetCheck::Unset) => {
+                store.tool_unset_alert(
+                    &key,
+                    tool,
+                    version,
+                    true,
+                    &audience(config, role, false),
+                )?;
+                return Ok(Some(format!(
+                    "{tool} {version} has no activation check {place}: the administrator there must set activation_check under [role.target] in the role's runner config and restart the runner"
+                )));
+            }
+            Ok(TargetCheck::Running) => running = true,
+            Ok(TargetCheck::Ended { failure, report }) => {
+                match failure {
+                    Some(why) => store.tool_not_passed(&key, tool, version, &why, false)?,
+                    None => {
+                        let report = report.as_deref();
+                        record_report(store, config, &key, role, tool, version, report)?;
+                    }
+                }
+                let kept = store.tool_check(&key, tool)?;
+                if kept.passed.as_ref() == Some(version) {
+                    return Ok(None);
+                }
+                known = self::known(store, kept, version);
+            }
+        }
+    }
+    Ok(Some(match (known.failed, known.tried) {
+        (Some((_, why)), _) => {
+            format!("{tool} {version} failed its activation check {place}: {why}")
+        }
+        (None, Some((_, why, _))) if !running => {
+            format!("{tool} {version} is not checked {place}: {why}")
+        }
+        _ => format!("{tool} {version} is being checked {place}"),
+    }))
 }
 
 /// With no check set: the first version seen goes on unchecked, so that
@@ -210,7 +288,7 @@ fn unchecked(
     };
     let roles = roles_for(config, tool);
     let audience = audience(config, &roles, false);
-    store.tool_unset_alert(tool, version, !first, &audience)?;
+    store.tool_unset_alert(host, tool, version, !first, &audience)?;
     Ok((!first).then(|| {
         format!("{tool} {version} has no activation check: [jobs] activation_check is not set")
     }))
@@ -258,23 +336,36 @@ pub(super) fn collect(store: &Store, config: &Config) -> Result<(), StoreError> 
                 continue;
             };
             let late = check.since.elapsed().as_secs() >= TIMEOUT_SECS;
-            match check.child.try_wait() {
+            let failure = match check.child.try_wait() {
                 Ok(None) if !late => continue,
-                Ok(None) => kill(&mut check.child),
-                Ok(Some(_)) | Err(_) => {}
-            }
+                Ok(None) => {
+                    kill(&mut check.child);
+                    Some("the check timed out")
+                }
+                Ok(Some(_)) => None,
+                Err(_) => {
+                    kill(&mut check.child);
+                    Some("the check could not be observed")
+                }
+            };
             if let Some(check) = running.remove(&key) {
-                ended.push((key.1, check));
+                ended.push((key.1, check, failure));
             }
         }
     }
-    for (tool, check) in ended {
-        record(store, config, &tool, &check)?;
+    for (tool, check, failure) in ended {
+        record(store, config, &tool, &check, failure)?;
     }
     Ok(())
 }
 
-fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result<(), StoreError> {
+fn record(
+    store: &Store,
+    config: &Config,
+    tool: &str,
+    check: &Running,
+    failure: Option<&str>,
+) -> Result<(), StoreError> {
     // A tool that updated while it was checked says nothing of either
     // version: the next start checks the new one.
     let Some((_, harness)) = config.harness.iter().find(|(name, _)| *name == tool) else {
@@ -284,11 +375,33 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
     if now.map(|(version, _)| version).as_ref() != Ok(&check.version) {
         return Ok(());
     }
-    let host = &config.service.host;
-    let version = &check.version;
-    let report = std::fs::read_to_string(&check.report)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Report>(&text).ok());
+    if let Some(why) = failure {
+        return store.tool_not_passed(&config.service.host, tool, &check.version, why, false);
+    }
+    let report = std::fs::read_to_string(&check.report).ok();
+    record_report(
+        store,
+        config,
+        &config.service.host,
+        &roles_for(config, tool),
+        tool,
+        &check.version,
+        report.as_deref(),
+    )
+}
+
+/// Apply a completed check's report to its place, where `roles` use the tool. Callers must first verify
+/// that the version checked is still installed on that place.
+fn record_report(
+    store: &Store,
+    config: &Config,
+    host: &str,
+    roles: &str,
+    tool: &str,
+    version: &str,
+    report: Option<&str>,
+) -> Result<(), StoreError> {
+    let report = report.and_then(|text| serde_json::from_str::<Report>(text).ok());
     let Some(report) = report else {
         return store.tool_not_passed(host, tool, version, "the check gave no report", false);
     };
@@ -315,7 +428,6 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
         .collect();
     let failed = failed.join("; ");
     let before = store.tool_check(host, tool)?.passed;
-    let roles = roles_for(config, tool);
     // Only explicit sign-in failures are routed to the owner. A mixture of
     // failures or an ambiguous report remains the chief's to investigate.
     let failures: Vec<_> = report
@@ -338,10 +450,18 @@ fn record(store: &Store, config: &Config, tool: &str, check: &Running) -> Result
             .iter()
             .any(|text| detail.contains(text))
         });
-    let audience = audience(config, &roles, sign_in);
+    let audience = audience(config, roles, sign_in);
     let alert = |holds| match failed.is_empty() {
         true => Ok(()),
-        false => store.tool_alert(tool, before.as_deref(), version, &failed, holds, &audience),
+        false => store.tool_alert(
+            host,
+            tool,
+            before.as_deref(),
+            version,
+            &failed,
+            holds,
+            &audience,
+        ),
     };
     match report.result.as_str() {
         // The pass ends the earlier alerts, so this one is raised after it.
@@ -480,6 +600,16 @@ fn kill(child: &mut Child) {
     // SAFETY: signals only the group this unreaped child leads.
     unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
     let _ = child.wait();
+}
+
+/// Make a running check reach its time limit on the next collection.
+#[cfg(test)]
+pub(super) fn expire(state: &Path, tool: &str) {
+    let mut checks = running();
+    let check = checks
+        .get_mut(&(state.to_path_buf(), tool.to_string()))
+        .unwrap();
+    check.since = Instant::now() - Duration::from_secs(TIMEOUT_SECS);
 }
 
 /// Wait for the checks of `state` to exit, so a test's next tick reads them.

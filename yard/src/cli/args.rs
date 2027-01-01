@@ -197,6 +197,37 @@ pub enum PageCommand {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Check a page and keep it under a name, running no query. A name you
+    /// already own is replaced; one another role owns is refused.
+    Put {
+        /// Lowercase letters, digits and `-`, starting with a letter.
+        name: String,
+        file: PathBuf,
+        /// The caller's own name, checked against its token. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Remove a named page of your own; admin may remove any.
+    Remove {
+        name: String,
+        /// The caller's own name, checked against its token. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// List the named pages: name, role, revision and when last changed.
+    List,
+}
+
+impl PageCommand {
+    /// Whether it changes no named page.
+    pub(crate) fn only_reads(&self) -> bool {
+        match self {
+            Self::Check { .. } | Self::Fill { .. } | Self::List => true,
+            Self::Put { .. } | Self::Remove { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -897,6 +928,19 @@ pub enum AlertCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostCommand {
+    /// Ask to rent a configured host.
+    Rent { host: String },
+    /// Request that a rented host sleep after its jobs finish.
+    Sleep {
+        host: String,
+        /// End running jobs rather than waiting for them.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Ask to delete a rented host and its disk.
+    Delete { host: String },
+    /// List rented hosts.
+    List,
     /// Park every open ticket placed on the host with `host_lost`, and run
     /// their later git calls on this box's clone. Refused while the host's
     /// worker is connected, and until its lease has ended: `worker_lease_secs`
@@ -1113,6 +1157,14 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: String,
+        /// The role that answers new untagged threads.
+        #[arg(long, conflicts_with = "no_answers")]
+        #[serde(default)]
+        answers: Option<String>,
+        /// Leave the answering role unset.
+        #[arg(long)]
+        #[serde(default)]
+        no_answers: bool,
         /// The role opening it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
@@ -1129,6 +1181,14 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: Option<String>,
+        /// The role that answers new untagged threads.
+        #[arg(long, conflicts_with = "no_answers")]
+        #[serde(default)]
+        answers: Option<String>,
+        /// Clear the answering role.
+        #[arg(long)]
+        #[serde(default)]
+        no_answers: bool,
         /// The caller, which yardd reads from its token: no option.
         #[arg(skip)]
         #[serde(default)]

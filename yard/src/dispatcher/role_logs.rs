@@ -3,6 +3,7 @@
 //! Edit for: role-runner ingestion, retry and completion.
 
 use super::*;
+use crate::StoreConfig;
 use crate::ports::job_runner::role::RoleAccount;
 
 impl Dispatcher {
@@ -20,7 +21,7 @@ impl Dispatcher {
         if let Ok(dirs) = std::fs::read_dir(&self.config.jobs.state) {
             for dir in dirs.flatten() {
                 let path = dir.path();
-                if !path.join("runner").is_file() {
+                if !path.join("runner").is_file() || self.whole_role_logs.borrow().contains(&path) {
                     continue;
                 }
                 let key = dir.file_name().to_string_lossy().into_owned();
@@ -29,7 +30,9 @@ impl Dispatcher {
                 }
                 match self.store.session_log_whole(&key) {
                     Ok(false) => due.push((key, path)),
-                    Ok(true) => {}
+                    Ok(true) => {
+                        self.whole_role_logs.borrow_mut().insert(path);
+                    }
                     Err(error) => eprintln!("yardd: checking the session log of {key}: {error}"),
                 }
             }
@@ -42,9 +45,11 @@ impl Dispatcher {
         }
         let config = self.config.clone();
         let clock = self.clock.clone();
+        let work = self.shared.work.clone();
         match std::thread::Builder::new()
             .name("role-session-logs".into())
             .spawn(move || {
+                let _cpu = work.cpu_span("role session log read");
                 let result = (|| -> Result<(), String> {
                     let store =
                         Store::open_configured(&config, clock).map_err(|e| e.to_string())?;

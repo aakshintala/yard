@@ -6,11 +6,12 @@
 //! Edit it for: What is measured of a request.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::work_log::{CpuSpan, Span, WorkLog};
 use crate::ports::clock::Clock;
 use crate::store::RequestTallies;
 
@@ -23,6 +24,7 @@ pub(super) struct Requests {
     totals: Mutex<BTreeMap<String, Total>>,
     /// What the dispatcher has not written to the store yet.
     unsaved: Mutex<RequestTallies>,
+    work: Arc<WorkLog>,
 }
 
 #[derive(Clone, Default)]
@@ -38,13 +40,26 @@ impl Default for Requests {
             since: crate::ports::clock::SystemClock.now().0,
             totals: Mutex::default(),
             unsaved: Mutex::default(),
+            work: Arc::default(),
         }
     }
 }
 
 impl Requests {
+    /// Totals whose requests are also noted in `work`.
+    pub(super) fn noting(work: Arc<WorkLog>) -> Self {
+        Self {
+            work,
+            ..Self::default()
+        }
+    }
+
     /// Measure a request; `time` says when it completed.
     pub(super) fn guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
+        self.measure(time, true, self.work.request_cpu())
+    }
+
+    fn measure<'a>(&'a self, time: &'a dyn Clock, in_history: bool, cpu: CpuSpan<'a>) -> Guard<'a> {
         Guard {
             time,
             totals: self,
@@ -52,16 +67,17 @@ impl Requests {
             clock: crate::cpu_time::thread,
             kind: "other".into(),
             began: Instant::now(),
-            in_history: true,
+            in_history,
+            span: self.work.unnamed(time, "other"),
+            _cpu: cpu,
         }
     }
 
     /// A guard for a Unix socket command: kept in the daily figures, not in
-    /// the console totals of `yard status --history`.
+    /// the console request totals of `yard status --history`; its CPU is
+    /// under one kind there, whatever the command.
     pub(super) fn socket_guard<'a>(&'a self, time: &'a dyn Clock) -> Guard<'a> {
-        let mut guard = self.guard(time);
-        guard.in_history = false;
-        guard
+        self.measure(time, false, self.work.cpu_span("socket command"))
     }
 
     /// The tallies since the last take.
@@ -107,10 +123,20 @@ pub(super) struct Guard<'a> {
     began: Instant,
     in_history: bool,
     time: &'a dyn Clock,
+    span: Span<'a>,
+    /// Last, so it drops after the rest of the guard's own work.
+    _cpu: CpuSpan<'a>,
 }
 
 impl Guard<'_> {
     pub(super) fn kind(&mut self, kind: String) {
+        self.span.rename(kind.clone());
+        self.kind = kind;
+    }
+
+    /// The kind unless [`Guard::kind`] says another later.
+    pub(super) fn kind_for_now(&mut self, kind: String) {
+        self.span.rename_for_now(kind.clone());
         self.kind = kind;
     }
 }
@@ -277,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn a_request_is_noted_under_its_kind() {
+        let dir = crate::testing::TempDir::new("requests", "work");
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = crate::store::Store::open(&dir.path().join("yard.db"), clock.clone()).unwrap();
+        let requests = Requests::default();
+        // A tick saves while the request is not yet named.
+        let mut request = requests.guard(&*clock);
+        requests.work.save(&store, &*clock, 0).unwrap();
+        request.kind_for_now("command refused".into());
+        requests.work.save(&store, &*clock, 0).unwrap();
+        request.kind("command status".into());
+        drop(request);
+        requests.work.save(&store, &*clock, 0).unwrap();
+        let kept = store.yardd_work(Timestamp(0)).unwrap();
+        assert_eq!(kept[0].kinds.keys().collect::<Vec<_>>(), ["command status"]);
+    }
+
+    #[test]
     fn a_tally_keeps_when_its_request_completed() {
         let clock = FakeClock::new(Timestamp(86_399_000));
         let requests = Requests::default();
@@ -294,6 +338,10 @@ mod tests {
             .socket_guard(&SystemClock)
             .kind("command status".into());
         assert_eq!(requests.snapshot().0["kinds"], json!([]));
+        let (cpu, text) = requests.work.cpu_snapshot(|| None);
+        assert_eq!(cpu["kinds"][0]["kind"], "socket command");
+        assert_eq!(cpu["kinds"][0]["count"], 1);
+        assert!(text.contains("socket command: 1 runs"));
         assert_eq!(
             requests
                 .take_unsaved()

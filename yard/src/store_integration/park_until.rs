@@ -8,6 +8,7 @@ use crate::conductor::ParkReason;
 use crate::dispatcher::park_here;
 use crate::ports::job_runner::{JobKind, JobState};
 use crate::store::Store;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{store, ticket};
 use crate::types::{JobId, TicketId};
 

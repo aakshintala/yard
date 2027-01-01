@@ -6,6 +6,7 @@
 //! registered worker's lines are at most [`MAX_LINE`] bytes, and one silent
 //! for [`SILENCE`] is dropped.
 
+use crate::StoreConfig;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -111,6 +112,7 @@ impl Listener {
                     continue;
                 }
             };
+            let _cpu = me.shared.work.cpu_span("worker accept");
             let peer = tcp_peer(&stream);
             // Every drop here and in `connection`, OS failures too, logs through `Drops::note` (tested in drops.rs).
             let dropped = |reason: String| me.shared.drops.note(&peer, &reason);
@@ -145,6 +147,8 @@ impl Listener {
     }
 
     fn connection(&self, stream: TcpStream, place: Unregistered) {
+        // Waiting for a line takes no CPU, so a span may hold the read.
+        let registration_cpu = self.shared.work.cpu_span("worker registration");
         let peer = tcp_peer(&stream);
         let dropped = |peer: &str, reason: &str| self.shared.drops.note(peer, reason);
         let writer = match stream.try_clone() {
@@ -448,7 +452,9 @@ impl Listener {
         }
         // Each way out says why in yardd's log (t-719): a line it cannot
         // read, silence, the worker's own close, or its token.
+        drop(registration_cpu);
         loop {
+            let _cpu = self.shared.work.cpu_span("worker message");
             let message = match read_message(&mut reader, MAX_LINE) {
                 Ok(Some(message)) => message,
                 Ok(None) => {
@@ -570,6 +576,7 @@ impl Listener {
                 let connection = connection.clone();
                 let host = host.to_string();
                 std::thread::spawn(move || {
+                    let _cpu = server.shared.work.cpu_span("relayed role command");
                     let (response, read_job) = server.answer_relay(&host, &connection, &command);
                     if connection
                         .send(&Message::RoleCommandReply { id, response })
@@ -854,8 +861,7 @@ impl Listener {
             let keep = match ticket {
                 Some(ticket) => match store.ticket(ticket) {
                     Ok(row) => {
-                        let events = store.events(ticket)?;
-                        let placed = dispatcher::placed(&events);
+                        let placed = store.placed_on(ticket)?;
                         let cross_host_check = if key_kind(owner) == Some(JobKind::Check)
                             && store.job_host(owner)?.as_deref() == Some(host)
                         {
@@ -865,7 +871,8 @@ impl Listener {
                                 .find(|row| row.key == owner && row.state.is_none());
                             match check {
                                 Some(check) => store.runs(ticket)?.iter().any(|run| {
-                                    run.id == check.run && placed == Some(run.host.as_str())
+                                    run.id == check.run
+                                        && placed.as_deref() == Some(run.host.as_str())
                                 }),
                                 None => false,
                             }
@@ -874,7 +881,7 @@ impl Listener {
                         };
                         row.state == TicketState::Open
                             && !closing.contains(&ticket)
-                            && (placed == Some(host) || cross_host_check)
+                            && (placed.as_deref() == Some(host) || cross_host_check)
                     }
                     Err(StoreError::NoTicket(_)) => false,
                     Err(error) => return Err(error),

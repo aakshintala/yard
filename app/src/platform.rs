@@ -7,7 +7,7 @@
 //! (`passkey.rs`). Tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`).
 //! Notifications and the push address are `notify.rs`; the notification key's private half in the
 //! Keychain is `keychain.rs`. The device's model, OS version and memory footprint, for the report
-//! on how the app last ended, are `device.rs`.
+//! on how the app last ended, are `device.rs`. Apple's daily reports on the app are `metrickit.rs`.
 
 use std::sync::Arc;
 
@@ -27,6 +27,10 @@ pub(crate) mod device;
 mod keychain;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+mod metrickit;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) mod process_start;
 // A test sets a fake passkey in its place.
 pub mod notify;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
@@ -78,6 +82,15 @@ pub(crate) fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Pass
     }
     let _ = handle;
     Arc::new(NoPasskey)
+}
+
+/// Calls `deliver`, off the UI thread, with each batch of daily reports the system has on the app,
+/// for as long as it runs. A no-op elsewhere and under test.
+pub(crate) fn on_reports(deliver: impl Fn(Vec<crate::speed::Report>) + Send + Sync + 'static) {
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+    metrickit::subscribe(Box::new(deliver));
+    #[cfg(not(all(any(target_os = "macos", target_os = "ios"), not(test))))]
+    let _ = deliver;
 }
 
 /// Shows `n` on the app's Dock icon or the iPhone's home screen icon, or nothing for 0. A no-op

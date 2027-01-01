@@ -1542,6 +1542,37 @@ fn a_pass_that_read_before_trust_on_does_not_merge_after_it_and_the_head_is_revi
     assert!(world.record(ticket).contains(&"merge.done".to_string()));
 }
 
+/// Trust turned on where this process's gate does not see it, after the gate's
+/// own read: the counter read in the transaction that records the post, or
+/// the merge call, still stops it.
+#[test]
+fn trust_turned_on_past_the_gate_still_stops_the_post_and_the_merge() {
+    use yard::conductor::review_gate::{Act, ReviewGate};
+    for (stopped, about, posts) in [(Act::Post, "post yard/review", 0), (Act::Merge, "merge", 1)] {
+        let (world, path) = world_on_file();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let gate = ReviewGate::of(&world.store);
+        let trusted = AtomicBool::new(false);
+        gate.hold_after_check(Some(Box::new(move |act| {
+            if act == stopped && !trusted.swap(true, Ordering::SeqCst) {
+                let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+                let other = Store::open(&path, clock).unwrap();
+                other.trust_reviews("admin").unwrap();
+            }
+        })));
+        let jobs = review_worker_runs(&world);
+        let _ = world.conductor_over("lane-a", &jobs).run(ticket);
+        gate.hold_after_check(None);
+        assert_eq!(world.code_host.statuses().len(), posts, "{about}");
+        assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+        let fenced = named(&world, ticket, "review.pass_fenced");
+        assert_eq!(fenced.len(), 1, "{about}: {fenced:?}");
+        assert_eq!(fenced[0]["about"], about);
+        assert_eq!(fenced[0]["read"], 0);
+        assert_eq!(fenced[0]["now"], 1);
+    }
+}
+
 /// A head whose `yard/review` was posted with no counter recorded, and on
 /// which no merge was refused, is not merged on that status: review and
 /// verify are asked for again, and no merge is sent until the head is posted

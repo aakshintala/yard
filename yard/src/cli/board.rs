@@ -5,6 +5,7 @@
 //! from the command line, or how a post prints.
 
 use super::*;
+use crate::StoreConfig;
 
 pub(super) fn post_command(
     command: &Command,
@@ -12,7 +13,10 @@ pub(super) fn post_command(
     config: &Config,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
-    let Command::Post(PostArgs {
+    let Command::Post(post) = command else {
+        return Err(not_this_command(command));
+    };
+    let PostArgs {
         from,
         to,
         ask,
@@ -34,13 +38,20 @@ pub(super) fn post_command(
         seen,
         files,
         file_ids,
+        skills,
         card,
         card_body,
+        page,
         quote,
-    }) = command
-    else {
-        return Err(not_this_command(command));
-    };
+    } = &**post;
+    // An answer to a post that answers no question is stored as a plain reply
+    // to it, which the output says (t-3268). Every other answer is unchanged.
+    let plain_reply = *kind == PostKind::Answer
+        && match reply_to {
+            Some(id) => !store.answers_question(*id)?,
+            None => false,
+        };
+    let kind = &if plain_reply { PostKind::Post } else { *kind };
     // `--direct` reads the card file here; through yardd the client
     // read it and sends its text.
     let card = match (card_body, card) {
@@ -49,6 +60,11 @@ pub(super) fn post_command(
             std::fs::read_to_string(path)
                 .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))?,
         ),
+        (None, None) => None,
+    };
+    let page = match (&page.body, &page.file) {
+        (Some(text), _) => Some(text.clone()),
+        (None, Some(path)) => Some(super::post_page::read(path)?),
         (None, None) => None,
     };
     // A quote is a post of the reply's own thread; a new root has
@@ -85,9 +101,18 @@ pub(super) fn post_command(
         store.discard_uploads(&file_ids[..], from)?;
         return Err(error);
     }
+    let skills = match crate::skills::attach(config, skills) {
+        Ok(skills) => skills,
+        Err(reason) => {
+            store.discard_uploads(&file_ids[..], from)?;
+            return Err(CliError::Usage(reason));
+        }
+    };
     // A role says whether a role it names must act or only know (t-1466).
     let roles = config.park_routing().roles;
+    // A converted answer names its recipient as an answer does (t-3268).
     if *kind == PostKind::Post
+        && !plain_reply
         && roles.contains(from)
         && let Some(name) = to.iter().chain(tags).find(|name| roles.contains(name))
     {
@@ -130,7 +155,16 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, &named, tags, &roles, from)?;
+    // A converted answer to a post in a thread names its recipients as a
+    // plain thread post does: they are tags (P-22946). One to a post in no
+    // topic keeps the answer's syntax: one name or none.
+    let recipient_kind = match (plain_reply, reply_to) {
+        (true, Some(id)) if store.in_a_topic(*id)? => PostKind::Post,
+        (true, _) => PostKind::Answer,
+        (false, _) => *kind,
+    };
+    let (addressee, tags, deprecated) =
+        recipients(recipient_kind, *reply_to, &named, tags, &roles, from)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -139,6 +173,19 @@ pub(super) fn post_command(
         ticket: *ticket,
         reply_to: *reply_to,
         body,
+    };
+    // Filled here, before the post's transaction: a slow query holds no
+    // write lock. A refused page leaves no post and no file.
+    store.take_masks();
+    let page = match page
+        .map(|page| super::post_page::snapshot(store, from, *kind, &page))
+        .transpose()
+    {
+        Ok(page) => page,
+        Err(error) => {
+            store.discard_uploads(&file_ids[..], from)?;
+            return Err(error);
+        }
     };
     // `--direct` stores the files here; through yardd the client
     // uploaded them first and sends their ids.
@@ -162,34 +209,51 @@ pub(super) fn post_command(
     }
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
-    store.take_masks();
-    let written = store.joined(|| {
-        let post = store.with_quote(*quote, || {
-            store.write_post_fyi(
-                &new,
-                tags,
-                &fyi_roles,
-                (work.as_deref(), key.as_deref()),
-                asked.as_ref(),
-                *seen,
-                &[],
-            )
-        })?;
-        let post = match &card {
-            Some(card) => store.put_card(post, card)?,
-            None => post,
-        };
-        store.attach_files(post.id, &ids, from)?;
-        // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
-        // `yard ticket place` names (t-1231, pipeline.md). It records only.
-        let minted = match (post.kind, post.ticket) {
-            (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
-            _ => None,
-        };
-        // Read with the write, so no run that ends after it changes the answer.
-        let reach = store.post_reach(&post)?;
-        Ok::<_, StoreError>((post, minted, reach))
-    });
+    let write = || {
+        store.joined(|| {
+            let post = store.with_quote(*quote, || {
+                if plain_reply {
+                    store.write_converted_answer(
+                        &new,
+                        tags,
+                        &fyi_roles,
+                        (work.as_deref(), key.as_deref()),
+                        asked.as_ref(),
+                        *seen,
+                        &[],
+                    )
+                } else {
+                    store.write_post_fyi(
+                        &new,
+                        tags,
+                        &fyi_roles,
+                        (work.as_deref(), key.as_deref()),
+                        asked.as_ref(),
+                        *seen,
+                        &[],
+                    )
+                }
+            })?;
+            let post = match &card {
+                Some(card) => store.put_card(post, card)?,
+                None => post,
+            };
+            if let Some(page) = &page {
+                store.put_page(&post, page)?;
+            }
+            store.attach_files(post.id, &ids, from)?;
+            // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
+            // `yard ticket place` names (t-1231, pipeline.md). It records only.
+            let minted = match (post.kind, post.ticket) {
+                (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
+                _ => None,
+            };
+            // Read with the write, so no run that ends after it changes the answer.
+            let reach = store.post_reach(&post)?;
+            Ok::<_, StoreError>((post, minted, reach))
+        })
+    };
+    let written = store.with_skills(from, skills, write);
     // A refused `--seen` stores nothing: not even the post's files (t-606).
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;
@@ -215,6 +279,12 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    if plain_reply && let Some(id) = reply_to {
+        notes.insert(
+            0,
+            format!("post {id} is not a question, so this answer is stored as a plain reply to it"),
+        );
+    }
     if let Some(reach) = &reach {
         let list = |names: &[String]| match names.is_empty() {
             true => "none".to_string(),
@@ -667,7 +737,10 @@ pub(super) fn answer_command(
             )),
         }
     };
-    let (park, reason) = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+    store.ticket(*ticket)?;
+    let open = store.kept_stop(*ticket)?;
+    let rows: Vec<_> = open.into_iter().map(|stop| stop.row).collect();
+    let (park, reason) = last_park(&rows).map_err(CliError::Service)?;
     // A default answer runs the node that asked again: it is
     // recorded as that node, so a head an earlier send-back left
     // standing cannot read the node as done.
@@ -713,12 +786,20 @@ pub(super) fn answer_command(
     let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
     // Checked again in the write's transaction: the park read above
     // may have been released since.
-    let before = |rows: &[EventRow]| match last_park(rows) {
-        Ok(now) if now == (park, reason) => Ok(Vec::new()),
-        Ok(_) => Err(format!(
-            "{ticket}'s park changed while the answer was written"
-        )),
-        Err(error) => Err(error),
+    let before = |_: &[EventRow]| {
+        let rows: Vec<_> = store
+            .kept_stop(*ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|stop| stop.row)
+            .collect();
+        match last_park(&rows) {
+            Ok(now) if now == (park, reason) => Ok(Vec::new()),
+            Ok(_) => Err(format!(
+                "{ticket}'s park changed while the answer was written"
+            )),
+            Err(error) => Err(error),
+        }
     };
     let events = |_: &crate::store::Decision| vec![answered, unparked];
     let decision = match said {

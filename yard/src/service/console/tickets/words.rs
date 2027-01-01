@@ -6,6 +6,7 @@ use crate::conductor::{Event, ParkReason, Position, Step, place};
 #[cfg(test)]
 use crate::conductor::{Facts, Shape};
 use crate::dispatcher::SPEND_STOPPED;
+use crate::ports::job_runner::Diagnosis;
 use serde_json::json;
 
 /// A park's reason in words, as the ticket read's `park.reason` gives it.
@@ -134,6 +135,10 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
             by,
             then: Some(node),
         } => format!("Question answered by {by}: back to {node}"),
+        Event::Diagnosed {
+            verdict: Some(Diagnosis::Unreproduced { .. }),
+            ..
+        } => format!("Diagnosed: {}", crate::store::UNREPRODUCED_SHOWN),
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
         Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
         Event::CaptureFiled { capture, by } => {
@@ -430,6 +435,7 @@ mod tests {
     use super::*;
     use crate::ports::git::Worktree;
     use crate::store::TicketKind;
+    use crate::store::testing::FactsFold;
     use crate::types::CommitSha;
 
     #[test]

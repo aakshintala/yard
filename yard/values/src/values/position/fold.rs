@@ -1,7 +1,7 @@
 //! Folding a ticket's event record into its facts.
 
 use super::super::event::{Event, default_review_node};
-use super::super::pipeline::FIX_CI_NODE;
+use super::super::pipeline::{FIX_CI_NODE, SECOND_REVIEW};
 use super::super::step::{ParkReason, Step};
 use super::facts::*;
 use crate::values::ids::{CommitSha, FindingId, Tier};
@@ -331,7 +331,8 @@ impl Facts {
             .collect()
     }
 
-    /// Replay from empty using the same transition available to retained facts.
+    /// Replay from empty for reference assertions in this crate's tests.
+    #[cfg(test)]
     pub fn fold(events: &[Event]) -> Facts {
         let mut state = super::EventState::default();
         #[cfg(test)]
@@ -658,6 +659,8 @@ impl EventState {
                         acknowledged_fixes: facts.acknowledged_fixes,
                         fixes: facts.fixes,
                         placements: facts.placements,
+                        last_first_review: facts.last_first_review,
+                        second_reviews: std::mem::take(&mut facts.second_reviews),
                         reopened: true,
                         ..Facts::default()
                     };
@@ -1104,6 +1107,7 @@ impl EventState {
                     facts.merge_repair = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
+                        from: facts.head.clone(),
                         job: None,
                         after_job: *after_job,
                         failed: failed.clone(),
@@ -1151,6 +1155,7 @@ impl EventState {
                     facts.repaired_merge = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
+                        from: None,
                         job: Some(*job),
                         after_job: None,
                         failed: Vec::new(),
@@ -1329,6 +1334,11 @@ impl EventState {
                     }
                     let node = node.as_deref().unwrap_or(default_review_node(*kind));
                     facts.reviewed.push(*kind);
+                    if node == SECOND_REVIEW {
+                        facts.second_reviews.push(*job);
+                    } else {
+                        facts.last_first_review = facts.last_first_review.max(Some(*job));
+                    }
                     if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
                         facts.reviewed_repeat(*kind, findings.is_empty());
                         facts.reviewed_nodes.push(node.to_string());

@@ -3,12 +3,14 @@
 //! raises each `tools_failed` as an alert, and posts the deploy's note once
 //! every host answered or after [`NOTE_AFTER`].
 
+use crate::StoreConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::ports::job_runner::remote::Workers;
+use crate::service::work_log::WorkLog;
 use crate::store::{
     NewPost, PostKind, Store, StoreError, ToolsMove, ToolsWanted, YARDD, fit_template,
 };
@@ -59,9 +61,10 @@ impl Deployer {
         self
     }
 
-    /// Run until `yardd` is killed.
-    pub(crate) fn run(mut self) {
+    /// Run until `yardd` is killed, counting its CPU in `work`.
+    pub(crate) fn run(mut self, work: &WorkLog) {
         loop {
+            let cpu = work.cpu_span("tools deploy");
             let pass = Store::open_configured(
                 &self.config.get(),
                 Arc::new(crate::ports::clock::SystemClock),
@@ -70,6 +73,7 @@ impl Deployer {
             if let Err(error) = pass {
                 eprintln!("yardd: deploying tools: {error}");
             }
+            drop(cpu);
             std::thread::sleep(TICK);
         }
     }
@@ -670,6 +674,7 @@ fn output(value: serde_json::Value, text: String) -> crate::cli::Output {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::testing::TicketEvents;
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Mutex;

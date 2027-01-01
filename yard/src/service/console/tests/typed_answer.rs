@@ -250,10 +250,14 @@ fn a_typed_yes_to_a_card_without_keep_list_is_told_it_is_still_open() {
     assert!(told("No.").is_some_and(|note| note.contains(&open)));
     stays_a_reply(&world, &phone, question, None, "Thursday suits me");
     assert_eq!(told("Thursday suits me"), None);
-    // A yes that answers the thread's one keep-list question did approve
-    // something, though the card is open.
+    // With a second question open, a plain yes approves neither.
     let inner = ask_inside(&world, question, &asks(&[]));
-    say(&world, &phone, question, None, "Yes!");
+    stays_a_reply(&world, &phone, question, None, "Yes.");
+    let topic = world.store.topic(question).unwrap();
+    let inner_post = world.store.post(inner).unwrap();
+    assert!(topic.awaits_answer(&topic.root) && topic.awaits_answer(&inner_post));
+    // Quoting the keep-list one approves it alone, though the card is open.
+    say(&world, &phone, question, Some(inner), "Yes!");
     let topic = world.store.topic(question).unwrap();
     let asked = topic.replies.iter().find(|post| post.id == inner);
     assert!(topic.is_answered(asked.unwrap()));

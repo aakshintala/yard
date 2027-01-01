@@ -14,6 +14,7 @@ use super::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, TargetTool,
 };
 use crate::ports::PortError;
+use crate::worker::protocol::TargetCheck;
 
 /// The activations' runner, `home`, with the runners of the hosts helper
 /// jobs were placed on, by key. Read once when it is made: a helper placed
@@ -62,6 +63,10 @@ impl JobRunner for PlacedRouter {
         self.by_key(key)?.ready(key)
     }
 
+    fn open_relay(&self, key: &str) -> Result<(), PortError> {
+        self.by_key(key)?.open_relay(key)
+    }
+
     fn target_tool(
         &self,
         key: &str,
@@ -69,6 +74,18 @@ impl JobRunner for PlacedRouter {
         program: &str,
     ) -> Result<Option<TargetTool>, PortError> {
         self.by_key(key)?.target_tool(key, harness, program)
+    }
+
+    fn target_check(
+        &self,
+        key: &str,
+        harness: &str,
+        program: &str,
+        version: &str,
+        run: &str,
+    ) -> Result<TargetCheck, PortError> {
+        self.by_key(key)?
+            .target_check(key, harness, program, version, run)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

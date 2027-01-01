@@ -19,7 +19,7 @@ helper" below.
 
 ## Checking the role accounts
 
-Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
+Run `check-role-accounts.py` on the empty test machine, as root, after two roles have their accounts, runners and charters and before any role moves to its account on a machine that holds real work ([identities.md section 3](../docs/design/identities/unix-users.md#3-unix-users-and-what-protects-what)). Run it again after a change to the accounts, their runners or those files' owners.
 
 ```sh
 sudo python3 deploy/check-role-accounts.py [flags] <role> <other role>
@@ -322,7 +322,7 @@ auto_mode_rules = "auto-mode.json"
 
 A repo's `role` can name only a role that exists, so add your role first (section 8, after `yardd` is up) and then change `role`. Before adding a second role of your own, set `[roles] standup_chair` to the one that chairs the stand-up.
 
-Set `[jobs] activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]` in `yard.toml` so that a role starts only on a version of its tool that has passed the activation check (`docs/design/harness.md`, "When a tool updates"). `yardd` runs it as its own user, so that user needs the checkout, `cargo` on `yardd`'s `PATH` and a sign-in to the tool. Unset, the version first seen goes on unchecked, the chief is alerted with the roles affected, and a role is held once its tool updates until a check passes. Failed checks alert the chief, except an explicit owner sign-in failure alerts the owner. Set, the version in use is checked first and roles wait for it; `yard activation list` says why. `[]` turns the hold off.
+Set `[jobs] activation_check = ["python3", "-I", "<checkout>/yard/eval/canary.py", "role"]` in `yard.toml` so that a role starts only on a version of its tool that has passed the activation check (`docs/design/harness.md`, "When a tool updates"). `yardd` runs it as its own user, so that user needs the checkout, `cargo` on `yardd`'s `PATH` and a sign-in to the tool. Unset, the version first seen goes on unchecked, the chief is alerted with the roles affected, and a role is held once its tool updates until a check passes. Failed checks alert the chief, except an explicit owner sign-in failure alerts the owner. Set, the version in use is checked first and roles wait for it; `yard activation list` says why. `[]` turns the hold off. A role placed on another machine is checked there instead, by the command that machine's administrator set ("A new target machine's role account").
 
 Each role's table is a file of its own in `/etc/yard/roles.d`, beside `yard.toml`: `roles.d/<name>.toml` holds the keys of the role's `[roles.<name>]` table with no table header, and `roles.d/<name>.md` is its charter. The file's name is the role's name. `[roles]` itself, with `standup_chair` and `standup_wait_minutes`, stays in `yard.toml`. Paths in a role's file, `charter` among them, are read against `yard.toml`'s directory, as every path of the config is.
 
@@ -394,6 +394,8 @@ yardd's host runs its lanes through a worker (`docs/design/worker.md`, section 7
 
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: a job's supervisor listens for a decision or a note on a socket in `/run/yard-runner/runner.send/` (mode 0750, group `yard-worker`), which the worker reaches, and the supervisor takes one only from a user other than `yard-lane`; the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
+
+A rented host is set up by yard. For a host with `rented` settings, `yardd` does this section's steps itself, with the scripts in `deploy/rented/`; you do two things: add the private network's rules it prints, and sign `yard-lane` in to each model tool through the terminal command it gives, within an hour, or it stops the machine; for a tool yard cannot check, run `touch ~/.yard-signed-in` there once signed in (`docs/design/machines.md`, "First-time setup"). It issues that host's worker token under your yes to rent it, so you run no `yard token issue`. Renting is not ready yet: `yard host rent` says so. The steps below are for a host you own.
 
 Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease. It keeps its bare repositories in `/var/lib/yard-worker/bare`, which only it can enter: every push and remote branch delete runs there, never in a lane's worktree or clone, so no hook or config a lane plants sees the worker's token. The worker makes that directory, mode 0700, at its first start, and will not start when a directory above it is one another user could write. An existing `worker.toml` that sets no `bare` gets `bare` in the directory of its `lease`, which is `/var/lib/yard-worker/bare` when `lease` is the line below, so it starts unchanged. Without a `lease` line it would get `<state>/bare`, which a `state` of `/var/lib/yard-lane/jobs` puts where the worker cannot go: set `bare` or `lease` before you upgrade.
 
@@ -967,6 +969,22 @@ sudo python3 deploy/provision-role.py --role <name> --service-user yard-worker \
   --system <approved-fixed-brief.md>
 ```
 
+Provisioning requires `--activation-check` with the command that checks a harness's tool, as a JSON list; without it the script refuses before creating the account because the role would otherwise be held:
+
+```sh
+  --activation-check '["/usr/bin/python3", "-I", "<checkout>/yard/eval/canary.py", "role"]'
+```
+
+The role's runner runs it in the role's account before the role starts on a new version of its tool (`docs/design/harness.md`, "When a tool updates").
+Its program must be an absolute path, and that program and every absolute path in the list must exist, be root-owned and not be writable by others.
+The role's account must be able to read the checkout, and the check needs `cargo` on the runner's `PATH` and the role's own sign-in to the tool.
+It is written as `activation_check` under `[role.target]` in the runner's `.toml`.
+For an older account provisioned without it, the administrator adds that line and restarts the runner.
+Until then a role placed there is held, and the reason says so, unless `[jobs] activation_check = []` disables the version and pass requirement.
+On yardd's machine, for an activated role with a target machine mapping, yardd's startup and config-reload checks create `.activations/<role>` beside its charter and verify it is writable.
+`yard doctor` checks whether the directory can be made or written without creating it, even when run as root.
+A failure names the path; repair its permissions for yardd before starting or reloading.
+
 Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
 additional protected locations. Settings and fixed brief come from the trusted
 service/administrator, never the role. Provisioning prints the mapping file and
@@ -1011,8 +1029,10 @@ by its u64 big-endian byte length. Files live in the root-owned policy directory
 under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
 nor parents may be role-writable or symlinks. A `role_launch` order must name the
 mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
-calls are refused. This ticket does not provide the worker routing/relay that
-will eventually send that order, nor a way to select a remote placement.
+calls are refused. On yardd's host the administrator copies the role's account,
+its uid, the runner socket and this digest to
+`[roles.<name>.machines.<host>]` in `yard.toml`. yardd still refuses to place a
+role on another host, so the entry has no effect yet.
 
 ## A role's own runner
 
@@ -1097,6 +1117,59 @@ account = "yard-role-<name>"
 ```
 
 `yardd` takes it at the next reload. It refuses the change while a session or a plain helper job of the role runs, a kept one included, and names each; a `--slot` helper does not count. From then on a start that cannot reach the runner fails and names it: `yardd` never runs the session itself. To undo it, take the line out, under the same rule.
+
+### A role's Fiber
+
+**Every step here needs the owner's yes, the sign-in above all, and no role has been moved to Fiber.** A real run of the activation check in the account comes before the owner is asked to move a role (`docs/design/eval.md`, "The activation check").
+
+For one role on Linux whose account and runner exist (above), with `[identity] enforce = "on"`. Its Fiber has its own home, login and hub and never uses the lanes'. The home may hold only what `docs/design/harness/tools.md`, "A role on Fiber", lists; a start refuses anything else and names it. `codex` below is the provider of the role's Fiber models: one per role.
+
+1. A shell as the account, for steps 2 to 4. Linger keeps its hub running with nobody logged in:
+
+   ```sh
+   sudo loginctl enable-linger yard-role-<name>
+   sudo -u yard-role-<name> -H env -u FIBER_HOME XDG_RUNTIME_DIR=/run/user/$(id -u yard-role-<name>) bash
+   cd && export USER=yard-role-<name> PATH="$HOME/.local/bin:$PATH"
+   ```
+
+2. Install Fiber without its setup questions, whose answers and imports would put refused items in the home. Then remove what the installer adds that a role may not have, every extension but the provider's and the `docs` folder:
+
+   ```sh
+   curl -fsSL https://github.com/aakshintala/fiber/releases/latest/download/install.sh | sh -s -- --no-path --no-setup
+   for dir in ~/.fiber/extensions/*/; do
+     name="$(basename "$dir")"
+     [ "$name" = codex ] || fiber extension remove --yes "$name"
+   done
+   rm -rf ~/.fiber/docs
+   ```
+
+   `fiber update` puts `docs` back, and running the installer again puts back the extensions too: repeat the removal after either.
+
+3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls:
+
+   ```sh
+   fiber login codex --device
+   ```
+
+4. The hub, as a service of that account:
+
+   ```sh
+   fiber hub install    # no --port: that setting is refused
+   fiber hub status
+   ```
+
+5. Leave that shell. Put `/var/lib/yard-role-<name>/.local/bin` first in `path` in `/etc/yard/role-<name>.toml`, and restart the runner: `sudo systemctl restart yard-role-runner@<name>`.
+
+Once the role's `account` is set and its model is a Fiber one, `yard doctor` checks the home, the login and the hub through the runner. Its line `[roles.<name>] fiber tool` passes, or names what is in the way.
+
+To undo it, first give the role a model on another tool and let its Fiber sessions end. Then, in a shell as in step 1:
+
+```sh
+fiber hub uninstall
+fiber logout codex --all
+```
+
+A hub still running after that holds no login. Look through `~/.fiber` for anything to keep, since it holds the role's Fiber conversations, then remove it and the two programs, `rm -r ~/.fiber ~/.local/bin/fiber ~/.local/bin/fiber-keeper`. Leave the shell, take the `path` entry out again, restart the runner, and run `sudo loginctl disable-linger yard-role-<name>` unless something else of the account needs it.
 
 ## 13. Moving a repo's tickets onto yard
 

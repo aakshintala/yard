@@ -7,6 +7,7 @@ struct Data {
     devices: Vec<Device>,
     next: u64,
     lose_remove: bool,
+    removes: usize,
 }
 #[derive(Default)]
 pub struct Fake {
@@ -18,6 +19,10 @@ impl Fake {
     }
     pub fn insert(&self, device: Device) {
         self.lock().devices.push(device);
+    }
+    /// How often `remove` was called.
+    pub fn removes(&self) -> usize {
+        self.lock().removes
     }
     pub fn lose_next_remove_answer(&self) {
         self.lock().lose_remove = true;
@@ -40,6 +45,7 @@ impl PrivateNetwork for Fake {
     }
     fn remove(&self, id: &str) -> Result<()> {
         let mut d = self.lock();
+        d.removes += 1;
         let before = d.devices.len();
         d.devices.retain(|device| device.id != id);
         if before == d.devices.len() {

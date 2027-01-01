@@ -134,8 +134,9 @@ impl Conductor<'_> {
         pipeline: &Pipeline,
         model: Option<&str>,
     ) -> Result<LanePlan, Halt> {
-        let events = self.events(spec.ticket)?;
-        let facts = Facts::fold(&events);
+        let facts = self.recorded_facts(spec.ticket)?;
+        let names = ["review.done", "verify.done", "job.model_picked"];
+        let events = self.events_named(spec.ticket, &names)?;
         let node = pipeline.verify_node(&facts);
         if node == SECOND_REVIEW {
             return Ok(LanePlan::Fresh(Some("second_review")));

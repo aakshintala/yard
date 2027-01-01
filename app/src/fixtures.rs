@@ -23,6 +23,7 @@ pub mod direct;
 pub mod inbox;
 pub mod nav;
 pub mod needs_you;
+pub mod pages;
 pub mod push;
 pub mod recent;
 pub mod reports;
@@ -32,6 +33,7 @@ pub mod search;
 pub mod sessions;
 pub mod settings;
 pub mod shelf;
+pub mod skills;
 pub mod system;
 pub mod thread;
 pub mod tickets;
@@ -51,6 +53,7 @@ reads! {
     inbox,
     nav,
     needs_you,
+    pages,
     push,
     recent,
     reports,
@@ -60,6 +63,7 @@ reads! {
     sessions,
     settings,
     shelf,
+    skills,
     system,
     thread,
     tickets,

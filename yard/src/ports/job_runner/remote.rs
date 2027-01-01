@@ -3,6 +3,7 @@
 //! in-process [`LiveJobRunner`] picks the model and fills the brief
 //! ([`LiveJobRunner::prepare`]); the worker launches the resulting order.
 
+use crate::StoreConfig;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -323,6 +324,26 @@ impl Connection {
         port: &'static str,
         make: impl FnOnce(u64) -> Message,
     ) -> Result<Message, PortError> {
+        self.call_until(port, None, make)
+    }
+
+    /// [`Connection::call_for`], given up once `limit` has passed with no
+    /// reply. The worker is not told: it may still finish the call.
+    pub(crate) fn call_within(
+        &self,
+        port: &'static str,
+        limit: Duration,
+        make: impl FnOnce(u64) -> Message,
+    ) -> Result<Message, PortError> {
+        self.call_until(port, Some(limit), make)
+    }
+
+    fn call_until(
+        &self,
+        port: &'static str,
+        limit: Option<Duration>,
+        make: impl FnOnce(u64) -> Message,
+    ) -> Result<Message, PortError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (sent, received) = mpsc::channel();
         let call = make(id);
@@ -350,12 +371,21 @@ impl Connection {
             forget();
             return Err(self.gone());
         }
-        let reply = received.recv();
-        self.lock_asked().remove(&id);
+        let reply = match limit {
+            None => received.recv().map_err(|_| self.gone()),
+            Some(limit) => received.recv_timeout(limit).map_err(|error| match error {
+                mpsc::RecvTimeoutError::Disconnected => self.gone(),
+                mpsc::RecvTimeoutError::Timeout => PortError::Failed {
+                    port,
+                    message: format!("no answer within {} s", limit.as_secs()),
+                },
+            }),
+        };
+        forget();
         match reply {
             Ok(Message::Error { error, .. }) => Err(error.into_port(port)),
             Ok(reply) => Ok(reply),
-            Err(_) => Err(self.gone()),
+            Err(error) => Err(error),
         }
     }
 

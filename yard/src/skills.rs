@@ -9,24 +9,25 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use yaml_rust2::YamlLoader;
 
 use crate::config::Config;
 use crate::ports::git::live::{LiveGit, TreeEntry};
+use crate::ports::job_runner::SkillText;
 use crate::ports::job_runner::supervise::write_atomic;
+use crate::store::PostSkill;
 use crate::types::Timestamp;
-
-/// A file over this is listed and not served.
-pub(crate) const FILE_MAX_BYTES: u64 = 256 * 1024;
+use crate::values::pipeline::SkillUse;
+pub(crate) use crate::values::skills::{Index, Pin, Problem, Skill, SkillFile};
 
 /// The file that makes a folder a skill.
 pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
-/// How many names an unknown one is answered with.
-const NEAREST: usize = 3;
+/// How much of a `useful` skill's description a brief gives.
+const DESCRIPTION_CHARS: usize = 200;
 
 /// Where the pack of the repo in `[skills]` is kept. Each repo has its own
 /// folder, so a change of `repo` never serves the old one's skills.
@@ -56,113 +57,20 @@ pub(crate) struct Failing {
     pub(crate) alerted: bool,
 }
 
-/// One version of the pack.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Index {
-    /// The commit.
-    pub(crate) version: String,
-    /// In order of name.
-    pub(crate) skills: Vec<Skill>,
-    pub(crate) problems: Vec<Problem>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Skill {
-    pub(crate) name: String,
-    /// On one line.
-    pub(crate) description: String,
-    /// Of its `SKILL.md`: what loading it costs.
-    pub(crate) size: u64,
-    pub(crate) files: Vec<SkillFile>,
-}
-
-/// A file of a skill, at any depth of its folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SkillFile {
-    /// From the skill's folder.
-    pub(crate) path: String,
-    /// As git writes it.
-    pub(crate) mode: String,
-    pub(crate) size: u64,
-    pub(crate) blob: String,
-}
-
-/// A folder left out of the pack.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Problem {
-    pub(crate) folder: String,
-    pub(crate) problem: String,
-}
-
-impl SkillFile {
-    /// Why its bytes are not handed over, if they are not.
-    pub(crate) fn withheld(&self) -> Option<&'static str> {
-        match self.mode.as_str() {
-            "120000" => Some("a link, which is not followed"),
-            "160000" => Some("another repository, which is not read"),
-            _ if self.size > FILE_MAX_BYTES => Some("over 256 KB"),
-            _ => None,
-        }
-    }
-}
-
-impl Index {
-    pub(crate) fn skill(&self, name: &str) -> Option<&Skill> {
-        self.skills.iter().find(|skill| skill.name == name)
-    }
-
-    /// The skills whose name or description holds every one of `words`,
-    /// ignoring case.
-    pub(crate) fn search(&self, words: &[String]) -> Vec<&Skill> {
-        let words: Vec<String> = words
-            .iter()
-            .flat_map(|word| word.split_whitespace())
-            .map(str::to_lowercase)
-            .collect();
-        self.skills
-            .iter()
-            .filter(|skill| {
-                let name = skill.name.to_lowercase();
-                let description = skill.description.to_lowercase();
-                words
-                    .iter()
-                    .all(|word| name.contains(word) || description.contains(word))
-            })
-            .collect()
-    }
-
-    /// The names nearest `name`, the closest first.
-    pub(crate) fn nearest(&self, name: &str) -> Vec<&str> {
-        let wanted = name.to_lowercase();
-        let mut names: Vec<(usize, &str)> = self
-            .skills
-            .iter()
-            .map(|skill| {
-                let held = skill.name.to_lowercase();
-                let part = !wanted.is_empty() && (held.contains(&wanted) || wanted.contains(&held));
-                let far = if part { 0 } else { distance(&wanted, &held) };
-                (far, skill.name.as_str())
-            })
-            .collect();
-        names.sort();
-        names
-            .into_iter()
-            .take(NEAREST)
-            .map(|(_, name)| name)
-            .collect()
-    }
-}
-
 impl Pack {
     /// The pack `config` names; `None` with no `[skills]`.
     pub(crate) fn of(config: &Config) -> Option<Pack> {
-        let repo = config.skills.as_ref()?.repo.clone();
+        Some(Pack::at(config, &config.skills.as_ref()?.repo))
+    }
+
+    /// The pack of `repo`, which a pin may name after `[skills]` has moved on.
+    pub(crate) fn at(config: &Config, repo: &str) -> Pack {
         let root = config.jobs.state.join("skills");
-        Some(Pack {
-            dir: root.join(&repo),
+        Pack {
+            dir: root.join(repo),
             root,
-            repo,
-        })
+            repo: repo.to_string(),
+        }
     }
 
     /// What was last read. A missing or unreadable file is a pack not read
@@ -240,6 +148,29 @@ impl Pack {
             .map_err(|error| error.to_string())
     }
 
+    /// What a brief is given of `pin`. An `always` skill whose text cannot
+    /// be read is named as a `useful` one, so the job can still open it.
+    pub(crate) fn text(&self, pin: &Pin) -> SkillText {
+        let mut text = SkillText::default();
+        for held in &pin.skills {
+            let skill = &held.skill;
+            let file = skill.files.iter().find(|file| file.path == SKILL_FILE);
+            let full = file
+                .filter(|_| held.always)
+                .and_then(|file| self.bytes(file).ok())
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            let (how, said) = match full {
+                Some(full) => (SkillUse::Always, full),
+                None => (
+                    SkillUse::Useful,
+                    skill.description.chars().take(DESCRIPTION_CHARS).collect(),
+                ),
+            };
+            text.skills.push((skill.name.clone(), how, said));
+        }
+        text
+    }
+
     fn clone_dir(&self) -> PathBuf {
         self.dir.join("pack.git")
     }
@@ -291,6 +222,56 @@ impl Pack {
         }
         Ok(Some(index))
     }
+}
+
+/// The most skills one post brings.
+const POST_SKILLS_MAX: usize = 5;
+
+/// What a post asking for `names` stores of each, at the version last read;
+/// why it is refused otherwise.
+pub(crate) fn attach(config: &Config, names: &[String]) -> Result<Vec<PostSkill>, String> {
+    let names: std::collections::BTreeSet<&String> = names.iter().collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pack = Pack::of(config).ok_or("no [skills] is set up, so a post takes no skill")?;
+    if names.len() > POST_SKILLS_MAX {
+        return Err(format!("a post takes at most {POST_SKILLS_MAX} skills"));
+    }
+    let index = pack.state().index.unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            let skill = index.skill(name).ok_or_else(|| {
+                let near = index.nearest(name);
+                match near.is_empty() {
+                    true => format!("no skill is named {name}: the pack holds none"),
+                    false => format!("no skill is named {name}; nearest: {}", near.join(", ")),
+                }
+            })?;
+            let file = skill
+                .files
+                .iter()
+                .find(|file| file.path == SKILL_FILE)
+                .ok_or_else(|| format!("skill {name} has no {SKILL_FILE}"))?;
+            Ok(PostSkill {
+                name: skill.name.clone(),
+                repo: pack.repo.clone(),
+                version: index.version.clone(),
+                blob: file.blob.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The `SKILL.md` of `skill` from the pack kept under `packs`; `None` when
+/// that version cannot be read.
+pub(crate) fn read_post_skill(packs: &Path, skill: &PostSkill) -> Option<String> {
+    let reader = packs.join(".read");
+    let bytes = LiveGit::new(&reader, &reader)
+        .pack_blob(&packs.join(&skill.repo).join("pack.git"), &skill.blob)
+        .ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /// The names in the pack as last read, for a brief; `None` with no
@@ -375,20 +356,4 @@ fn front_matter(text: &str) -> Option<String> {
         front.push(line);
     }
     None
-}
-
-/// How many letters to add, drop or change to make `a` into `b`.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let changed = diagonal + usize::from(x != *y);
-            diagonal = row[j + 1];
-            row[j + 1] = changed.min(diagonal + 1).min(row[j] + 1);
-        }
-    }
-    row[b.len()]
 }

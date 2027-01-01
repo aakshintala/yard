@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks the console without a browser or a dependency:
 #   - pause.test.js runs pause.js, the break-glass pause page, against a stub page (when node is installed);
+#   - chrome_start.test.js checks browser startup retry with a stand-in;
 #   - contract.sh, the fixture contract: every fixture parses and has every field docs/design/console-api.md names,
 #     every ticket, role and topic in a list has its detail fixture, a null appears only where the contract says
 #     "or null", and no fixture names a home directory (its header owns that rule; it also runs alone);
@@ -12,6 +13,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/pause.js"
   node "$here/pause.test.js"
+  node "$here/chrome_start.test.js"
 else
   echo "check.sh: node not found, skipping pause.test.js"
 fi

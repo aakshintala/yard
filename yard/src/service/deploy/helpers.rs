@@ -4,7 +4,7 @@
 //! worker for its build.
 //!
 //! Holds: those requests, how each lane host's install in the running deploy
-//! ended, the choice of the build to name, and the chief's post on a host
+//! ended, how the update of each refused host stands, the choice of the build to name, and the chief's post on a host
 //! whose helper could not bring it there. Nothing here starts
 //! a deploy or moves one on: `run` does.
 //!
@@ -44,6 +44,9 @@ struct Inner {
     /// the host; `None` while its helper is asked. A restarted yardd asks
     /// again, and each helper answers at once if it has ended.
     installs: BTreeMap<(String, String), Option<Answer>>,
+    /// How yardd stood with each host whose worker it refused for its build
+    /// and has not taken since. Not kept: a restarted yardd asks once more.
+    updates: BTreeMap<String, HostUpdate>,
     /// The repo the last token was for.
     #[cfg(test)]
     asked_for: Option<String>,
@@ -59,6 +62,7 @@ impl Default for Helpers {
                 own: own_helper(),
                 build: running_build().map(str::to_string),
                 installs: BTreeMap::new(),
+                updates: BTreeMap::new(),
                 #[cfg(test)]
                 asked_for: None,
                 #[cfg(test)]
@@ -76,6 +80,16 @@ fn own_helper() -> Helper {
         own.dir = dir.to_path_buf();
     }
     own
+}
+
+/// Whether a host refused for its build is still to be brought to yardd's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostUpdate {
+    /// Its helper has the order, or gets one once the deploy that runs ends.
+    Going,
+    /// Its helper could not, or yardd has no build to name to it: it stays
+    /// out until a person or the next deploy changes that.
+    Failed,
 }
 
 /// What a worker's last answer means for the order yardd would give it.
@@ -154,6 +168,19 @@ impl Helpers {
         let mut inner = self.lock();
         inner.installs.retain(|(_, at), _| at != host);
         inner.installs.insert((id, host.to_string()), Some(answer));
+    }
+
+    /// How the update of `host` stands, since yardd refused its worker.
+    pub(crate) fn update_of(&self, host: &str) -> Option<HostUpdate> {
+        self.lock().updates.get(host).copied()
+    }
+
+    pub(crate) fn note_update(&self, host: &str, update: Option<HostUpdate>) {
+        let mut inner = self.lock();
+        match update {
+            Some(update) => inner.updates.insert(host.to_string(), update),
+            None => inner.updates.remove(host),
+        };
     }
 
     /// Whether this host reported its completed install for this deploy.
@@ -254,6 +281,7 @@ impl Helpers {
         }
         let shared = shared.clone();
         std::thread::spawn(move || {
+            let _cpu = shared.work.cpu_span("deploy install");
             let (id, host) = &key;
             let asked = shared.helpers.ask_host(&shared.workers, host, &order);
             let mut inner = shared.helpers.lock();
@@ -416,7 +444,16 @@ impl Helpers {
     ) -> (Option<UpdateOrder>, Option<String>) {
         let (kept, mut order) = match self.wanted(config, store, host) {
             Ok(Some(wanted)) => wanted,
-            Ok(None) => return (None, None),
+            Ok(None) => {
+                // The hosts of a deploy, and those it left out, are given
+                // their order later.
+                let update = match store.deploy() {
+                    Ok(None) => HostUpdate::Failed,
+                    _ => HostUpdate::Going,
+                };
+                self.note_update(host, Some(update));
+                return (None, None);
+            }
             Err(error) => {
                 eprintln!("yardd: no build is named to {host}: {error}");
                 return (None, None);
@@ -427,6 +464,11 @@ impl Helpers {
             Standing::Unanswered(why) => (Some(why), true),
             Standing::Ended(why) => (Some(why), false),
         };
+        let update = match again {
+            true => HostUpdate::Going,
+            false => HostUpdate::Failed,
+        };
+        self.note_update(host, Some(update));
         if let (Some(why), Some(last)) = (&why, last) {
             tell(config, store, host, &order, (&last.outcome, why), again);
         }

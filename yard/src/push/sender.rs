@@ -1,6 +1,8 @@
 //! Durable notification progress and delivery to each device.
 
 use super::*;
+use crate::StoreConfig;
+use crate::service::work_log::WorkLog;
 use serde::{Deserialize, Serialize};
 
 /// A send to try again.
@@ -37,7 +39,8 @@ pub(crate) struct Pusher {
     /// to confirm. Rows, not a high-water mark: `pending_answers` is in
     /// the order the owner said them, which is not the order written.
     seen_records: HashSet<i64>,
-    /// When each thread was last sent a notification.
+    /// When each thread, and each question inside one, was last sent a
+    /// notification, by post id.
     last_per_thread: HashMap<i64, Duration>,
     retries: Vec<Retry>,
     source: Option<i64>,
@@ -108,13 +111,16 @@ impl Pusher {
         self
     }
 
-    pub(crate) fn run(mut self) {
+    /// Run until `yardd` ends, counting its CPU in `work`.
+    pub(crate) fn run(mut self, work: &WorkLog) {
         loop {
+            let cpu = work.cpu_span("notifications");
             let done = Store::open_configured(&self.config, self.clock.clone())
                 .and_then(|store| self.tick(&store));
             if let Err(error) = done {
                 eprintln!("yardd: notifications: {error}");
             }
+            drop(cpu);
             std::thread::sleep(EVERY);
         }
     }
@@ -305,13 +311,17 @@ impl Pusher {
             return Ok(());
         }
         let limited = match (notice.thread, notice.why) {
-            (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) => Some(thread),
+            // A question inside a thread waits on its own: no other post
+            // there may swallow its notification.
+            (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) => {
+                Some(notice.question.unwrap_or(thread))
+            }
             _ => None,
         };
-        if let Some(thread) = limited
+        if let Some(limited) = limited
             && self
                 .last_per_thread
-                .get(&thread)
+                .get(&limited)
                 .is_some_and(|at| now.saturating_sub(*at) < ONE_PER_THREAD)
         {
             return Ok(());
@@ -349,7 +359,10 @@ impl Pusher {
                 born: self.born,
             });
         }
-        if let Some(thread) = limited {
+        if let Some(limited) = limited {
+            self.last_per_thread.insert(limited, now);
+        }
+        if let (Some(_), Some(thread)) = (notice.question, notice.thread) {
             self.last_per_thread.insert(thread, now);
         }
         Ok(())

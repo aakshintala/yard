@@ -1,15 +1,11 @@
 //! A verify's reason for keeping a finding open, carried into the next fix
 //! (t-292): the fix brief shows the latest verify's `quotes[id]` (file, line
 //! and `why`) under the finding, and a fix that answers it without quoting
-//! the `why` is recorded as a `pipeline.smell`. Also which findings of a fix
-//! survived an earlier one (t-1816).
-
-use std::collections::HashSet;
+//! the `why` is recorded as a `pipeline.smell`.
 
 use serde_json::Value;
 
 use super::describe;
-use super::event::Event;
 
 use crate::ports::job_runner::Quote;
 use crate::store::Finding;
@@ -51,28 +47,6 @@ fn form_quote(form: &Value, id: FindingId) -> Option<Quote> {
         .find(|(key, _)| key.trim().parse::<i64>().ok() == Some(id.0))?;
     let quote: Quote = serde_json::from_value(quote.clone()).ok()?;
     (!quote.why.trim().is_empty()).then_some(quote)
-}
-
-/// Of `sent`, the findings an earlier fix was sent and a verify that ran
-/// after that fix left open, with or without a quote; `events` are the
-/// ticket's, oldest first (t-1816). A finding a verify added is not one until
-/// a fix has been sent it.
-pub(super) fn survived_fix(events: &[Event], sent: &[FindingId]) -> Vec<FindingId> {
-    let mut tried: HashSet<FindingId> = HashSet::new();
-    let mut survived: HashSet<FindingId> = HashSet::new();
-    for event in events {
-        match event {
-            Event::Fixed { findings, .. } => tried.extend(findings),
-            Event::Verified { open, .. } => {
-                survived.extend(open.iter().filter(|id| tried.contains(*id)));
-            }
-            _ => {}
-        }
-    }
-    sent.iter()
-        .copied()
-        .filter(|id| survived.contains(id))
-        .collect()
 }
 
 /// `findings` with, under each a verify kept open, that verify's file, line

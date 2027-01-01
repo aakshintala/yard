@@ -31,9 +31,11 @@ mod brief;
 pub(crate) mod edit;
 mod helpers;
 mod moves;
+mod remote;
 mod start;
 #[cfg(test)]
 pub(crate) use helpers::slot_checkout;
+pub(crate) use remote::remote_role;
 mod start_failure;
 mod tool_check;
 mod wake_model;
@@ -42,8 +44,10 @@ pub(crate) use wake_model::next_thread_model;
 #[cfg(test)]
 pub(crate) use warm::deny_every_tool;
 
-#[allow(unused_imports)] // Preserve the crate-visible path, currently used only by tests.
-pub(crate) use brief::{brief_of, shared_layout};
+#[cfg(test)]
+pub(crate) use brief::brief_of;
+#[allow(unused_imports)] // Preserve the crate-visible path for existing callers.
+pub(crate) use brief::shared_layout;
 pub(crate) use brief::{compaction_of, restore, restored};
 pub(crate) use edit::{
     EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
@@ -80,6 +84,7 @@ pub(crate) fn tick(
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
+        remote::reopen(store, jobs, &row);
         // Observation follows the runner's durable job mark, not today's
         // account configuration. Route binding is a launch-only gate.
         // A helper that ended is recorded whether or not anyone waits on
@@ -115,8 +120,8 @@ pub(crate) fn tick(
     let mut started = Vec::new();
     for row in store.startable_activations_on(Some(&config.service.host))? {
         // A previous launch in this same batch may have tripped the hold.
-        if store.activations_held()? {
-            break;
+        if store.activations_held_on(&store.activation_placement(row.id)?.host)? {
+            continue;
         }
         match start(store, config, jobs, &row, &mut versions) {
             Ok(true) => started.push(row.id),

@@ -5,7 +5,7 @@
 //! | Condition | Holds while |
 //! |---|---|
 //! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap, a blocker or a second review's approval (nor with an open overlap under any stored wait, or a merge hold or open blocker with the merge next; nor on a `lane_cap` wait on a connected host with no lane or job slot free, its window counting from when one frees; t-2774), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job, no ticket event inside [`STALL_MINUTES`] and, inside the same time, no read of its head's checks that showed one running (a check still running once the wait is `[waits] ci_minutes` old holds nothing back) |
-//! | `churn:<ticket>` | repeated parks except workflow edits or parks held by the alert's sole role; three green-main merges while no work runs; or a test failing on three successive heads |
+//! | `churn:<ticket>` | repeated parks except workflow edits or parks held by the alert's sole role; three green-main merges while no work runs and the newest event is at least five minutes old; or a test failing on three successive heads |
 //! | `build-blockage:<host>` | the same holders fill all build slots for two hours |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -28,6 +28,8 @@ pub(crate) const STALL_MINUTES: i64 = 45;
 pub(crate) const IDLE_MINUTES: i64 = 10;
 /// Main merges or repairs since the last green head that make churn.
 pub(crate) const CHURN_MERGES: usize = 3;
+/// Silence required before merge-count churn can alert.
+const CHURN_QUIET_MS: i64 = 5 * 60_000;
 /// Seconds between two passes of the watch: a tick may come every few.
 const WATCH_SECS: u64 = 60;
 
@@ -193,6 +195,7 @@ impl Dispatcher {
             eprintln!("yardd: refreshing ticket PRs: {error}");
         }
         self.end_unwaited_ci();
+        self.wake_for_ended_ci();
         self.fire_main_waits();
         self.fire_run_waits();
         self.fire_release_waits();
@@ -367,6 +370,7 @@ fn head_event(event: &EventRow) -> bool {
 /// three successive heads independently hold the condition.
 pub(super) fn churn(
     events: &[EventRow],
+    now: Timestamp,
     moving: bool,
     park_at_alert_role: bool,
     red_at: impl Fn(&EventRow) -> bool,
@@ -450,7 +454,12 @@ pub(super) fn churn(
             .find(|event| event.name == "parked")
             .map_or(last, |event| event.seq);
     }
-    if merges.len() >= CHURN_MERGES && !moving {
+    if merges.len() >= CHURN_MERGES
+        && !moving
+        && events
+            .last()
+            .is_some_and(|event| now.0.saturating_sub(event.at.0) >= CHURN_QUIET_MS)
+    {
         lines.push(format!(
             "main was merged into it or a merge repaired {} times since its last green head.",
             merges.len()
@@ -808,7 +817,7 @@ impl Dispatcher {
             let id = ticket.id;
             let sighting = self.store.check_sighting(id)?;
             let latest_head = events.iter().rev().find(|event| head_event(event));
-            let folded = crate::conductor::event_read::lenient_facts(&self.store, id)?;
+            let folded = crate::store::event_read::lenient_facts(&self.store, id)?;
             let current_head = folded
                 .head
                 .as_ref()
@@ -843,7 +852,7 @@ impl Dispatcher {
                 self.store
                     .condition_only_role(&format!("churn:{id}"), &park.addressee)
             });
-            if let Some((detail, last)) = churn(events, moving, park_at_alert_role, red_at)
+            if let Some((detail, last)) = churn(events, now, moving, park_at_alert_role, red_at)
                 && !self.store.churn_acknowledged_through(id, green_seq, last)?
             {
                 holds.insert(format!("churn:{id}"), detail);
@@ -981,7 +990,7 @@ impl Dispatcher {
         ticket: &Ticket,
     ) -> Result<Option<crate::conductor::Step>, StoreError> {
         use crate::conductor::{Position, place};
-        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        let facts = crate::store::event_read::lenient_facts(&self.store, ticket.id)?;
         Ok(
             match place(self.config.shape(ticket), &facts, None).position {
                 Position::Run(step) | Position::Wait { step, .. } => Some(step),
@@ -1017,7 +1026,11 @@ mod tests {
     use serde_json::json;
 
     fn churn(events: &[EventRow]) -> Option<String> {
-        super::churn(events, false, false, |_| false).map(|(detail, _)| detail)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        super::churn(events, Timestamp(now), false, false, |_| false).map(|(detail, _)| detail)
     }
 
     const MIN: i64 = 60_000;
@@ -1066,16 +1079,19 @@ mod tests {
                 0,
             ),
         ];
-        let (detail, last) = super::churn(&events, true, false, |_| false).unwrap();
+        let (detail, last) = super::churn(&events, Timestamp(0), true, false, |_| false).unwrap();
         assert!(detail.contains("test_a"));
         assert_eq!(last, 3);
         let job_only: Vec<_> = (1..=3).map(|seq| event(seq, "wait_ci.failed", json!({"commit":seq.to_string(), "new":["ci/build ended failure"], "jobs":["ci/build ended failure"]}), 0)).collect();
-        assert_eq!(super::churn(&job_only, true, false, |_| false), None);
+        assert_eq!(
+            super::churn(&job_only, Timestamp(0), true, false, |_| false),
+            None
+        );
         for name in ["head.adopted", "check.repaired"] {
             let mut interrupted = events.clone();
             interrupted.insert(2, event(4, name, json!({"commit":"other"}), 0));
             assert_eq!(
-                super::churn(&interrupted, true, false, |_| false),
+                super::churn(&interrupted, Timestamp(0), true, false, |_| false),
                 None,
                 "{name}"
             );
@@ -1122,6 +1138,26 @@ mod tests {
         let other = vec![park(1, "tests_failed"), park(2, "review_split")];
         assert_eq!(churn(&other), None);
         assert_eq!(churn(&[park(1, "tests_failed")]), None);
+    }
+
+    #[test]
+    fn recent_review_completion_does_not_raise_merge_churn() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let events = vec![
+            event(1, "wait_ci.merged_main", json!({}), now - 10 * MIN),
+            event(2, "merge.repair_started", json!({}), now - 9 * MIN),
+            event(
+                3,
+                "wait_ci.merged_main_before_rerun",
+                json!({}),
+                now - 8 * MIN,
+            ),
+            event(4, "review.done", json!({}), now - 1_000),
+        ];
+        assert_eq!(churn(&events), None);
     }
 
     #[test]

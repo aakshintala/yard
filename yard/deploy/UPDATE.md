@@ -32,6 +32,10 @@ sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
 sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux or macOS
 ```
 
+A third kind, `rented`, is for `yardd` alone: it runs it on a new rented lane
+host, before that host has its services or `yard` (docs/design/machines.md,
+"First-time setup").
+
 It installs only the helper: `/usr/local/sbin/yard-update`, the folders in
 `/var/lib/yard-update`, the config, and the units or the plist. It checks the
 owner and mode of every path the helper checks, and refuses a link in any of

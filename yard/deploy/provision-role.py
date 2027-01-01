@@ -127,7 +127,11 @@ def check_account(mapping):
         result = subprocess.run(["sudo", "-n", "-l", "-U", account.pw_name],
                                 capture_output=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
         denial = result.stdout + result.stderr
-        if result.returncode != 1 or not any(text in denial for text in
+        # sudo-rs exits 0 on a denial; sudo exits 1. Either one, with a denial line
+        # that starts the line (a listing's indented entries never count).
+        denial_lines = [line for line in denial.splitlines() if line.startswith(b"User ")]
+        if result.returncode not in (0, 1) or b"may run the following commands" in denial or not any(
+                text in line for line in denial_lines for text in
                 (b"not allowed to run sudo", b"may not run sudo")):
             raise ValueError("role has sudo permissions or sudo denial could not be verified")
     for path in mapping["protected"]:
@@ -192,6 +196,27 @@ def install_policy(mapping, settings_file, system_file):
     return key
 
 
+def check_command(text):
+    """The activation check's argv. Its program and every absolute path in it
+    must be the administrator's, since the role runs what they hold."""
+    if text is None:
+        raise ValueError("--activation-check is required: a role on another machine is held without it")
+    argv = json.loads(text)
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+        raise ValueError("activation check must be a JSON list of strings")
+    if not Path(argv[0]).is_absolute():
+        raise ValueError("activation check program must be absolute")
+    for arg in argv:
+        if Path(arg).is_absolute():
+            # A distribution links its python3: what counts is the file it ends at.
+            protected(os.path.realpath(arg))
+            for part in (Path(arg), *Path(arg).parents):
+                info = part.lstat()
+                if info.st_uid != 0 or (info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode)):
+                    raise ValueError("activation check path must be root-owned and not writable")
+    return argv
+
+
 def provision(args):
     role = args.role
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", role) or role in ("owner", "admin", "all", "yardd"):
@@ -199,6 +224,7 @@ def provision(args):
     platform = sys.platform
     if platform not in ("linux", "darwin"):
         raise ValueError("only Linux and macOS are supported")
+    activation_check = check_command(args.activation_check)
     name = "yard-role-" + role
     service = pwd.getpwnam(args.service_user)
     if service.pw_uid == 0 or service.pw_name == name:
@@ -247,7 +273,8 @@ def provision(args):
     text += '\n[role]\n' + '\n'.join(f'{key} = {q(value)}' for key, value in dict(
         user=str(service.pw_uid), store=args.store, app_keys=args.key, worker_tokens=args.worker_token).items())
     text += '\n[role.target]\n' + '\n'.join(f'{key} = {q(value)}' for key, value in dict(
-        name=role, account=name, home=str(home), policy=str(policy), protected=probes).items()) + '\n'
+        name=role, account=name, home=str(home), policy=str(policy), protected=probes,
+        activation_check=activation_check).items()) + '\n'
     write_root(config, text.encode(), account.pw_gid)
     # The trusted worker reads this mapping; keep writes administrator-only.
     write_root(mapping_file, (json.dumps(mapping, indent=2) + '\n').encode(), service.pw_gid)
@@ -284,6 +311,8 @@ def main():
     parser.add_argument("--store")
     parser.add_argument("--key", action="append")
     parser.add_argument("--worker-token", action="append")
+    parser.add_argument("--activation-check", metavar="JSON",
+                        help="the command, as a JSON list, that checks a harness's tool in the role's account")
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("run as the machine administrator (root)")

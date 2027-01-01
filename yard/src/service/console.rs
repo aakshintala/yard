@@ -29,6 +29,7 @@
 //! [`Console::timeout`] to send its whole request, then as long again to
 //! read the whole answer, however it spaces its bytes.
 
+use crate::StoreConfig;
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -78,6 +79,8 @@ const PICTURE: &str = "/api/picture";
 const PICTURE_READ_MAX: usize = 2 * crate::store::PICTURE_MAX_BYTES;
 /// A name's picture, read by a signed-in session.
 const PICTURES: &str = "/api/pictures/";
+/// `GET /api/pages/{name}`: one live page with its figures.
+const PAGES: &str = "/api/pages/";
 /// `POST /api/files`: an upload, its bytes the body, taken to
 /// `[console] file_max_bytes`.
 const FILES: &str = "/api/files";
@@ -106,6 +109,8 @@ const TEST_WRITE: &str = "/api/test/write";
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const VIEWER_JS: &str = include_str!("../../console/viewer.js");
+const LIVE_FILE_JS: &str = include_str!("../../console/live_file.js");
+const LIVE_PROBE: &str = include_str!("../../console/live_probe.html");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
 
 pub struct Console {
@@ -174,6 +179,7 @@ impl Console {
                     continue;
                 }
             };
+            let _cpu = console.shared.work.cpu_span("console accept");
             let peer = tcp_peer(&stream);
             let Some(place) = console.shared.places.connections.place() else {
                 let reason = format!("{MAX_CONNECTIONS} connections are open");
@@ -281,7 +287,7 @@ impl Console {
         };
         let path = target.split(['?', '#']).next().unwrap_or("");
         if path == COMMAND {
-            measured.kind("command refused".into());
+            measured.kind_for_now("command refused".into());
         }
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
@@ -378,7 +384,9 @@ impl Console {
             && host
                 .as_ref()
                 .is_some_and(|host| names.association.contains(host));
-        let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
+        let answer = if !association
+            && !host.as_ref().is_some_and(|host| names.hosts.contains(host))
+        {
             dropped("421: its Host names no address of the console");
             Answer::error(421, api)
         } else if path.starts_with("/api/") && method != "GET" && method != "HEAD" && !routed(path)
@@ -438,6 +446,7 @@ impl Console {
                 fetch: (fetch_dest.as_deref(), fetch_site.as_deref()),
                 file_name: file_name.as_deref(),
                 visible: visible.as_deref(),
+                host: host.as_deref(),
                 body: &body,
             })
         };
@@ -555,6 +564,9 @@ impl Console {
         }
         if let (Some(by), "POST") = (&by, method) {
             match writes::Target::of(path) {
+                Some(writes::Target::SkillSet) => {
+                    return self.skill_set(by, content_type, body);
+                }
                 Some(writes::Target::Settings) => {
                     return self.settings_write(by, content_type, body);
                 }
@@ -800,7 +812,7 @@ impl Console {
                     by.run(&store, || {
                         if let Some((ticket, rows, _)) = &snapshot {
                             store
-                                .check_workflow_snapshot(*ticket, rows, &store.events(*ticket)?)
+                                .recheck_workflow_snapshot(*ticket, rows)
                                 .map_err(writes::not_parked)?;
                         }
                         writes::run(&store, &roles, triage, target, body, owner)
@@ -933,7 +945,7 @@ impl Console {
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
 /// every read under `/api/` wants a reader first (t-1187).
-const READS: [&str; 15] = [
+const READS: [&str; 16] = [
     "/api/system",
     "/api/settings",
     "/api/status",
@@ -949,6 +961,7 @@ const READS: [&str; 15] = [
     "/api/topics",
     "/api/nav",
     "/api/search",
+    "/api/pages",
 ];
 
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
@@ -979,6 +992,7 @@ fn routed(path: &str) -> bool {
         })
         || path.strip_prefix("/api/direct/").is_some_and(one_segment)
         || path.strip_prefix(PICTURES).is_some_and(one_segment)
+        || path.strip_prefix(PAGES).is_some_and(one_segment)
 }
 
 /// Whether `name` is one non-empty path segment.
@@ -996,11 +1010,13 @@ mod fuel;
 mod get;
 pub(super) mod heavy;
 mod http;
+pub(super) mod pages;
 mod passkey;
 mod phases;
 mod picks;
 pub(super) mod places;
 mod post_edits;
+mod post_page;
 mod push;
 mod refs;
 pub(crate) mod reports;

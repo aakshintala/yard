@@ -34,20 +34,7 @@ pub fn adopt(
     rewritten: bool,
 ) -> Result<Vec<EventRow>, ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
-    let rows = store.events(ticket)?;
-    head_moved_park(ticket, &rows).map_err(refused)?;
-    let last = rows.last().map(|row| row.seq);
-    let events = rows
-        .iter()
-        .map(|row| {
-            Event::from_row(row).map_err(|source| ConductorError::BadEvent {
-                seq: row.seq,
-                name: row.name.clone(),
-                source,
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let facts = Facts::fold(&events);
+    let (last, facts) = parked_state(store, ticket)?;
     let (Some(worktree), Some(pushed), Some(pr)) = (&facts.worktree, &facts.pushed, facts.pr)
     else {
         return Err(refused(format!(
@@ -88,14 +75,14 @@ pub fn adopt(
     // since, an unpark or another pass's work, refuses the adoption.
     // The worktree is read again inside that transaction, so an edit or a
     // commit since the move refuses the adoption too.
-    let unchanged = |rows: &[EventRow]| {
-        match rows.last() {
-            Some(row) if Some(row.seq) == last => {}
-            _ => {
-                return Err(format!(
-                    "{ticket}'s record changed while the adoption was checked"
-                ));
-            }
+    let unchanged = || {
+        let now = store
+            .last_event_but(ticket, &[])
+            .map_err(|e| e.to_string())?;
+        if now.map(|row| row.seq) != Some(last) {
+            return Err(format!(
+                "{ticket}'s record changed while the adoption was checked"
+            ));
         }
         match check() {
             Ok(again) if again.head == shown && again.descends == descends => Ok(()),
@@ -107,7 +94,7 @@ pub fn adopt(
             Err(other) => Err(other.to_string()),
         }
     };
-    match store.append_events_if(ticket, unchanged, &[adopted, unparked]) {
+    match store.append_events_checked(ticket, unchanged, &[adopted, unparked]) {
         Ok(rows) => Ok(rows),
         Err(error) => {
             // Nothing was recorded: put the worktree back where it was, but
@@ -139,10 +126,26 @@ pub fn adopt(
     }
 }
 
-/// Whether the record's last row, past any `park.moved`, is a `head_moved`
-/// park.
-fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
-    match crate::store::last_record(rows).map(Event::from_row) {
+/// The seq of the ticket's last event, and what its record says, from the kept
+/// state. Refused unless the ticket is parked `head_moved`. A state that is
+/// not there to read is folded from the history, whose bad event is named.
+fn parked_state(store: &Store, ticket: TicketId) -> Result<(i64, Facts), ConductorError> {
+    let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
+    let kept = crate::store::event_read::adoption_state(store, ticket)?;
+    head_moved_park(ticket, kept.record.as_ref()).map_err(refused)?;
+    let state = kept.state.map_err(|error| match error {
+        StoreError::BadEvent {
+            seq, name, source, ..
+        } => ConductorError::BadEvent { seq, name, source },
+        error => error.into(),
+    })?;
+    Ok((kept.seq, state.facts))
+}
+
+/// Whether `last`, the record's last row past any `park.moved`, is a
+/// `head_moved` park.
+fn head_moved_park(ticket: TicketId, last: Option<&EventRow>) -> Result<(), String> {
+    match last.map(Event::from_row) {
         Some(Ok(Event::Parked(report))) if report.reason == ParkReason::HeadMoved => Ok(()),
         _ => Err(format!("{ticket}'s last record is not a head_moved park")),
     }

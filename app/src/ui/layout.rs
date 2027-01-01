@@ -57,6 +57,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 
 pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     display_names::set(home::nav_now(st));
+    super::skills::set(st);
     mark::set_retired(home::nav_now(st));
     post_actions::show(st);
     super::code::show(st);
@@ -73,6 +74,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     let full = matches!(st.top(), Screen::Image(_));
     // A text file covers the window too, but starts below the band like any other screen.
     let covers = covers(st.top());
+    thread::pages::show(st, &k);
     let band = controls_band(st, cx);
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
@@ -176,6 +178,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     destination_picker::layer(st, &k, cx, &mut layer);
     thread::history::layer(st, &k, cx.window_size().1, &mut layer);
     cards::layer(st, &k, &mut layer);
+    thread::pages::layer(st, &k, cx, top, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
@@ -185,6 +188,7 @@ pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
     system_panel::layer(st, &k, cx, &mut layer);
     thread::subscribers::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
+    pages::layer(st, &k, cx.window_size(), &mut layer);
     rune_kit::root(body, layer)
 }
 
@@ -232,7 +236,7 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
             NavigationPage::new(
                 format!("s{id}"),
                 "",
-                draw(st.screen(*id), k, below(id), device),
+                draw(st, st.screen(*id), k, below(id), device),
             )
             .hide_bar(true)
             .background(k.c.bg_base)
@@ -340,13 +344,13 @@ fn wide(
     let on_system = matches!(place, Some(Screen::System(_)));
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
-        (Some(s @ Screen::Tickets(_)), Some(i)) => {
-            // The list folds by the card it is drawn in, not the window.
+        (Some(s @ (Screen::Tickets(_) | Screen::Pages(_))), Some(i)) => {
+            // The list folds, and a page is laid out, by the card it is drawn in, not the window.
             let own = Device {
                 pane: [drawn_width, device.pane[1]],
                 ..main_device
             };
-            draw(s, k, i > 0, &own)
+            draw(st, s, k, i > 0, &own)
         }
         (Some(s @ Screen::Settings(_)), Some(i)) => {
             // "Theme" picks its control by the card it is drawn in; no side card shows beside it.
@@ -354,7 +358,7 @@ fn wide(
                 pane: [width - left - CARD_GAP, device.pane[1]],
                 ..main_device
             };
-            draw(s, k, i > 0, &own)
+            draw(st, s, k, i > 0, &own)
         }
         (Some(s @ Screen::System(sys)), Some(i))
             if sys.kept.tab == super::system_tabs::Tab::Reports
@@ -380,9 +384,9 @@ fn wide(
                 ],
                 ..main_device
             };
-            draw(s, k, i > 0, &own)
+            draw(st, s, k, i > 0, &own)
         }
-        (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
+        (Some(s), Some(i)) => draw(st, s, k, i > 0, &main_device),
         _ => home::view_main(home, k, &main_device),
     };
     // System, and Settings with the screens it opens, fill the main column; an open thread is
@@ -426,9 +430,9 @@ fn wide(
                 pane: [side_inner, device.pane[1]],
                 ..side_device
             };
-            draw(t, k, false, &own)
+            draw(st, t, k, false, &own)
         } else {
-            draw(t, k, true, &side_device)
+            draw(st, t, k, true, &side_device)
         };
         let drawn = el()
             .key(if is_card { "card" } else { "rail" })

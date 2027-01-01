@@ -76,16 +76,13 @@ impl Conductor<'_> {
     fn start_state(&self, ticket: TicketId, job: JobId) -> Result<Option<serde_json::Value>, Halt> {
         Ok(self
             .store
-            .events(ticket)?
-            .into_iter()
-            .rev()
-            .find(|row| row.name == START_STATE && row.payload["job"] == json!(job))
+            .newest_keyed(ticket, &[START_STATE], EventKey::Job, job.0, i64::MAX)?
             .map(|row| row.payload))
     }
 
     fn moved(&self, ticket: TicketId) -> Result<Option<Moved>, Halt> {
         Ok(self
-            .events(ticket)?
+            .events_named(ticket, &["job.retried"])?
             .into_iter()
             .find_map(|event| match event {
                 Event::JobRetried {
@@ -195,10 +192,11 @@ impl Conductor<'_> {
         ticket: TicketId,
         step: Step,
     ) -> Result<Vec<(JobId, String)>, Halt> {
-        let rows = self.store.events(ticket)?;
+        let names = [UNPARKED, "ticket.placed", "job.retried", START_STATE];
+        let rows = self.store.events_named(ticket, &names)?;
         let since = rows
             .iter()
-            .rposition(|row| row.name == "unparked" || row.name == "ticket.placed")
+            .rposition(|row| row.name == UNPARKED || row.name == "ticket.placed")
             .map_or(0, |at| at + 1);
         let mut reports = Vec::new();
         for row in &rows[since..] {
@@ -292,7 +290,7 @@ impl Conductor<'_> {
             job,
             kind: spec.kind,
             rule: "unfinished".to_string(),
-            commit: Facts::fold(&self.events(spec.ticket)?).head,
+            commit: self.recorded_facts(spec.ticket)?.head,
             may_still_run: None,
             model,
             text: handoff.form["blocked"]["details"]
@@ -331,9 +329,8 @@ impl Conductor<'_> {
         };
         let retried: std::collections::BTreeSet<_> = self
             .store
-            .events(ticket)?
+            .events_named(ticket, &["job.retried"])?
             .into_iter()
-            .filter(|row| row.name == "job.retried")
             .filter_map(|row| row.payload["job"].as_i64().map(JobId))
             .collect();
         let jobs = self.store.jobs(ticket)?;

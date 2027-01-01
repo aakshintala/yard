@@ -56,7 +56,7 @@ Settled in D-448-1:
    A reaction after the item is sent opens a new window.
    Reactions to two posts are two items.
    With one reactor the item reads `<Name> reacted <emoji> to your post <id>: <its first line>`; with several, `<Name> reacted <emoji> and <Name> reacted <emoji> <emoji> to your post <id>: <its first line>`, the reactors in the order they first reacted, each with its emojis in order, joined by ", " and a final " and ".
-   The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike; D-448-1 allowed it to be held in memory and lost on a restart.
+   The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike.
    `yardd` sends the items due every 2 seconds, so an item arrives 5 to 7 seconds after the first reaction.
    The window is settled at its deadline, not at the tick: a reaction or removal that arrives after the 5 seconds and before the tick first sends the item the window held, then applies.
    A reaction belongs to the window with `opened_at <= at < opened_at + 5s`, so one made in the millisecond a window ends opens the next.
@@ -98,6 +98,9 @@ Settled in D-448-1:
 | A role's page | Its box starts a new Direct thread with that role, with no role control |
 | `@` | Typing `@` opens a panel of roles above the box. Letters typed after the `@` narrow it. A press, Enter on the marked row, or typing a role's whole name and then a space picks one role, writes `@<name>` and a space into the text, and closes the panel. Escape, a space straight after the `@`, or deleting the `@` closes it and picks nothing. A second `@` opens the panel again: it picks one role at a time, and that is how several are named |
 | What is a tag | A tag comes from a pick and from nothing else. The box remembers each pick; on Send a picked role is a tag while its `@<name>` is still whole in the text. Editing other text does not lose a pick; deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody. A draft keeps its picks, roles and a channel alike: each is saved with the draft's text, as what was picked and where its name stands, and restored with it after leaving the thread or reloading the page. The text is never read again for names |
+| `/` | In every message box, a `/` typed at the start or after a space or line break opens the pack's skills, except inside code marks or a code block. Paths, links, dates and pasted text stay text. Each row shows name and description on one line; typing narrows to names starting with the query first, then names or descriptions containing it. The list shares the `@` list's keys, clicks, taps and VoiceOver. No match closes it |
+| Skills on a post | Picking a skill or typing its full name then a space selects it: on the Mac and web it is a `/name` pill deleted whole, and on iPhone it remains text. Only names typed or picked in this box count; a draft keeps its selections. The sent text holds `/name`, and `skills` names each selected skill once; a skill alone can be sent. A sent post draws pills for its `skills` and other `/word` text as text. The pills do nothing when tapped. Editing a sent post changes no skills |
+| Skills read | Read `GET /api/skills` on connection and again when `/` opens the list, showing the last read meanwhile. Before the first read show "Loading skills"; with no pack configured, open no list and leave `/` as text. A refused send, including one with a skill removed from the pack, keeps the draft and shows the server's message by the box. The controls row gains no button |
 | `#` | In a new thread's box, typing `#` opens a panel of channels that are current, then General. Letters narrow it, and once typed they also match hidden channels, listed after the rest. A pick writes `#<slug>` (`#general` for General) and closes the panel, by the same rules as `@` |
 | One channel | A thread is in one channel. Picking a second channel replaces the first `#<slug>` in the text. A `#` in a reply box is plain text: a thread is moved with ⋯, Move |
 
@@ -119,7 +122,6 @@ The cutoff is fixed, not a setting.
 A line after the threads counts older open threads omitted and gives `yard search --kind post <words>` to search them; there is no line when none are omitted.
 If one-line entries still exceed the subject budget, the quietest threads are omitted first and included in that count.
 Channels, roles and instructions are never omitted; if these cannot fit the brief still fails.
-This replaces D-125-5's rule that no entry is omitted.
 No thread is changed, closed or hidden, and app lists and `yard read --open-topics` are unchanged.
 
 ### The Direct box

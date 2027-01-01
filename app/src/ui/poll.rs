@@ -23,6 +23,9 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         signin::forward(st);
         notify::refresh(st);
         home::foreground(st);
+        daily_speed::send(st);
+    } else {
+        daily_speed::hidden(st);
     }
     channel::gate(st);
     channel::direct::check(st);
@@ -37,6 +40,9 @@ pub(super) fn front(st: &mut State, focused: bool, _: &mut Tx) {
         signin::forward(st);
         notify::refresh(st);
         home::foreground(st);
+        daily_speed::send(st);
+    } else {
+        daily_speed::save(st);
     }
     channel::direct::check(st);
 }
@@ -45,6 +51,7 @@ pub(super) fn front(st: &mut State, focused: bool, _: &mut Tx) {
 /// they are due or pulled for.
 pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.clock = now;
+    daily_speed::frame(st);
     let mut changed = st.nav.poll(now);
     if let Some((_, due)) = st.nav.phase().due() {
         tx.wake_at(due);
@@ -69,7 +76,18 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::dwell(st, now, tx);
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
+    changed |= pages::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    #[cfg(target_os = "macos")]
+    if home::nav_now(st).is_some()
+        && let Some(timing) = &st.app_measure
+    {
+        timing.borrow_mut().home_ready();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        changed |= app_measure::step(st, now, tx);
+    }
     crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
@@ -79,11 +97,6 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= home::pull_read(st);
     }
     changed |= home::title_moved(st);
-    // The browser test waits for this (`web-test.mjs`).
-    #[cfg(target_arch = "wasm32")]
-    if home::settled(st) {
-        crate::web::home_read();
-    }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
     changed |= recent::pulled(st);
@@ -92,6 +105,8 @@ pub(super) fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         Some(due) if now >= due => {
             // With no Home to read for (the address screen), the deadline still moves on.
             st.due = Some(now + home::EVERY);
+            // A Mac left open past midnight, on a wake-up Home already has.
+            daily_speed::send(st);
             changed |= home::tick(st);
             changed |= channel::tick(st);
             changed |= system::tick(st);

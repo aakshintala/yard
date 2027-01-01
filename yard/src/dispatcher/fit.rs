@@ -206,7 +206,7 @@ impl Dispatcher {
     /// `ticket`'s tiers now, as its passes read them.
     pub(super) fn tiers(&self, ticket: &Ticket) -> Result<Tiers, StoreError> {
         // A row that does not parse is logged and counted, and left out.
-        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        let facts = crate::store::event_read::lenient_facts(&self.store, ticket.id)?;
         Ok(Tiers {
             set: ticket.tier,
             raised: facts.raised,

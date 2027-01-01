@@ -1,6 +1,7 @@
 use super::daemon::{bind_new, load_keys_in};
 use super::tokens::LaneTokens;
 use super::*;
+use crate::StoreConfig;
 use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::git::live::LiveGit;
@@ -106,8 +107,29 @@ fn yardd_will_not_start_without_its_briefs() {
     assert!(error.contains("[jobs] briefs review.md: "), "{error}");
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let text = text.replacen("\"briefs\"", &format!("{briefs:?}"), 1);
-    let config = Config::parse(&text, &dir).unwrap();
+    let mut config = Config::parse(&text, &dir).unwrap();
+    let mut role = crate::config::Role {
+        charter: Some(dir.join("charter.md")),
+        ..Default::default()
+    };
+    role.machines.insert(
+        "other".into(),
+        toml::from_str(
+            "account = 'role'\nuid = 123\nrunner = '/run/role.sock'\npolicy_digest = 'abc'",
+        )
+        .unwrap(),
+    );
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("scout".into(), role);
+    let activation_dir = dir.join(".activations/scout");
     assert!(check_install(&config).is_ok());
+    assert!(activation_dir.is_dir());
+    std::fs::remove_dir_all(dir.join(".activations")).unwrap();
+    std::fs::write(dir.join(".activations"), "not a directory").unwrap();
+    let error = check_install(&config).unwrap_err().to_string();
+    assert!(error.contains(activation_dir.to_str().unwrap()), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -31,6 +31,7 @@
       "repliers": [],
       "replies": 0,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -51,8 +52,7 @@
       "to": "owner",
       "triage_note": false,
       "unread": true,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -82,6 +82,7 @@
       "repliers": [],
       "replies": 0,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -102,8 +103,7 @@
       "to": "flywheel",
       "triage_note": false,
       "unread": false,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -133,6 +133,7 @@
       "repliers": [],
       "replies": 0,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -153,8 +154,7 @@
       "to": "switchyard",
       "triage_note": false,
       "unread": false,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -186,6 +186,7 @@
       ],
       "replies": 1,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -211,8 +212,7 @@
       "to": "flywheel",
       "triage_note": false,
       "unread": true,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -246,6 +246,7 @@
       ],
       "replies": 2,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -266,8 +267,7 @@
       "to": "owner",
       "triage_note": false,
       "unread": true,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -299,6 +299,7 @@
       "repliers": [],
       "replies": 0,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -319,8 +320,7 @@
       "to": "owner",
       "triage_note": false,
       "unread": true,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -352,6 +352,7 @@
       ],
       "replies": 1,
       "resolution": "Fine, plan first.",
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -377,8 +378,7 @@
       "to": "surveyor",
       "triage_note": false,
       "unread": false,
-      "work": null,
-      "role_machines": []
+      "work": null
     },
     {
       "activity": [],
@@ -408,6 +408,7 @@
       "repliers": [],
       "replies": 1,
       "resolution": null,
+      "role_machines": [],
       "root_edited": false,
       "root_files": [],
       "root_more": false,
@@ -428,8 +429,7 @@
       "to": "owner",
       "triage_note": false,
       "unread": false,
-      "work": null,
-      "role_machines": []
+      "work": null
     }
   ]
 }

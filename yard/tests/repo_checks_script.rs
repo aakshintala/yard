@@ -92,6 +92,33 @@ fn released_step_guard_tests_pass() {
     );
 }
 
+/// The scripts that prepare a rented lane host, which is always Linux, with
+/// fake system commands and a temporary folder for `/` (t-3409).
+#[cfg(target_os = "linux")]
+#[test]
+fn rented_setup_script_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy",
+            "-p",
+            "test_rented_setup.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The update helper's installer, units and plists, on both platforms, with
 /// fake system commands and a temporary folder for `/` (t-1358). The Python
 /// discovery guard checks that these parts cover every discovered case.
@@ -236,6 +263,8 @@ const READ: &[&str] = &[
     "briefs/questions.md",
     "briefs/questions-task.md",
     "briefs/verify.md",
+    "briefs/status.md",
+    "briefs/standup.md",
     "docs/design/descriptions.md",
     "src/ports/github/live/tests/replay.rs",
 ];
@@ -614,13 +643,20 @@ fn a_host_read_in_test_code_fails_the_lint_naming_the_file_and_line() {
     );
     // hermetic.sh reads the workspace members from the root's Cargo.toml.
     tree.write("Cargo.toml", "[workspace]\nmembers = [\".\"]\n");
-    tree.write(
-        "src/lib.rs",
-        "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"YARD_TOKEN\"); }\n}\n",
-    );
-    let (passed, text) = script(&tree.0, &["hermetic"]);
-    assert!(!passed, "{text}");
-    assert!(text.contains("yard/src/lib.rs:3: `env::var`"), "{text}");
+    for attribute in [
+        "#[cfg(test)]",
+        "#[cfg(any(test, feature = \"test-support\"))]",
+    ] {
+        tree.write(
+            "src/lib.rs",
+            &format!(
+                "{attribute}\nmod tests {{\n    fn t() {{ std::env::var(\"YARD_TOKEN\"); }}\n}}\n"
+            ),
+        );
+        let (passed, text) = script(&tree.0, &["hermetic"]);
+        assert!(!passed, "{text}");
+        assert!(text.contains("yard/src/lib.rs:3: `env::var`"), "{text}");
+    }
 }
 
 /// A check the script does not have is a usage error, and runs nothing.
@@ -708,18 +744,18 @@ fn two_migrations_at_one_version_fail_the_merge_check() {
         &std::fs::read_to_string(Path::new(CRATE).join("scripts/merge-check.sh")).unwrap(),
     );
     tree.write(
-        "src/store/migration_checks.rs",
+        "store/src/store/migration_checks.rs",
         "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n",
     );
     tree.write(
         "scripts/released-steps.py",
         &std::fs::read_to_string(Path::new(CRATE).join("scripts/released-steps.py")).unwrap(),
     );
-    tree.write("src/store/migrations/released.txt", "# released\n");
-    tree.write("src/store/migrations/202601010000_a.sql", "-- a\n");
+    tree.write("store/src/store/migrations/released.txt", "# released\n");
+    tree.write("store/src/store/migrations/202601010000_a.sql", "-- a\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(passed, "{text}");
-    tree.write("src/store/migrations/202601010000_b.sql", "-- b\n");
+    tree.write("store/src/store/migrations/202601010000_b.sql", "-- b\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(!passed, "{text}");
     assert!(text.contains("migration version 202601010000"), "{text}");

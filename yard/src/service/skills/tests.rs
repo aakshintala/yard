@@ -5,13 +5,17 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
+use crate::cli::skill::skill_command;
 use crate::cli::{CliError, Command, Output, SkillCommand};
 use crate::ports::clock::fake::FakeClock;
 use crate::service::actor;
 use crate::service::reload::tests::{live, server, write};
 use crate::service::server::{Request, Response, Server};
+use crate::skills::Pin;
 use crate::testing::TempDir;
 use crate::types::Timestamp;
+use crate::values::pipeline::SkillUse;
+use crate::values::runner::JobKind;
 
 const ROLE: &str = "yard_role";
 const LANE: &str = "yard_lane";
@@ -325,16 +329,180 @@ fn a_failed_fetch_keeps_the_last_version_and_an_hour_of_them_alerts_once() {
 }
 
 #[test]
-fn a_lane_is_refused_and_no_skills_table_says_the_pack_is_not_set_up() {
+fn a_job_reads_only_the_skills_pinned_to_it_at_their_version() {
+    let world = World::new("pinned");
+    world.file("tables/SKILL.md", &skill("tables", "Tables"));
+    world.file("grilling/SKILL.md", &skill("grilling", "Grill"));
+    let first = world.push();
+    world.refresher.round();
+
+    let config = world.refresher.config.get();
+    let mut routing = config.park_routing();
+    routing.activating.insert(
+        "surveyor".into(),
+        crate::store::Activating {
+            wake_on: vec![],
+            max_parallel: 1,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = Store::open_configured(&config, world.clock.clone())
+        .unwrap()
+        .with_routing(routing);
+    let ticket = crate::store::testing::ticket(&store, "a job with a skill", &[]);
+    store
+        .claim(ticket.id, "lane", Duration::from_secs(600))
+        .unwrap();
+    let run = store.start_run(ticket.id, "lane").unwrap();
+    let job = store.new_job(run, ticket.id, JobKind::Build).unwrap();
+    let named = [("tables".to_string(), SkillUse::Useful)].into();
+    let index = Pack::of(&config).unwrap().state().index;
+    let (pin, _) = Pin::of("example/skills", "build", &named, index.as_ref());
+    store.set_job_skills(job.id, &pin).unwrap();
+    let activation = store
+        .start_activation(
+            "surveyor",
+            crate::store::Subject::parse("improve").unwrap(),
+            "owner",
+        )
+        .unwrap();
+    let started = crate::store::Started {
+        key: activation.job_key(),
+        ..Default::default()
+    };
+    store.mark_running(activation.id, &started).unwrap();
+    let (role_pin, _) = Pin::for_role("example/skills", "surveyor", &named, index.as_ref());
+    store
+        .set_activation_skills(activation.id, &role_pin)
+        .unwrap();
+    store
+        .issue_activation_token(
+            activation.id,
+            "surveyor",
+            &actor::hash("yard_role_pin"),
+            Timestamp(i64::MAX / 2),
+        )
+        .unwrap();
+    let issue = |identity: &str, text: &str, job: &str| {
+        let token = crate::store::NewToken {
+            identity: identity.to_string(),
+            hash: actor::hash(text),
+            scope: json!({"job": job}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: Some(Timestamp(i64::MAX / 2)),
+        };
+        store.issue_token(&token, "admin").unwrap();
+    };
+    issue("lane:t-2", "yard_pinned", &job.key);
+    let review = |text: &str, job: &str| {
+        store
+            .issue_reviewer_token(ticket.id, "lane", &actor::hash(text), job)
+            .unwrap();
+    };
+    review("yard_reviewer", &job.key);
+
+    // The branch is rewritten past the pinned version, and the clone pruned.
+    world.file("tables/SKILL.md", &skill("tables", "Changed"));
+    let work = world.dir.join("work");
+    git(&work, &["commit", "-q", "-a", "--amend", "-m", "rewritten"]);
+    git(&work, &["push", "-q", "-f", "../pack.git", "trunk"]);
+    world.refresher.round();
+    let clone = config.jobs.state.join("skills/example/skills/pack.git");
+    git(&clone, &["gc", "-q", "--prune=now"]);
+
+    for token in ["yard_pinned", "yard_reviewer"] {
+        let ask = |command| {
+            world
+                .ask(token, Command::Skill { command })
+                .map(|output| output.text)
+        };
+        let show = |name: &str| {
+            ask(SkillCommand::Show {
+                name: name.to_string(),
+                file: None,
+                out: None,
+            })
+        };
+        let shown = show("tables").unwrap();
+        assert!(
+            shown.contains("description: Tables\n")
+                && shown.contains(&format!("at version {first}")),
+            "{token}: {shown}"
+        );
+        let other = show("grilling").unwrap_err();
+        assert!(other.contains("no skill"), "{token}: {other}");
+        let listed = ask(SkillCommand::List { words: Vec::new() }).unwrap();
+        assert!(
+            listed.contains("tables") && !listed.contains("grilling"),
+            "{token}: {listed}"
+        );
+    }
+    // A role reads every skill at the pinned version, not just its selection.
+    for name in ["tables", "grilling"] {
+        let shown = world
+            .ask(
+                "yard_role_pin",
+                Command::Skill {
+                    command: SkillCommand::Show {
+                        name: name.into(),
+                        file: None,
+                        out: None,
+                    },
+                },
+            )
+            .unwrap()
+            .text;
+        assert!(shown.contains(&format!("at version {first}")), "{shown}");
+        if name == "tables" {
+            assert!(shown.contains("description: Tables\n"), "{shown}");
+        }
+    }
+    let unpinned = store.new_job(run, ticket.id, JobKind::Review).unwrap();
+    review("yard_unpinned", &unpinned.key);
+    let command = SkillCommand::List { words: Vec::new() };
+    let none = world
+        .ask("yard_unpinned", Command::Skill { command })
+        .unwrap_err();
+    assert!(none.contains("its job's node names no skill"), "{none}");
+
+    // `[skills]` gone while the job runs: its pin still names the pack.
+    let mut unset = (*config).clone();
+    unset.skills = None;
+    let command = SkillCommand::List { words: Vec::new() };
+    let kept = skill_command(&command, &unset, world.clock.now(), None, Some(&pin)).unwrap();
+    assert!(kept.text.contains("tables"), "{}", kept.text);
+}
+
+#[test]
+fn an_activation_pinned_before_the_first_fetch_reports_an_unread_pack() {
+    let world = World::new("role-unread");
+    let config = world.refresher.config.get();
+    let (pin, _) = Pin::for_role("example/skills", "surveyor", &Default::default(), None);
+    let list = SkillCommand::List { words: vec![] };
+    let error = |config: &crate::config::Config| {
+        skill_command(&list, config, world.clock.now(), None, Some(&pin))
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(error(&config).contains("has not been read yet"));
+    world.file("tables/SKILL.md", &skill("tables", "Tables"));
+    world.push();
+    world.refresher.round();
+    assert!(error(&config).contains("has not been read yet"));
+}
+
+#[test]
+fn a_job_of_no_skill_is_refused_and_no_skills_table_says_the_pack_is_not_set_up() {
     let world = World::new("refused");
     let list = || Command::Skill {
         command: SkillCommand::List { words: Vec::new() },
     };
     let lane = world.ask(LANE, list()).unwrap_err();
-    assert!(
-        lane.contains("only a role, the owner or admin may"),
-        "{lane}"
-    );
+    assert!(lane.contains("its job's node names no skill"), "{lane}");
 
     let dir = TempDir::new("skills", "unset");
     let server = server(&live(&write(&dir, |text| text)));

@@ -5,17 +5,8 @@ Items marked UNVERIFIED are claims nobody has checked.
 
 ## The problem
 
-| Fact | Where |
-|---|---|
-| Spec 4.4 says the conductor "picks each job's model from the model ladder and quota headroom at launch" | spec.md |
-| Config names one model per step, and one per review tier. Nothing reads quota | `[models]`, `GET /api/system` returns `quota: []` |
-| A job whose provider is out of quota fails at its first step and parks `job_failed` | contracts.md, Conductor |
-
 Yard runs on subscriptions with weekly and hourly limits, across several providers.
-When one runs out, every ticket whose next step names a model of that provider parks, one park each, until a role notices and edits the config.
-parks.md calls that shape a wait: it clears with no change to the ticket.
-
-The project that yard is sized for paces its lanes by quota today, by hand: the lowest-priced model that covers the job and still has headroom, read from a quota feed when the job is placed.
+A provider that runs out is a wait, not a park: it clears with no change to the ticket (parks.md).
 
 ## What this design sets
 
@@ -143,7 +134,7 @@ Two sources:
 | A job | A job that fails with a provider's limit message sets that provider to `depleted` until, in order: the reset time the message gives; else the feed's reset time for that provider's tightest limit; else `[quota] backoff_minutes` (default 30) from now. The messages are config: `[quota] limit_patterns`, tried for every provider, an entry with no `provider` included, and `[quota.providers.<name>] limit_patterns`, tried for that one as well. Each is a list of regular expressions, and one that does not compile fails config load. They are matched against the failed job's output, which is its final text and the harness's own error output (a builtin harness writes its limit message to the second alone; a job output that cannot be read is an error of the pass, not a job that hit no limit), with an optional capture group named `reset` holding an epoch time. The observed Cursor error `Increase limits for faster responses: You're out of usage. Switch to Auto, or increase your limit to continue.` also counts as a limit without a configured pattern; a matching configured pattern takes precedence for its reset. Other messages are config because harnesses change their wording and most have never been seen in a real run |
 
 
-The feed (D-183-1, as amended by t-1380).
+The feed (D-183-1).
 `GET <[quota] feed>` returns JSON of this shape, the one the local quota service already serves, so the real feed needs no adapter and the tests' fake serves the same:
 
 ```
@@ -266,12 +257,13 @@ Moving a failed ticket to a stronger model is a decision, and it is the role's t
 
 | Item | Rule |
 |---|---|
-| The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
+| The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park, with `--ruling <text>` or `--ruling-file <path>` when the move carries guidance |
+| The ruling | With `--ruling` or `--ruling-file` the move is one unpark: the ruling is read and checked as for any unpark (one line, at most NOTE_MAX characters, not blank), and the next job's brief carries it as it does from an unpark with no model. A role gives a reason with `--why` or a ruling, as for any unpark. `--doc`, `--body`, `--not-a-gap`, `--ci-job`, `--waive-proof`, `--recheck` and `--override` stay refused with `--model`. Every refusal below writes nothing: no event and no decision |
 | Who | Any role (identities.md section 1: every role holds every role command). A lane is refused |
-| What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too: there a bare model name is refused as ambiguous. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused, naming the list, so what can run is still what config says |
-| What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule. Under `review_family = "prefer_different"` the family of a review, behaviour, verify or plan verify step is a preference and a pin is a role's explicit choice: it may name an entry of an author's family even while another is usable. The quota rules and the fix step's family rule still apply |
+| What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too: there a bare model name is refused as ambiguous. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused with `the list rule`, naming the list and the entries it holds, so what can run is still what config says |
+| What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule. Under `review_family = "prefer_different"` the family of a review, behaviour, verify or plan verify step is a preference and a pin is a role's explicit choice: it may name an entry of an author's family even while another is usable. The quota rules and the fix step's family rule still apply. A family refusal with `the family rule` names the entries that would work: for a review, the entries of the step's list of another family under no quota bar; for a fix, the build's family entries under no quota bar, or another family's as the last resort. When none can run, it says so, naming the list |
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it. The choice is a pin (D-185-1): later jobs at that step run only on the chosen entry; when its provider is out, or critical for a ticket not in flight, the job waits on `quota:<step>` with a wait that names the pinned model, and a job that fails on a limit starts again on the same entry once its provider has room, so the fresh pick over the whole list applies only to a step with no pin. A pin whose entry no tier's list holds now (config was reloaded) waits and names it; a ticket closed and opened again starts with no pin |
-| The record | `unparked` gains `model`; the job's `job.model_picked` carries `chosen_by` with the role |
+| The record | `unparked` gains `step` and `model`, and with a ruling `ruling` and the decision it records (kind Role), all in that one event; the job's `job.model_picked` carries `chosen_by` with the role |
 
 A failed job never moves up a rung by itself: a stronger model seldom fixes what stopped a weaker one, and the role that takes the park reads why the job failed first.
 Section 5 counts how often its choice merged.
@@ -307,7 +299,7 @@ The price list's cost is what a token on an entry costs, so an entry carries no 
 `spend.stopped` always has `measure` `cost` and carries `cost_usd` and `median_cost_usd` beside the raw token counts.
 
 Jobs with no cost recorded.
-Some harnesses report no usage, and on one busy day about half the job records had none.
+Some harnesses report no usage.
 The brake would see zero for them and never fire.
 So a started job with no cost is counted at the upper median cost of the repo's jobs of its step and of the tier it ran under, as recorded on the job's row, on both sides of the comparison.
 With no costed job of that step and tier, it is counted at the median of its step across tiers; with none of its step either, at $0.
@@ -372,11 +364,9 @@ Fallback picks that fail review more often than first picks mean a list's second
 UNVERIFIED:
 - The limit patterns.
   One harness reports a rejected rate limit with a reset time in its event stream; two report a plain error string with none; for the rest no limit message is known.
-  None has been seen in about 12,000 recorded jobs, so every pattern starts as a guess from tests and stream formats.
+  None has been seen in a real recorded job, so every pattern starts as a guess from tests and stream formats.
   `limit_failures` (above) beside `job_failed` parks whose output names a limit is how a wrong pattern shows.
 - That the job's output as yard stores it still holds the harness's limit event; the layer that runs the harness may drop it.
-
-Checked: the lane hosts each serve a quota feed locally and log in to the same subscriptions, so one reading per provider fits both.
 
 ## Where this shows elsewhere
 
@@ -391,12 +381,6 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5; the step line for a job on an author's family; no `family` limit in settings under `prefer_different` |
 | settings.md "The pool" | A set list carries no `equal` mark |
 | move.md section 10 | The second review follows `review_family` |
-
-## Old amendment numbers
-
-| Old amendment | Now in |
-|---|---|
-| Amendment 2026-12-09: a host that cannot run a ticket's steps | Section 4, "A host that cannot run a ticket's steps", and its first-step row; "Where this shows elsewhere", contracts.md Conductor |
 
 ## Amendment 2026-12-11: a step that fails instantly on a host stops there (DECISION-pipeline-3, D-548-1)
 

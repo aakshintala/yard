@@ -12,6 +12,15 @@ mod external;
 use crate::store::Job;
 pub(crate) use external::hold_external;
 
+fn capture_ticket_body(
+    store: &Store,
+    ticket: TicketId,
+    body: &str,
+    parent: &Ticket,
+) -> Result<String, CliError> {
+    Ok(capture_body(body, parent, &store.facts(ticket)?.ruled_out))
+}
+
 pub(super) fn commitment_command(
     command: &CommitmentCommand,
     store: &Store,
@@ -188,6 +197,24 @@ pub(super) fn title_fits(title: &str) -> Result<(), CliError> {
     }
 }
 
+/// What `yard ticket new` prints for a filed ticket: its value and its line.
+/// In a repo with milestones a ticket with none sorts after every ranked
+/// one, so the line says so and how to set one, and the value carries
+/// `milestone_missing` (order.md, section 3). A repo with none prints no such line.
+pub(crate) fn filed_output(store: &Store, ticket: &Ticket) -> Result<(Value, String), CliError> {
+    let mut text = ticket_line(ticket);
+    let mut value = serde_json::to_value(ticket)?;
+    let ranked = !store.milestone_names(&ticket.repo)?.is_empty();
+    if ticket.milestone.as_deref().is_none_or(str::is_empty) && ranked {
+        text += &format!(
+            "\n{} has no milestone: it sorts after every ranked ticket; set one with `yard ticket milestone {} <name>`",
+            ticket.id, ticket.id
+        );
+        value["milestone_missing"] = json!(true);
+    }
+    Ok((value, text))
+}
+
 pub(super) fn ticket_command(
     command: &TicketCommand,
     store: &Store,
@@ -230,6 +257,27 @@ pub(super) fn ticket_command(
             if let Some(reason) = crate::store::bad_summary(&new.summary) {
                 return Err(CliError::Usage(reason));
             }
+            // The repo's milestones, read before anything is written: a name
+            // it does not have files nothing (order.md, section 3).
+            let milestones = store.milestone_names(&new.repo)?;
+            if let Some(name) = &new.milestone
+                && !milestones.contains(name)
+            {
+                let unfinished: Vec<String> = store
+                    .milestone_list(Some(&new.repo))?
+                    .into_iter()
+                    .filter(|row| !row.finished())
+                    .map(|row| row.name)
+                    .collect();
+                let listed = match unfinished.is_empty() {
+                    true => "none".to_string(),
+                    false => unfinished.join(", "),
+                };
+                return Err(CliError::Usage(format!(
+                    "{name} is no milestone of {}; its unfinished milestones: {listed}",
+                    new.repo
+                )));
+            }
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
                 github_issue: new.github_issue.map(IssueNumber),
@@ -243,6 +291,7 @@ pub(super) fn ticket_command(
             };
             let moved = Moved {
                 diagnose_first: new.diagnose_first,
+                milestone: new.milestone.clone(),
                 ..Moved::default()
             };
             let ticket = store.joined(|| {
@@ -261,10 +310,10 @@ pub(super) fn ticket_command(
                 store.ticket(ticket.id)
             })?;
             let notes = opening_warnings(&ticket, &fields.body);
-            let text = ticket_line(&ticket);
+            let (value, text) = filed_output(store, &ticket)?;
             Ok(Output {
                 notes,
-                ..Output::new(ticket, text)?
+                ..Output::new(value, text)?
             })
         }
         TicketCommand::Show(TicketShowArgs { ticket, short }) => {
@@ -375,25 +424,25 @@ pub(super) fn ticket_command(
                 return Err(CliError::Usage("the body is blank".to_string()));
             }
             let parent = store.ticket(*ticket)?;
-            let events = store
-                .events(*ticket)?
-                .iter()
-                .map(Event::from_row)
-                .collect::<Result<Vec<_>, _>>()?;
-            let ruled_out = capture_ruled_out(&events);
             let fields = NewTicket {
                 github_issue: None,
                 repo: parent.repo.clone(),
                 title: title.trim().to_string(),
-                body: capture_body(&body, &parent, &ruled_out),
+                body: capture_ticket_body(store, *ticket, &body, &parent)?,
                 kind: TicketKind::Task,
                 internal: true,
                 blocked_by: Vec::new(),
                 tier: Tier::Normal,
             };
-            let check = |rows: &[EventRow]| {
+            let check = || {
                 guard()?;
-                cause_not_found_parked(*ticket, rows)
+                let rows: Vec<_> = store
+                    .kept_stop(*ticket)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|stop| stop.row)
+                    .collect();
+                cause_not_found_parked(*ticket, &rows)
             };
             let warning = sighting_unavailable(&parent, config);
             let (capture, rows) =
@@ -447,24 +496,16 @@ pub(super) fn ticket_command(
             }
             let name = named_decision.name();
             let ends_checks = pipeline.writes_code(node);
-            let rows = store.place_ticket_ending_checks(
+            let rows = store.place_ticket_ending_checks_kept(
                 *ticket,
                 node,
                 by,
                 &name,
                 ends_checks,
-                |rows| {
+                || {
                     guard()?;
-                    let events = rows
-                        .iter()
-                        .map(Event::from_row)
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|error| error.to_string())?;
-                    match pipeline.placement_refused(
-                        *ticket,
-                        node,
-                        &crate::conductor::Facts::fold(&events),
-                    ) {
+                    let facts = store.facts(*ticket).map_err(|error| error.to_string())?;
+                    match pipeline.placement_refused(*ticket, node, &facts) {
                         Some(reason) => Err(reason),
                         None => Ok(()),
                     }
@@ -734,6 +775,7 @@ pub(super) fn run_pass(
     let hosts = || crate::conductor::HostFacts {
         marks: crate::dispatcher::mark_refusals(env.config, None, &row),
         kinds: crate::dispatcher::host_kinds(env.config, None),
+        only_marked: Default::default(),
     };
     let conductor = Conductor {
         told_main_red: Default::default(),
@@ -873,10 +915,6 @@ fn not_a_day(ticket: TicketId, until: &str) -> String {
         ),
         None => format!("\"{until}\" is not a day: write YYYY-MM-DD"),
     }
-}
-
-fn capture_ruled_out(events: &[Event]) -> Vec<String> {
-    conductor::Facts::fold(events).ruled_out
 }
 
 /// Why an issue comment cannot end a ticket's sighting hold.
@@ -1082,12 +1120,8 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
             crate::store::shown_trigger(&trigger)
         ));
     }
-    let events = store.events(id)?;
-    if let Some(stop) = events
-        .iter()
-        .rev()
-        .find(|event| event.name == "parked" || event.name == "spend.stopped")
-    {
+    let stops = store.newest_named(id, &["parked", "spend.stopped"], i64::MAX)?;
+    if let Some(stop) = stops.last() {
         let reason = stop
             .payload
             .get("reason")
@@ -1114,11 +1148,8 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
             ));
         }
     }
-    if let Some(edit) = events
-        .iter()
-        .rev()
-        .find(|event| event.name == "ticket.edited" || event.name == "ticket.body_changed")
-    {
+    let edits = store.newest_named(id, &["ticket.edited", "ticket.body_changed"], i64::MAX)?;
+    if let Some(edit) = edits.last() {
         let by = edit
             .payload
             .get("by")
@@ -1134,7 +1165,8 @@ pub(super) fn short_show(store: &Store, id: TicketId) -> Result<String, CliError
             crate::store::shown_at(edit.at)
         ));
     }
-    let recent: Vec<_> = events.iter().rev().take(3).collect();
+    let recent_events = store.last_events(id, 3)?;
+    let recent: Vec<_> = recent_events.iter().rev().collect();
     if !recent.is_empty() {
         lines.push(format!(
             "recent changes: {}",
@@ -1157,7 +1189,18 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!("\nsummary: {summary}");
     }
     text += &format!("\nvisible: {}", if ticket.visible { "yes" } else { "no" });
-    let events = store.events(id)?;
+    // The rest of the display is historical evidence, not current facts.
+    let events = store.events_named(
+        id,
+        &[
+            crate::store::CHECK_MACHINE_RESERVED,
+            crate::store::CHECK_MACHINE_USAGE,
+            "job.retried",
+            "job.model_picked",
+            "close.saved",
+            "close.saved_deleted",
+        ],
+    )?;
     let remote_checks = crate::service::check_machines::lines(
         events
             .iter()
@@ -1167,7 +1210,8 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .iter()
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
-    let facts = conductor::Facts::fold(&events);
+    // Direct reads still work while another build owns the kept version.
+    let facts = crate::store::event_read::strict_facts(store, id)?;
     let effective = facts.tier(ticket.tier);
     // Where a close saved the unmerged work, until yardd deletes the ref.
     let mut saved = None;

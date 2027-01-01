@@ -1,0 +1,21 @@
+{
+  "on": true,
+  "pages": [
+    {
+      "name": "cost",
+      "role": "flywheel",
+      "revision": 2,
+      "created_at": 1796127000000,
+      "updated_at": 1796209800000,
+      "role_configured": true
+    },
+    {
+      "name": "old-counts",
+      "role": "scout",
+      "revision": 1,
+      "created_at": 1796040600000,
+      "updated_at": 1796040600000,
+      "role_configured": false
+    }
+  ]
+}

@@ -22,8 +22,8 @@ enum Block {
 /// asked, for a card (a post `yardd` wrote by the card rule) its first line,
 /// for any other post its words. With no words: its files by name, else
 /// "Code" or "Table", whichever comes first. Empty when nothing is left.
-/// Cut to [`TEXT_MAX_BYTES`].
-pub(crate) fn of(post: &Post, files: &[FileRow]) -> String {
+/// The plain form of its `page` follows its words. Cut to [`TEXT_MAX_BYTES`].
+pub(crate) fn of(post: &Post, files: &[FileRow], page: Option<&str>) -> String {
     let asked = (post.kind == PostKind::Question)
         .then(|| QuestionBody::parse(&post.body).ok())
         .flatten()
@@ -39,7 +39,10 @@ pub(crate) fn of(post: &Post, files: &[FileRow]) -> String {
         Some(line) => (line, None),
         None => read(body),
     };
-    let words = if !words.is_empty() {
+    let page = page.map(|page| page.split_whitespace().collect::<Vec<_>>().join(" "));
+    let words = if let Some(page) = page {
+        format!("{words} {page}").trim_start().to_string()
+    } else if !words.is_empty() {
         words
     } else if let Some(named) = names(files) {
         named

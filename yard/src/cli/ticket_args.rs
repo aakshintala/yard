@@ -140,6 +140,23 @@ pub struct ReactArgs {
     pub(crate) remove: bool,
 }
 
+// `yard post`'s page. Boxed there, to keep `Command` small. A doc comment here
+// would replace the command's own help.
+#[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]
+pub(crate) struct PostPageArgs {
+    /// A page file, JSON v1, to go with a configured role's message or
+    /// question: filled once with that role's rights and never changed
+    /// after. See `yard page check`.
+    #[arg(long = "page", value_name = "PAGE")]
+    #[serde(default)]
+    pub(crate) file: Option<PathBuf>,
+    /// The page file's text: what `--page` becomes once the client has
+    /// read it.
+    #[arg(long = "page-body", hide = true)]
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+}
+
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PostArgs {
     /// Who writes it: a name.
@@ -260,6 +277,11 @@ pub struct PostArgs {
     #[arg(long = "file-id", hide = true)]
     #[serde(default)]
     pub(crate) file_ids: Vec<i64>,
+    /// A skill of the pack that whoever this post reaches follows for the
+    /// rest of its thread (`yard skill list <words>`). Repeat for each, at most 5.
+    #[arg(long = "skill")]
+    #[serde(default)]
+    pub(crate) skills: Vec<String>,
     /// On a role's question to `owner`: a card file, a JSON object of
     /// fields, buttons and starting values the owner answers by a button
     /// (docs/design/console-cards.md). Check it first with `yard card
@@ -272,6 +294,9 @@ pub struct PostArgs {
     #[arg(long = "card-body", hide = true)]
     #[serde(default)]
     pub(crate) card_body: Option<String>,
+    #[command(flatten)]
+    #[serde(default)]
+    pub(crate) page: Box<PostPageArgs>,
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.
@@ -375,10 +400,11 @@ pub struct UnparkArgs {
     /// parked step that the step's later jobs on this ticket run on, until
     /// it merges or closes (models.md, section 3). The effort is needed
     /// when the list holds the model at more than one. A later `--model`
-    /// replaces it.
+    /// replaces it. With `--ruling` or `--ruling-file` the ruling is
+    /// recorded as for any unpark, and the next job's brief carries it.
     #[arg(
         long,
-        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
+        conflicts_with_all = ["doc", "body", "not_a_gap", "ci_job", "waive_proof", "recheck", "override"]
     )]
     #[serde(default)]
     pub(crate) model: Option<String>,
@@ -760,6 +786,13 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub(crate) diagnose_first: bool,
+    /// The repo milestone it is filed in, set in the same write (order.md,
+    /// section 3). A name the repo does not have is refused, filing
+    /// nothing, and the command lists the repo's unfinished milestones.
+    /// Without it, a repo with milestones says the ticket has none.
+    #[arg(long)]
+    #[serde(default)]
+    pub(crate) milestone: Option<String>,
     /// A label to give it, free text such as `area:console`. Repeat for
     /// each.
     #[arg(long = "label")]

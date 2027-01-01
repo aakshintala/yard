@@ -333,7 +333,8 @@ impl Conductor<'_> {
         host: &str,
     ) -> Result<Option<(CommitSha, Option<JobId>)>, Halt> {
         let mut lost = None;
-        for event in self.events(ticket)? {
+        let names = ["host_check.lost", "host_check.completed", UNPARKED];
+        for event in self.events_named(ticket, &names)? {
             match event {
                 Event::HostCheckLost {
                     step: at,
@@ -519,7 +520,7 @@ impl Conductor<'_> {
         head: &CommitSha,
     ) -> Result<bool, Halt> {
         let mut first = None;
-        for event in self.events(ticket)? {
+        for event in self.events_named(ticket, &["host_check.failed", UNPARKED])? {
             match event {
                 Event::HostCheckFailed {
                     job, commit, check, ..
@@ -550,11 +551,15 @@ impl Conductor<'_> {
         ticket: TicketId,
         failure: &CheckFailed,
     ) -> Result<Option<String>, Halt> {
-        let events = self.events(ticket)?;
+        let failed = self.store.events_keyed(
+            ticket,
+            &["host_check.failed"],
+            EventKey::Job,
+            failure.job.0,
+        )?;
+        let events = self.counted(failed)?;
         Ok(events.into_iter().find_map(|event| match event {
-            Event::HostCheckFailed {
-                job, check, host, ..
-            } if job == failure.job && host != self.host => Some(format!(
+            Event::HostCheckFailed { check, host, .. } if host != self.host => Some(format!(
                 "## The failed check ran on another host\n\nIt is the host check `{check}`, run \
                  on the host `{host}`, not the local check here, and the failure may not \
                  reproduce on this host. Fix it from the output given with the failed check, and \

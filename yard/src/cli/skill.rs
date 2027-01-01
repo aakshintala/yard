@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::{CliError, Command, Output, SkillCommand, escape};
 use crate::config::Config;
-use crate::skills::{Index, Pack, SKILL_FILE, Skill, SkillFile, State};
+use crate::skills::{Index, Pack, Pin, SKILL_FILE, Skill, SkillFile, State};
 use crate::store::cards::when_words;
 use crate::types::Timestamp;
 
@@ -34,18 +34,36 @@ pub(crate) fn output_cap(config: &Config, role: &str) -> u64 {
 }
 
 /// Run a `yard skill` command on the pack as last read. `cap` is the caller's
-/// output cap, if it has one.
+/// output cap, if it has one. With `pin`, a job's, the pack is what that job
+/// was given: its skills at its version.
 #[inline(never)]
 pub(crate) fn skill_command(
     command: &SkillCommand,
     config: &Config,
     now: Timestamp,
     cap: Option<u64>,
+    pin: Option<&Pin>,
 ) -> Result<Output, CliError> {
-    let pack = Pack::of(config).ok_or_else(|| {
-        CliError::Usage("the skills pack is not set up: the config has no [skills]".to_string())
-    })?;
-    let state = pack.state();
+    // A run started without a pack keeps that absence on later reads.
+    if pin.is_some_and(|pin| pin.repo.is_empty()) {
+        return Err(CliError::Usage(
+            "the skills pack is not set up: the config has no [skills]".to_string(),
+        ));
+    }
+    // A pin names its own pack, which `[skills]` may have left since.
+    let pack = match pin {
+        Some(pin) => Pack::at(config, &pin.repo),
+        None => Pack::of(config).ok_or_else(|| {
+            CliError::Usage("the skills pack is not set up: the config has no [skills]".to_string())
+        })?,
+    };
+    let mut state = pack.state();
+    if let Some(pin) = pin {
+        // An activation pinned before the first fetch must not see a later
+        // version, or report an empty pack as a successfully read version.
+        state.index = (!pin.version.is_empty()).then(|| pin.index());
+        state.failing = None;
+    }
     let Some(index) = &state.index else {
         return Err(CliError::Usage(format!(
             "the skills pack {} has not been read yet{}",

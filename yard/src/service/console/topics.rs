@@ -49,16 +49,15 @@ pub(crate) const PAGE: usize = 20;
 
 /// A question's body, or, for one written before bodies were checked, its
 /// first line as the title and nothing else.
-fn question(topic: &Topic) -> Option<QuestionBody> {
-    let root = &topic.root;
-    if root.kind != PostKind::Question {
+fn question(post: &Post) -> Option<QuestionBody> {
+    if post.kind != PostKind::Question {
         return None;
     }
     Some(
-        QuestionBody::parse(&root.body).unwrap_or_else(|_| QuestionBody {
+        QuestionBody::parse(&post.body).unwrap_or_else(|_| QuestionBody {
             topic: String::new(),
             keep_list: false,
-            title: root.headline(),
+            title: post.headline(),
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
@@ -129,6 +128,20 @@ fn replies_shown(topic: &Topic) -> usize {
     topic.replies.len() - usize::from(topic.shown_root().id != topic.root.id)
 }
 
+/// The label of a post holding `question`, if it is one, on `ticket`.
+fn label(
+    store: &Store,
+    question: Option<&QuestionBody>,
+    ticket: Option<TicketId>,
+) -> Result<String, StoreError> {
+    Ok(match (question, ticket) {
+        (Some(question), _) if !question.topic.is_empty() => question.topic.clone(),
+        (_, Some(ticket)) => repo_name(&store.ticket(ticket)?.repo).to_string(),
+        (Some(_), None) => "question".to_string(),
+        (None, None) => "note".to_string(),
+    })
+}
+
 /// The topic summary: the shape needs-you and the lists share.
 fn summary_with(
     store: &Store,
@@ -136,13 +149,8 @@ fn summary_with(
     jobs: Option<&[crate::store::Activation]>,
 ) -> Result<Value, StoreError> {
     let root = &topic.root;
-    let question = question(topic);
-    let label = match (&question, root.ticket) {
-        (Some(question), _) if !question.topic.is_empty() => question.topic.clone(),
-        (_, Some(ticket)) => repo_name(&store.ticket(ticket)?.repo).to_string(),
-        (Some(_), None) => "question".to_string(),
-        (None, None) => "note".to_string(),
-    };
+    let question = question(root);
+    let label = label(store, question.as_ref(), root.ticket)?;
     // `id`, `ticket` and `label` are the thread's own; the rest is read off
     // the post it is shown as starting with (Turn messages).
     let first = topic.shown_root();
@@ -740,6 +748,8 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| post.id)
         .collect();
     let files = store.post_files(&ids)?;
+    let pages = store.page_texts(&ids)?;
+    let skills = store.post_skills(&ids)?;
     let reactions = store.reactions_on(&ids)?;
     let named: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
@@ -752,6 +762,10 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(store, post, &answers, &topic, &pickups, on, &quotes)?;
+            if let Some(page) = pages.get(&post.id) {
+                super::post_page::show(&mut value, page);
+            }
+            value["skills"] = json!(skills.get(&post.id).map_or(&[][..], Vec::as_slice));
             if thread.hides(post) {
                 value["text"] = json!("");
                 value["headline"] = json!(thread.line_of(post));
@@ -761,9 +775,11 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
             value["card_rule"] = json!(post.detail.is_some());
             // A role's card on a question, and the owner's answer by its
-            // button (console-cards.md, Reads).
-            value["card"] = json!(post.card);
-            value["card_text"] = json!(post.card_text);
+            // button (console-cards.md, Reads). A question given as text has
+            // its card's words in that text.
+            let card = !show::ended_inside(&topic, post);
+            value["card"] = json!(post.card.as_ref().filter(|_| card));
+            value["card_text"] = json!(post.card_text.as_ref().filter(|_| card));
             value["card_answer"] = json!(post.card_answer);
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             // Installed apps read `thread` and `direct_in`; both are always null.
@@ -789,12 +805,16 @@ pub(crate) fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value
         .collect::<Result<Vec<_>, _>>()?;
     let mut ready = super::tickets::ReadyList::default();
     let goes_to = store.reply_goes_to(&topic.root)?;
+    let mut question = question_of(&topic.root).as_ref().map(question_json);
+    if let (Some(question), Some(page)) = (&mut question, pages.get(&topic.root.id)) {
+        super::post_page::show_in_question(question, page);
+    }
     let fields = json!({
         // Whom a reply with no tag and no quote goes to (roles.md section 3).
         "reply_goes_to": {"lead": goes_to.lead, "waiting": goes_to.waiting},
         // The number of its newest mark, for the view's `/seen`; 0 unmarked.
         "mark": thread.marks.values().max().copied().unwrap_or(0),
-        "question": question_of(&topic.root).as_ref().map(question_json),
+        "question": question,
         "posts": posts,
         "continues": continues,
         "continued_in": continued_in,
