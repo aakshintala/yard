@@ -1244,6 +1244,39 @@ It refuses, before it changes anything, and names the section of this guide that
 - a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
 - a second machine that does not meet "Before you start".
 
+### Checking the role
+
+When a role will not start there, or after you change anything by hand, run this from `yard/` on `yardd`'s machine:
+
+```sh
+python3 deploy/role-machine.py check <host> --role <name>
+```
+
+It changes nothing on either machine.
+Without `--role` it checks every role that has a mapping for the host.
+`--ssh`, `--policy` and `--config` are as for `add`.
+It prints one line for each thing the role needs: `ok`, or `FAIL` with what is wrong and the command or edit that fixes it.
+It exits 1 when any line is `FAIL`.
+A fix marked `on <host>` is for you to run there; a `deploy/` path in it is that of a copy of this folder you put there.
+
+It covers:
+
+- the mapping in `yard.toml` or `roles.d`, the one on the second machine, and the account itself;
+- the policy digest: that the mapping names the policy you approved, and that the second machine has it whole;
+- the runner: that it runs, listens and starts at boot, on a Mac also that `launchctl` has not disabled it;
+- the settings file, below, and the activation check it sets: that the role can run its program and read its files;
+- the worker there, its membership of the role's group, and its link to `yardd`;
+- the role's `.activations` folder on `yardd`'s machine;
+- each tool yard runs the role's models on, and its sign-in; a tool that cannot be asked is `ok`, and the line says so.
+
+It prints the one settings file the runner reads, as the running process has it.
+When the service was edited and the runner not restarted, a `service change` line names what waits for the next start; settle that before you remove a copy.
+Edit that file and no other.
+It fails for each other copy of the role's settings in a place this guide names, which are `target-role-<name>.toml` and `role-<name>.toml` in `/etc/yard` and in `/Library/Yard/config`.
+Move any change you meant to make into the file in use, remove the copy, and restart the runner.
+
+It does not repeat the reads of protected places; `provision-role.py --check`, below, does.
+
 ### What the account may reach
 
 `deploy/provision-role.py` runs as root there.
@@ -1258,7 +1291,7 @@ A worker machine has no store or signing key, so private files of root's in `rol
 A sensitive place elsewhere on that machine is yours to protect.
 
 The configuration is `/etc/yard/target-role-<name>.toml`, with the mapping in the `.json` beside it; on a Mac both are under `/Library/Yard/config`.
-The role's runner reads that `.toml` and no other copy.
+The role's runner reads that `.toml` and no other copy; `role-machine.py check` names the file in use and any other copy.
 The mapping binds the role to the machine's uid/gid, private home, runner socket and worker uid.
 Uids need not agree across machines.
 

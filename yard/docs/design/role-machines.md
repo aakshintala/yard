@@ -8,6 +8,7 @@ Extends roles.md section 7.
 Nothing here moves an existing role, creates an exploring role, installs a login or grants access.
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
 Ticket t-3484 adds `deploy/role-machine.py add`, one administrator command for both machines (section 4); it is tested against fake machines, and its first run on a real Linux host and a real Mac is outstanding.
+Ticket t-3485 adds `deploy/role-machine.py check`, which reports what a role's setup on a machine lacks and changes nothing (section 4); it too is tested against fake machines only.
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
@@ -118,6 +119,7 @@ As built (t-3254):
 
 - The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, written by `deploy/role-machine.py add` from what it set up on that host (section 4).
   A role never sets it.
+  `deploy/role-machine.py check` compares it with the protected mapping on that host, and its `policy_digest` with the approved policy and the bundle installed there.
 - A start is held, with the reason, when the host has no mapping, identity enforcement is off, the mapping changed after the run's route was saved, the host has no live link, or the relay cannot be opened, which includes a runner socket owned by another uid.
   It is tried again at later ticks.
   It never runs on yardd's own machine instead.
@@ -197,6 +199,20 @@ As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role
 - Its `yard` commands go to yardd's own socket (`YARD_URL=socket`), even when `[client] url` names the network API.
 - It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
 - It does not place the role: `yard role host` and `yard role move` do that, as before.
+
+As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells the administrator whether that setup still agrees.
+
+- It reaches the other machine as `add` does and changes nothing on either.
+  For that reason it asks `yard doctor` only for the role's line, since the full doctor writes a probe file.
+- It prints one line for each needed thing, `ok` or `FAIL` with the repair, goes on after a failure, and exits 1 when any failed.
+  When the other machine cannot be reached it says so and still checks yardd's side.
+- It covers the mapping on both sides, the account, the policy digest, the runner, the worker and its link, `.activations`, the activation check, and each tool and its sign-in.
+- Whether yard accepts the mapping, and whether the worker is connected, are yard's own answers, so those rules stay in one place.
+- It names the one settings file the runner reads, taken from the running process and not from where the guide says it should be.
+  The service manager's word is used only for a runner that is not running: a unit can be edited or loaded again while the process keeps its old file.
+  Such a change waiting for a restart is its own failure, and no copy is called disposable until it is settled.
+  Any other copy of that role's settings in a place the guide names is a failure: an administrator once edited a copy the service does not read, and nothing said so.
+- Repairs are printed, never made, and it signs in to nothing.
 
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
