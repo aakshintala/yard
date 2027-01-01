@@ -187,7 +187,7 @@ class ProvisionTests(unittest.TestCase):
         real_path = Path
         for platform in ("linux", "darwin"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temp:
-                root = real_path(temp)
+                root = real_path(temp).resolve()
                 def path(value):
                     value = str(value)
                     if value == p.__file__ or value.startswith((str(self.home), str(root))):
@@ -225,8 +225,14 @@ class ProvisionTests(unittest.TestCase):
                 # group permit the worker read without allowing any writes.
                 self.assertEqual(ownership.call_args_list[1].args[1:], (0, 903))
 
+    def test_provisioning_without_a_check_refuses_before_creating_an_account(self):
+        args = SimpleNamespace(role="alpha", service_user="service", activation_check=None)
+        with mock.patch.object(p, "create_account") as create:
+            with self.assertRaisesRegex(ValueError, "--activation-check.*held"):
+                p.provision(args)
+            create.assert_not_called()
+
     def test_an_activation_check_the_role_could_change_is_refused(self):
-        self.assertEqual(p.check_command(None), [])
         self.assertEqual(p.check_command('["/usr/bin/env", "role"]'), ["/usr/bin/env", "role"])
         script = self.home / "check.py"
         script.write_text("")

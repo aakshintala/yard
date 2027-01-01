@@ -36,7 +36,10 @@ Ticket t-2836 (ticket 5) builds the target readiness check and role-wide limits.
 For a role placed on another host, activation start asks that placement's account runner over its route for the tool, before launch.
 The answer comes from the role's own account; yardd's `PATH`, login and passes are not consulted.
 The run is held with the reason when the runner cannot be asked, the tool is missing or not logged in, its login check cannot start or does not finish, its version cannot be read, or no pass is kept for that host, account, policy digest, tool and version.
-`activation_check = []` drops the version and pass requirement only.
+`[jobs] activation_check = []` drops the version and pass requirement only, including for a remote role; tool and login readiness still apply.
+An empty or absent `[role.target] activation_check` instead leaves a remote role held when the version check is enabled.
+Provisioning refuses a missing `--activation-check` before creating the target account.
+For an activated role with a target machine mapping and a charter, yardd's startup and config-reload checks create `.activations/<role>` beside the charter and check it is writable; failure names the path before the role can start.
 `max_parallel` and `max_tokens_per_day` count the role on every host, and a plain helper on a placed host takes that host's build slot.
 A placed role's own session takes, waits for and frees its host's build slots over its relay route, naming itself to `yard slot run` by `YARD_SLOT_JOB`; a tool whose commands do not inherit the job's environment (Fiber) cannot yet.
 Such a session's guard is known to be running by its account runner listing it over that route, from the guards recorded in the runner's state folder (`contracts.md`); the worker's heartbeat listing does not decide it.

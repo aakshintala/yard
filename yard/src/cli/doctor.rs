@@ -167,6 +167,21 @@ pub(crate) fn start_checks(config: &Config) -> Vec<Check> {
             .take()
             .or(may_write(&config.database).err());
     }
+    // yardd writes hook settings beside the charter even when the role runs
+    // on another machine. Prepare that directory before accepting the setup.
+    for (name, role) in config.roles.iter().flatten() {
+        if !role.activations || role.machines.is_empty() {
+            continue;
+        }
+        let Some(charter) = &role.charter else {
+            continue;
+        };
+        let dir = crate::activations::activation_dir(charter, name, &config.jobs.state);
+        let result = fs::create_dir_all(&dir)
+            .map_err(|error| format!("{}: {error}", dir.display()))
+            .and_then(|()| writable(&dir));
+        checks.push(Check::new(format!("role {name} .activations"), result));
+    }
     for file in brief_files() {
         let path = config.jobs.briefs.join(&file);
         let read = fs::read_to_string(&path)
