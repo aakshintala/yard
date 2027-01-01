@@ -99,6 +99,27 @@ fn a_slow_but_moving_rehearsal_passes() {
     assert!(matches!(state, State::Passed(_)), "{state:?}");
 }
 
+/// Moving is not enough on its own: one that keeps moving still ends, at the
+/// longer limit on the clock, so a loop that never finishes is not left to run.
+#[test]
+fn a_rehearsal_that_keeps_moving_ends_at_the_ceiling() {
+    let dir = TempDir::new("rehearsal", "ceiling");
+    let limits = Limits {
+        whole: Duration::from_secs(1),
+        ..SHORT
+    };
+    let state = ran(
+        &dir,
+        "while :; do sleep 0.1; done",
+        &limits,
+        &AtomicBool::new(false),
+    );
+    assert_eq!(
+        describe(&state),
+        "Rehearsal failed: timed-out: it still ran after 4 s, so it and all it started were killed"
+    );
+}
+
 #[test]
 fn a_rehearsal_waits_for_one_that_still_cleans_up() {
     let dir = TempDir::new("rehearsal", "busy");
@@ -163,7 +184,7 @@ fn at_the_limit_a_hung_rehearsal_and_all_it_started_are_killed() {
     let state = ran(&dir, hung, &limits, &AtomicBool::new(false));
     assert_eq!(
         describe(&state),
-        "Rehearsal failed: timed-out: it still ran after 3 s, so it and all it started were killed"
+        "Rehearsal failed: timed-out: it made no progress for 3 s, so it and all it started were killed"
     );
     let pids = std::fs::read_to_string(dir.path().join("pids")).unwrap();
     assert_eq!(pids.split_whitespace().count(), 2);

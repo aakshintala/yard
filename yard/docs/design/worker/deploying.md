@@ -199,9 +199,10 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
      The running yardd serves and jobs run meanwhile, so the command has the lowest priority.
      - It passed: the drain begins.
        Any failure ends the deploy as failed with nothing changed, and the chief's post gives the reason.
-     - It may take five minutes, unpacking and clean-up included.
+     - It may go five minutes without progress, unpacking and clean-up included; a process of it coming or going, or using the processor, is progress (`src/service/rehearse/progress.rs`).
+       Past four times five minutes on the clock it is killed however it moves.
        The command ends itself five seconds sooner, so that its report of what took so long is read.
-       At five minutes yardd kills it and every process it started, whatever state they are in.
+       At five minutes without progress yardd kills it and every process it started, whatever state they are in.
      - A build from before the command ends it with exit code 2, nothing on stdout and `unexpected argument 'rehearse'` on stderr.
        It is deployed all the same, and status and the finished post say `not rehearsed: this build cannot`.
        Any other answer that is not a report is a failure, such as a build that has the command and refuses its arguments, also with exit code 2.

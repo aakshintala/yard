@@ -27,6 +27,9 @@ use crate::config::Config;
 use crate::ports::clock::{Clock, SystemClock};
 
 mod child;
+pub(crate) mod progress;
+
+use progress::{Over, Patience};
 
 pub use child::main as child_main;
 
@@ -35,12 +38,14 @@ pub const ARG: &str = "rehearse";
 /// The first argument of the process a rehearsal starts.
 pub const CHILD_ARG: &str = "rehearse-start";
 
-/// How long a whole rehearsal may take, unpacking and clean-up included. A
-/// deploy kills one that still runs then, with all it started.
+/// How long a whole rehearsal may go without moving, unpacking and clean-up
+/// included: a process came or went, or used the processor. A deploy kills one
+/// that is still for this long, with all it started. Its ceiling on the clock
+/// is [`progress::CEILING_FACTOR`] times this.
 pub(crate) const WHOLE: Duration = Duration::from_secs(300);
 
-/// When a rehearsal ends itself: a little before [`WHOLE`], so that its own
-/// report of what took so long is still read.
+/// When a rehearsal ends itself: a little before [`WHOLE`] without moving, so
+/// that its own report of what took so long is still read.
 pub const LIMIT: Duration = WHOLE.saturating_sub(Duration::from_secs(5));
 
 /// How long a rehearsal that is over may still take to end its processes, and
@@ -102,7 +107,7 @@ pub enum Reason {
     KeptState,
     /// The server did not answer a normal read.
     Reads,
-    /// The limit passed.
+    /// The limit passed: no progress for it, or the ceiling on the clock.
     TimedOut,
     /// The rehearsal was told to stop.
     Stopped,
@@ -318,7 +323,7 @@ impl Rehearsal {
             Ok(ready) => ready,
             Err(failure) => return Ended::before(failure),
         };
-        let failure = self.supervise(start, deadline, stop, progress);
+        let failure = self.supervise(start, stop, progress);
         let at = Some(Instant::now());
         let failure = self.tidy(dir, lock, failure, deadline, stop);
         Ended { failure, at }
@@ -379,6 +384,18 @@ impl Rehearsal {
             _ => format!("the limit of {} s passed {during}", self.limit.as_secs()),
         };
         Failure::new(reason, detail)
+    }
+
+    /// The failure of a start that stopped moving, or ran past its ceiling.
+    fn stuck_off(&self, over: Over, during: &str) -> Failure {
+        let detail = match over {
+            Over::Stalled => format!("no progress for {} s {during}", self.limit.as_secs()),
+            Over::TooLong => format!(
+                "the limit of {} s passed {during}",
+                (self.limit * progress::CEILING_FACTOR).as_secs()
+            ),
+        };
+        Failure::new(Reason::TimedOut, detail)
     }
 
     /// Everything before the start: the lock, the copy to use, the space and
@@ -451,11 +468,11 @@ impl Rehearsal {
 
     /// Read the lines of the start and end its group. When this returns,
     /// nothing of the group runs, unless the failure says so. `None` when it
-    /// passed.
+    /// passed. The start ends when it stops moving for [`Self::limit`], or runs
+    /// past its ceiling; see [`progress`].
     fn supervise(
         &self,
         mut start: Child,
-        deadline: Instant,
         stop: &AtomicBool,
         progress: &mut Progress,
     ) -> Option<Failure> {
@@ -476,10 +493,15 @@ impl Rehearsal {
             Line::Failed(failure) => answer = Some(Some(failure)),
             Line::Passed => answer = Some(None),
         };
+        let mut patience = Patience::new(self.limit, Instant::now());
+        let mut over = None;
         let cut = loop {
-            let cut = cut(deadline, stop);
-            if cut.is_some() {
-                break cut;
+            if stop.load(Ordering::SeqCst) {
+                break Some(Reason::Stopped);
+            }
+            over = patience.over(start.id() as i32, Instant::now());
+            if over.is_some() {
+                break Some(Reason::TimedOut);
             }
             match lines.recv_timeout(POLL) {
                 Ok(said) => {
@@ -511,6 +533,7 @@ impl Rehearsal {
             None => "before its first step".to_string(),
         };
         let failure = match (cut, answer) {
+            (Some(_), _) if over.is_some() => over.map(|over| self.stuck_off(over, &during)),
             (Some(reason), _) => Some(self.cut_off(reason, &during)),
             (None, Some(answer)) => answer,
             (None, None) => {
