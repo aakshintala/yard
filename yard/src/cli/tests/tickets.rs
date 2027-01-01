@@ -990,6 +990,13 @@ fn ticket_new_names_a_milestone_or_says_it_has_none() {
     );
     let first = world.new_ticket("A", &[]);
     world.value(&["ticket", "milestone", first["id"].as_str().unwrap(), "v1"]);
+    // v0 is finished: its one ticket is closed, so it must not be listed.
+    let done = world.new_ticket("Done", &[]);
+    let done_id = done["id"].as_str().unwrap();
+    world.value(&["ticket", "milestone", done_id, "v0"]);
+    world.value(&[
+        "ticket", "close", done_id, "--note", "done", "--by", "surveyor",
+    ]);
     let file = |repo: &str, more: &[&str]| {
         let args = [
             &[
@@ -1037,6 +1044,23 @@ fn ticket_new_names_a_milestone_or_says_it_has_none() {
     let gadget = file("example/gadgets", &[]).unwrap();
     assert!(!gadget.text.contains("no milestone"), "{}", gadget.text);
     assert!(gadget.value.get("milestone_missing").is_none());
+    // A milestone that only example/gadgets has is no milestone of
+    // example/widgets: refused, and nothing filed.
+    let other = file("example/gadgets", &[]).unwrap();
+    world.value(&[
+        "ticket",
+        "milestone",
+        other.value["id"].as_str().unwrap(),
+        "vg",
+    ]);
+    let before = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    let cross = file("example/widgets", &["--milestone", "vg"]).unwrap_err();
+    assert_eq!(
+        cross.to_string(),
+        "vg is no milestone of example/widgets; its unfinished milestones: v1"
+    );
+    let after = world.value(&["ticket", "list"]).as_array().unwrap().len();
+    assert_eq!(before, after);
 }
 
 #[test]
