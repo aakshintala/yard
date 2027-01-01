@@ -385,6 +385,15 @@ mod tests {
     }
 
     #[test]
+    fn improve_allows_query_and_search_reads() {
+        let results = [
+            refused(&["query", "SELECT 1"]),
+            refused(&["search", "figures"]),
+        ];
+        assert_eq!(results, [None, None]);
+    }
+
+    #[test]
     fn a_thread_export_is_a_read_an_improve_run_may_make() {
         assert_eq!(refused(&["read", "--topic", "1"]), None);
         assert_eq!(refused(&["export", "--topic", "1"]), None);
