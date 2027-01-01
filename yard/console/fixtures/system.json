@@ -3,6 +3,7 @@
   "hosts": [
     {
       "name": "box",
+      "rental": null,
       "display_name": "box",
       "lanes": 4,
       "lanes_busy": 3,
@@ -49,6 +50,7 @@
     },
     {
       "name": "mac",
+      "rental": null,
       "display_name": "mac",
       "lanes": 2,
       "lanes_busy": 1,

@@ -190,9 +190,13 @@ pub(super) fn work(
         List::Waiting => {
             for w in &ready {
                 let why = w.why.as_ref().map_or("Not looked at yet".into(), |y| {
-                    y.detail
-                        .clone()
-                        .unwrap_or_else(|| y.reason.replace('_', " "))
+                    crate::client::system::rental_wait(
+                        &y.reason,
+                        y.cause.as_deref(),
+                        y.host.as_deref(),
+                    )
+                    .or_else(|| y.detail.clone())
+                    .unwrap_or_else(|| y.reason.replace('_', " "))
                 });
                 body = body.child(work_row(
                     format!("waiting-{}", w.ticket),

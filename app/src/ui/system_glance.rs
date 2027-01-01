@@ -83,11 +83,11 @@ fn worst(h: &Host) -> Option<Trouble<'_>> {
 fn machine_state(hosts: &[Host]) -> Part {
     let mut away: Vec<&str> = hosts
         .iter()
-        .filter(|h| !h.connected)
+        .filter(|h| !h.connected && !h.asleep() && !h.waking())
         .map(|h| h.shown())
         .collect();
     away.sort_unstable();
-    let on = || hosts.iter().filter(|h| h.connected);
+    let on = || hosts.iter().filter(|h| h.connected && !h.asleep());
     let mut troubled: Vec<Trouble> = on().filter_map(worst).collect();
     troubled.sort_by(Trouble::order);
     let others = (away.len() + troubled.len()).saturating_sub(1);
@@ -124,7 +124,10 @@ fn machine_line(hosts: &[Host]) -> Vec<Part> {
     if hosts.is_empty() {
         return vec![part(Tone::Plain, "No machines.".to_owned())];
     }
-    let on: Vec<&Host> = hosts.iter().filter(|h| h.connected).collect();
+    let on: Vec<&Host> = hosts
+        .iter()
+        .filter(|h| h.connected && !h.asleep())
+        .collect();
     let mut out = Vec::new();
     if !on.is_empty() {
         let busy: u32 = on.iter().map(|h| h.lanes_busy).sum();
