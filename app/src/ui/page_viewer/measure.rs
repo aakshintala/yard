@@ -17,6 +17,12 @@ pub(super) struct Measure {
     done: bool,
     #[cfg(any(target_os = "ios", test))]
     ready: bool,
+    #[cfg(any(target_os = "ios", test))]
+    cpu_start: Option<u64>,
+    #[cfg(any(target_os = "ios", test))]
+    first_view: bool,
+    #[cfg(any(target_os = "ios", test))]
+    cpu_scroll: CpuScroll,
     pub target: Option<f32>,
 }
 
@@ -34,6 +40,14 @@ impl Measure {
             done: false,
             #[cfg(any(target_os = "ios", test))]
             ready: false,
+            #[cfg(target_os = "ios")]
+            cpu_start: crate::platform::device::thread_cpu_ns(),
+            #[cfg(all(test, not(target_os = "ios")))]
+            cpu_start: None,
+            #[cfg(any(target_os = "ios", test))]
+            first_view: true,
+            #[cfg(any(target_os = "ios", test))]
+            cpu_scroll: CpuScroll::default(),
             target: None,
         }
     }
@@ -54,12 +68,59 @@ impl Measure {
         target
     }
 
+    #[cfg(any(target_os = "ios", test))]
+    fn milestone_at(&self, stage: &str, cpu: Option<u64>) -> Value {
+        let ms = self
+            .cpu_start
+            .zip(cpu)
+            .and_then(|(start, end)| end.checked_sub(start))
+            .map(|ns| ns as f64 / 1_000_000.0);
+        json!({"event": "cpu_first_draw", "stage": stage, "cpu_ms": ms})
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn milestone(&self, stage: &str) {
+        eprintln!(
+            "yard-page-measure {}",
+            self.milestone_at(stage, crate::platform::device::thread_cpu_ns())
+        );
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn view_start_at(&mut self, cpu: Option<u64>) -> Option<Value> {
+        if !self.first_view {
+            return None;
+        }
+        self.first_view = false;
+        Some(self.milestone_at("view_start", cpu))
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn view_start(&mut self) -> bool {
+        if !self.first_view {
+            return false;
+        }
+        if let Some(record) = self.view_start_at(crate::platform::device::thread_cpu_ns()) {
+            eprintln!("yard-page-measure {record}");
+            true
+        } else {
+            false
+        }
+    }
+
     #[cfg(target_os = "ios")]
     pub fn ready(&mut self) {
         let ms = self.start.elapsed().as_secs_f64() * 1000.0;
-        for line in self.ready_at(ms) {
+        for line in self.ready_with_cpu_at(ms, crate::platform::device::thread_cpu_ns()) {
             eprintln!("yard-page-measure {line}");
         }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn ready_with_cpu_at(&mut self, ms: f64, cpu: Option<u64>) -> Vec<Value> {
+        let mut lines = vec![self.milestone_at("ready", cpu)];
+        lines.extend(self.ready_at(ms));
+        lines
     }
 
     #[cfg(any(target_os = "ios", test))]
@@ -77,9 +138,21 @@ impl Measure {
     #[cfg(target_os = "ios")]
     pub fn poll_frame(&mut self, pos: ScrollPos) {
         let ms = self.start.elapsed().as_secs_f64() * 1000.0;
-        for line in self.poll_frame_at(ms, pos) {
+        for line in self.poll_frame_with_cpu_at(ms, pos, crate::platform::device::thread_cpu_ns()) {
             eprintln!("yard-page-measure {line}");
         }
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    fn poll_frame_with_cpu_at(&mut self, ms: f64, pos: ScrollPos, cpu: Option<u64>) -> Vec<Value> {
+        if self.ready && !self.done && pos.max[1] > 0.0 && pos.viewport[1] > 0.0 {
+            self.cpu_scroll.sample(pos.offset[1], cpu);
+        }
+        let mut lines = self.poll_frame_at(ms, pos);
+        if lines.iter().any(|line| line["event"] == "scroll") {
+            lines.push(json!({"event": "cpu_scroll", "disturbed": self.disturbed, "steps": self.cpu_scroll.steps}));
+        }
+        lines
     }
 
     #[cfg(any(target_os = "ios", test))]
@@ -163,9 +236,124 @@ impl Measure {
     }
 }
 
+#[cfg(any(target_os = "ios", test))]
+#[derive(Default)]
+struct CpuScroll {
+    offset: Option<f32>,
+    cpu: Option<u64>,
+    steps: Vec<Value>,
+}
+
+#[cfg(any(target_os = "ios", test))]
+impl CpuScroll {
+    // Keep the baseline through repeated polls: the next reached offset includes all work
+    // since the last reached offset, not merely work since the most recent idle poll.
+    fn sample(&mut self, offset: f32, cpu: Option<u64>) {
+        if self.offset.is_some_and(|old| (offset - old).abs() <= 0.5) {
+            return;
+        }
+        if self.offset.is_some() {
+            let ms = self
+                .cpu
+                .zip(cpu)
+                .and_then(|(a, b)| b.checked_sub(a))
+                .map(|ns| ns as f64 / 1_000_000.0);
+            self.steps.push(json!({"offset": offset, "cpu_ms": ms}));
+        }
+        self.offset = Some(offset);
+        self.cpu = cpu;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_cpu_milestones_report_elapsed_or_unknown_and_view_only_once() {
+        let mut m = Measure::new(false);
+        m.cpu_start = Some(1_000_000);
+        assert_eq!(
+            m.milestone_at("load_end", Some(3_500_000)),
+            json!({"event": "cpu_first_draw", "stage": "load_end", "cpu_ms": 2.5})
+        );
+        assert_eq!(
+            m.view_start_at(Some(4_000_000)),
+            Some(json!({"event": "cpu_first_draw", "stage": "view_start", "cpu_ms": 3.0}))
+        );
+        assert_eq!(m.view_start_at(Some(5_000_000)), None);
+        assert_eq!(
+            m.milestone_at("view_end", None),
+            json!({"event": "cpu_first_draw", "stage": "view_end", "cpu_ms": null})
+        );
+        assert_eq!(
+            m.milestone_at("view_end", Some(999_999))["cpu_ms"],
+            Value::Null
+        );
+        assert_eq!(
+            m.ready_with_cpu_at(42.0, Some(7_000_000)),
+            vec![
+                json!({"event": "cpu_first_draw", "stage": "ready", "cpu_ms": 6.0}),
+                json!({"event": "first_draw", "ms": 42.0, "signal": "ui_frame_poll"}),
+            ]
+        );
+        m.cpu_start = None;
+        assert_eq!(
+            m.milestone_at("load_end", Some(3_000_000))["cpu_ms"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn phone_cpu_scroll_record_includes_repeated_polls_missing_clock_and_disturbance() {
+        let mut m = Measure::new(true);
+        let mut pos = ScrollPos::default();
+        pos.max = [0.0, 140.0];
+        pos.viewport = [300.0, 200.0];
+        m.ready_at(1.0);
+        assert!(
+            m.poll_frame_with_cpu_at(10.0, pos, Some(1_000_000))
+                .is_empty()
+        );
+        assert_eq!(m.take_target(), Some(40.0));
+        assert!(
+            m.poll_frame_with_cpu_at(20.0, pos, Some(2_000_000))
+                .is_empty()
+        );
+        assert_eq!(m.take_target(), Some(40.0));
+        pos.offset[1] = 40.0;
+        assert!(
+            m.poll_frame_with_cpu_at(30.0, pos, Some(4_500_000))
+                .is_empty()
+        );
+        assert_eq!(m.take_target(), Some(80.0));
+        pos.offset[1] = 60.0;
+        assert!(m.poll_frame_with_cpu_at(40.0, pos, None).is_empty());
+        assert_eq!(m.take_target(), Some(100.0));
+        pos.offset[1] = 100.0;
+        assert!(
+            m.poll_frame_with_cpu_at(50.0, pos, Some(9_000_000))
+                .is_empty()
+        );
+        assert_eq!(m.take_target(), Some(140.0));
+        pos.offset[1] = 140.0;
+        let records = m.poll_frame_with_cpu_at(60.0, pos, Some(10_000_000));
+        assert_eq!(
+            records,
+            vec![
+                json!({"event": "scroll", "signal": "ui_frame_poll", "disturbed": true,
+                "intervals": [{"ms": 20.0, "offset": 40.0}, {"ms": 10.0, "offset": 100.0}, {"ms": 10.0, "offset": 140.0}]}),
+                json!({"event": "cpu_scroll", "disturbed": true, "steps": [
+                    {"offset": 40.0, "cpu_ms": 3.5}, {"offset": 60.0, "cpu_ms": null},
+                    {"offset": 100.0, "cpu_ms": null}, {"offset": 140.0, "cpu_ms": 1.0}
+                ]}),
+            ]
+        );
+        assert!(
+            m.poll_frame_with_cpu_at(70.0, pos, Some(11_000_000))
+                .is_empty()
+        );
+    }
 
     #[test]
     fn reports_every_interval_and_accepts_a_frame_at_previous_offset() {
@@ -226,20 +414,23 @@ mod tests {
         pos.max = [0.0, 80.0];
         pos.viewport = [300.0, 200.0];
         m.ready_at(1.0);
-        m.poll_frame_at(10.0, pos);
+        m.poll_frame_with_cpu_at(10.0, pos, Some(1_000_000));
         assert_eq!(m.take_target(), Some(40.0));
-        m.poll_frame_at(20.0, pos);
+        m.poll_frame_with_cpu_at(20.0, pos, Some(2_000_000));
         assert_eq!(m.take_target(), Some(40.0));
         pos.offset[1] = 40.0;
-        m.poll_frame_at(30.0, pos);
+        m.poll_frame_with_cpu_at(30.0, pos, Some(4_500_000));
         assert_eq!(m.take_target(), Some(80.0));
         pos.offset[1] = 80.0;
         assert_eq!(
-            m.poll_frame_at(46.0, pos),
-            vec![json!({
-                "event": "scroll", "signal": "ui_frame_poll", "disturbed": false,
-                "intervals": [{"ms": 20.0, "offset": 40.0}, {"ms": 16.0, "offset": 80.0}]
-            })]
+            m.poll_frame_with_cpu_at(46.0, pos, Some(5_500_000)),
+            vec![
+                json!({"event": "scroll", "signal": "ui_frame_poll", "disturbed": false,
+                    "intervals": [{"ms": 20.0, "offset": 40.0}, {"ms": 16.0, "offset": 80.0}]}),
+                json!({"event": "cpu_scroll", "disturbed": false, "steps": [
+                    {"offset": 40.0, "cpu_ms": 3.5}, {"offset": 80.0, "cpu_ms": 1.0}
+                ]}),
+            ]
         );
     }
 
