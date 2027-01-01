@@ -23,6 +23,7 @@ use crate::ui::theme::{page_heading, page_number, page_title, select_tree};
 mod ask;
 mod donut;
 mod graph;
+mod sections;
 mod stacked;
 mod table;
 
@@ -48,6 +49,10 @@ pub(crate) struct PageView {
     diffs: HashMap<String, DiffState>,
     /// What the reader has done to each table, by its place.
     tables: HashMap<String, table::TableUi>,
+    /// Column and initial estimated height chosen when a table section first appears.
+    sections: HashMap<String, (usize, f32)>,
+    /// Last laid-out heights, for placing subsequent sections without overlaps.
+    section_heights: HashMap<String, f32>,
     /// The place of the diagram that is full screen, and how it is zoomed.
     full: Option<String>,
     zoom: ZoomPan,
@@ -75,6 +80,8 @@ impl PageView {
             open: HashMap::new(),
             diffs: HashMap::new(),
             tables: HashMap::new(),
+            sections: HashMap::new(),
+            section_heights: HashMap::new(),
             full: None,
             zoom: ZoomPan::default(),
             link: None,
@@ -130,6 +137,7 @@ impl PageView {
 
     fn prepare(&mut self) {
         self.diffs.clear();
+        sections::prepare(&self.page.parts, &self.root, &mut self.sections);
         prepare(
             &self.page.parts,
             &self.root,
@@ -160,6 +168,7 @@ impl PageView {
 
     /// The page in `s`, `width` points wide, with "Ask about this" under every part when the host
     /// takes `ask`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn view<S: 'static, F, G>(
         s: &S,
         get: F,
@@ -168,12 +177,13 @@ impl PageView {
         width: f32,
         zone: Zone,
         ask: Option<&Ask<S>>,
+        show_title: bool,
     ) -> El
     where
         F: for<'a> Fn(&'a S) -> &'a PageView + Copy + 'static,
         G: for<'a> Fn(&'a mut S) -> &'a mut PageView + Copy + 'static,
     {
-        let width = width.min(760.0);
+        let width = width.min(1200.0);
         let draw = Draw {
             s,
             get,
@@ -184,15 +194,17 @@ impl PageView {
             ask,
         };
         let page = &get(s).page;
-        let mut root = col().w_full().max_w(760.0).min_w(0.0);
-        root = root.child(
-            wrapped(page.title.clone())
-                .font(page_title(k))
-                .color(k.c.text_base)
-                .role("heading"),
-        );
+        let mut root = col().w_full().max_w(1200.0).min_w(0.0);
+        if show_title {
+            root = root.child(
+                wrapped(page.title.clone())
+                    .font(page_title(k))
+                    .color(k.c.text_base)
+                    .role("heading"),
+            );
+        }
         if let Some(note) = &page.note {
-            root = root.child(col().pt(6.0).child(weak(note, k)));
+            root = root.child(col().max_w(720.0).pt(6.0).child(weak(note, k)));
         }
         root.children(draw.parts(&page.parts, &get(s).root))
     }
@@ -248,13 +260,18 @@ where
         let mut result = Vec::new();
         let mut i = 0;
         while i < parts.len() {
+            if let Some((layout, end)) = self.table_sections(parts, at, i) {
+                result.push(layout);
+                i = end;
+                continue;
+            }
             let part = &parts[i];
             let before = if matches!(part, Part::Heading { .. }) {
-                24.0
+                32.0
             } else if i > 0 && matches!(parts[i - 1], Part::Heading { .. }) {
-                6.0
+                8.0
             } else {
-                12.0
+                20.0
             };
             let chart = |p: &Part| {
                 matches!(
@@ -321,9 +338,11 @@ where
                 .font(page_heading(k))
                 .color(k.c.text_base)
                 .role("heading"),
-            Part::Text { text: t } => wrapped(t.clone()).font(k.ty.body).color(k.c.text_base),
-            Part::Note { text: t } => weak(t, k),
-            Part::Markdown { text } => self.markdown(text),
+            Part::Text { text: t } => col()
+                .max_w(720.0)
+                .child(wrapped(t.clone()).font(k.ty.body).color(k.c.text_base)),
+            Part::Note { text: t } => col().max_w(720.0).child(weak(t, k)),
+            Part::Markdown { text } => col().max_w(720.0).child(self.markdown(text)),
             Part::Code { text, lang } => self.markdown(&fenced(text, lang.as_deref())),
             Part::Fold {
                 title, open, parts, ..
@@ -528,12 +547,17 @@ where
     fn stats(&self, items: &[Stat]) -> El {
         let k = self.k;
         let mut all = row().w_full().flex_wrap().gap(12.0);
-        let columns = ((self.width + 12.0) / 180.0).floor().clamp(1.0, 4.0);
+        let capacity = ((self.width + 12.0) / 172.0).floor().max(1.0) as usize;
+        let rows = items.len().div_ceil(capacity);
+        let columns = items.len().div_ceil(rows.max(1)).max(1) as f32;
         let column_width = ((self.width - (columns - 1.0) * 12.0) / columns).max(0.0);
         for item in items {
+            let whole = matches!(item.format, Some(Format::Money))
+                && (matches!(&item.value, Figure::Number(n) if n.abs() >= 100.0)
+                    || matches!(&item.trend, Some(Trend::Values(v)) if v.iter().any(|n| n.abs() >= 100.0)));
             let value = match &item.value {
                 Figure::Text(t) => t.clone(),
-                Figure::Number(n) => figure(*n, item.format, self.zone),
+                Figure::Number(n) => figure_with_money(*n, item.format, self.zone, whole),
                 Figure::Query(_) => "not filled".into(),
             };
             let mut stat = col()
@@ -574,7 +598,7 @@ where
                     item.label,
                     values
                         .iter()
-                        .map(|v| figure(*v, item.format, self.zone))
+                        .map(|v| figure_with_money(*v, item.format, self.zone, whole))
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
@@ -608,16 +632,21 @@ where
         values: impl Iterator<Item = f64>,
     ) -> Option<impl Fn(f32) -> String + 'static> {
         let zone = self.zone;
+        let values: Vec<f64> = values.collect();
+        let whole =
+            matches!(format, Some(Format::Money)) && values.iter().any(|v| v.abs() >= 100.0);
         let mut own: HashMap<u32, f64> = HashMap::new();
         for value in values {
             let first = *own.entry((value as f32).to_bits()).or_insert(value);
-            if figure(first, format, zone) != figure(value, format, zone) {
+            if figure_with_money(first, format, zone, whole)
+                != figure_with_money(value, format, zone, whole)
+            {
                 return None;
             }
         }
         Some(move |v: f32| {
             let value = own.get(&v.to_bits()).copied();
-            figure(value.unwrap_or(f64::from(v)), format, zone)
+            figure_with_money(value.unwrap_or(f64::from(v)), format, zone, whole)
         })
     }
 }
@@ -642,7 +671,7 @@ fn unfilled(k: &Kit) -> El {
 
 /// `body` under a chart's label.
 fn titled(label: &Option<String>, body: El, k: &Kit) -> El {
-    let mut all = col().w_full().gap(4.0);
+    let mut all = col().w_full().gap(12.0);
     if let Some(label) = label {
         all = all.child(weak(label, k));
     }
@@ -663,17 +692,45 @@ fn fenced(code: &str, lang: Option<&str>) -> String {
 
 /// A number as its format reads: money in US dollars, percent of 100, duration in
 /// milliseconds, and time in epoch milliseconds, shown in the device's zone.
-fn figure(n: f64, format: Option<Format>, zone: Zone) -> String {
+fn figure_with_money(n: f64, format: Option<Format>, zone: Zone, whole: bool) -> String {
     match format {
         Some(Format::Money) => {
             let sign = if n < 0.0 { "-" } else { "" };
-            format!("{sign}${:.2}", n.abs())
+            if whole && n != 0.0 && n.abs().round() == 0.0 {
+                format!("{sign}<$1")
+            } else {
+                let amount = if whole {
+                    format!("{:.0}", n.abs().round())
+                } else {
+                    format!("{:.2}", n.abs())
+                };
+                format!("{sign}${}", commas(&amount))
+            }
         }
         Some(Format::Percent) => format!("{}%", plain(n)),
         Some(Format::Duration) => duration(n),
         Some(Format::Time) => format_local(zone(n as i64)),
-        Some(Format::Number) | None => plain(n),
+        Some(Format::Number) | None => commas(&plain(n)),
     }
+}
+
+fn commas(s: &str) -> String {
+    let (integer, fraction) = s.split_once('.').map_or((s, None), |(a, b)| (a, Some(b)));
+    let (sign, digits) = integer
+        .strip_prefix('-')
+        .map_or(("", integer), |d| ("-", d));
+    let mut out = String::from(sign);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if let Some(fraction) = fraction {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    out
 }
 
 /// `n` to two places at most.
