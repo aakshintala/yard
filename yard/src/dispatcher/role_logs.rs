@@ -24,6 +24,10 @@ impl Dispatcher {
                 if !path.join("runner").is_file() || self.whole_role_logs.borrow().contains(&path) {
                     continue;
                 }
+                let seen = self.bad_role_marks.lock().unwrap().get(&path).copied();
+                if seen.is_some() && seen == runner_stamp(&path) {
+                    continue;
+                }
                 let key = dir.file_name().to_string_lossy().into_owned();
                 if crate::worker::key_kind(&key).is_none() {
                     continue;
@@ -46,6 +50,7 @@ impl Dispatcher {
         let config = self.config.clone();
         let clock = self.clock.clone();
         let work = self.shared.work.clone();
+        let bad_marks = self.bad_role_marks.clone();
         match std::thread::Builder::new()
             .name("role-session-logs".into())
             .spawn(move || {
@@ -55,10 +60,15 @@ impl Dispatcher {
                         Store::open_configured(&config, clock).map_err(|e| e.to_string())?;
                     let mut failed_sockets = std::collections::HashSet::new();
                     for (key, path) in due {
+                        // Stamped before the read, so a rewrite during it is read again.
+                        let stamp = runner_stamp(&path);
                         let socket = match RoleAccount::marked_socket(&path) {
                             Ok(socket) => socket,
                             Err(error) => {
                                 eprintln!("yardd: reading the runner mark of {key}: {error}");
+                                if let Some(stamp) = stamp {
+                                    bad_marks.lock().unwrap().insert(path, stamp);
+                                }
                                 continue;
                             }
                         };
@@ -85,6 +95,12 @@ impl Dispatcher {
             Err(error) => eprintln!("yardd: starting role session log reader: {error}"),
         }
     }
+}
+
+/// The size and write time of a job's runner mark, which change when it is rewritten.
+fn runner_stamp(dir: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(dir.join("runner")).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 fn pull(store: &Store, key: &str, dir: &std::path::Path) -> Result<(), (bool, String)> {

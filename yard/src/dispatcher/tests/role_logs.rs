@@ -27,14 +27,85 @@ fn unchanged_empty_runner_mark_is_not_retried() {
     std::fs::create_dir_all(&local).unwrap();
     std::fs::write(local.join("runner"), "").unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1000)));
-    let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
     dispatcher.keep_session_log();
-    dispatcher.role_logs.borrow_mut().take().unwrap().join().unwrap();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
     dispatcher.keep_session_log();
     if let Some(task) = dispatcher.role_logs.borrow_mut().take() {
         task.join().unwrap();
         panic!("unchanged empty runner mark was retried");
     }
+}
+
+#[test]
+fn an_empty_runner_mark_beside_a_good_run_is_reported_once_and_read_again_when_changed() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let (config, _dir) = config("empty-mark-beside-good");
+    std::fs::create_dir_all(&config.jobs.state).unwrap();
+    let good = config.jobs.state.join("good.sock");
+    let listener = UnixListener::bind(&good).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    let account = crate::accounts::user_name(unsafe { libc::geteuid() }).unwrap();
+    let empty = "t-0-activation-1000-1";
+    let ok = "t-0-activation-1000-2";
+    let empty_dir = config.jobs.state.join(empty);
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    std::fs::write(empty_dir.join("runner"), "").unwrap();
+    let ok_dir = config.jobs.state.join(ok);
+    std::fs::create_dir_all(&ok_dir).unwrap();
+    std::fs::write(
+        ok_dir.join("runner"),
+        serde_json::json!({"account":account,"socket":good}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(ok_dir.join("exit"), "ended").unwrap();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let call: serde_json::Value = serde_json::from_str(&line).unwrap();
+        writeln!(stream, "{}", serde_json::json!({"type":"reply","id":call["id"],"ok":{"lines":[],"eof":true,"partial":false}})).unwrap();
+    });
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    // First pass: the empty mark is reported and the good run is stored.
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    serving.join().unwrap();
+    assert!(store.session_log_whole(ok).unwrap());
+    assert!(!store.session_log_whole(empty).unwrap());
+    // Second pass: the unchanged empty mark is not read, so it is not reported again.
+    dispatcher.keep_session_log();
+    assert!(dispatcher.role_logs.borrow().is_none());
+    // A rewritten mark is read again.
+    std::fs::write(empty_dir.join("runner"), "{").unwrap();
+    dispatcher.keep_session_log();
+    dispatcher
+        .role_logs
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(!store.session_log_whole(empty).unwrap());
 }
 
 #[test]
