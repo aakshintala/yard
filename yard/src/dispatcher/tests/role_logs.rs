@@ -21,6 +21,23 @@ fn wait(dispatcher: &Dispatcher, store: &Store, keys: &[&str]) {
 }
 
 #[test]
+fn unchanged_empty_runner_mark_is_not_retried() {
+    let (config, _dir) = config("empty-runner-mark");
+    let local = config.jobs.state.join("t-0-activation-1000-1");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("runner"), "").unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(1000)));
+    let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.keep_session_log();
+    dispatcher.role_logs.borrow_mut().take().unwrap().join().unwrap();
+    dispatcher.keep_session_log();
+    if let Some(task) = dispatcher.role_logs.borrow_mut().take() {
+        task.join().unwrap();
+        panic!("unchanged empty runner mark was retried");
+    }
+}
+
+#[test]
 fn a_real_role_runner_recovers_sessions_helpers_and_empty_ended_logs_after_an_outage() {
     let (config, dir) = config("role-log-recovery");
     let home = dir.path().join("role-home");
