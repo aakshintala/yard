@@ -1432,10 +1432,12 @@ For one role on Linux whose account and runner exist (above), with `[identity] e
 
    `fiber update` puts `docs` back, and running the installer again puts back the extensions too: repeat the removal after either.
 
-3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls:
+3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls. Then set the reviewer to `codex/gpt-6.1-terra` and read it back:
 
    ```sh
    fiber login codex --device
+   fiber config set reviewer.model codex/gpt-6.1-terra
+   fiber config get reviewer.model
    ```
 
 4. The hub, as a service of that account:
