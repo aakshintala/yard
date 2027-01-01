@@ -277,22 +277,50 @@ class Target:
 
     # ---- What `check` asks. None of it changes the machine.
 
+    def plist(self):
+        """What the role's launchd file on disk says; nothing where there is none."""
+        path = self.m.path(self.at.plist) if self.mac else None
+        if path is None or not path.exists():
+            return {}
+        try:
+            return plistlib.loads(path.read_bytes())
+        except (ValueError, ExpatError) as error:
+            raise Refused("%s cannot be read: %s" % (self.at.plist, error))
+
     def settings_file(self):
-        """The settings file the role's service gives its runner, from the
-        service itself: what is installed may not be what the guide says."""
-        said = ""
+        """The settings file the role's runner reads, and what of its service
+        waits for a restart. A running one is asked by its own command line: a
+        unit can be loaded again, or edited, and the process stays as it was."""
+        def named(said):
+            found = re.search(r"--config[=\s]+(\S+)", said)
+            return found and found.group(1)
         if self.mac:
             said = self.m.run(["launchctl", "print", "system/" + self.at.label])[1]
-            plist = self.m.path(self.at.plist)
-            if "--config" not in said and plist.exists():
-                try:
-                    said = " ".join(plistlib.loads(plist.read_bytes()).get("ProgramArguments", []))
-                except (ValueError, ExpatError) as error:
-                    raise Refused("%s cannot be read: %s" % (self.at.plist, error))
+            pid = re.search(r"(?m)^\s*pid = (\d+)\s*$", said)
+            # A boot reads the file on disk again.
+            later = named(" ".join(self.plist().get("ProgramArguments", []))) or named(said)
+            loaded, edited = named(said) or later, False
         else:
-            said = self.m.run(["systemctl", "show", "--property=ExecStart", "--value", self.at.unit])[1]
-        found = re.search(r"--config[=\s]+(\S+)", said)
-        return found and found.group(1)
+            def show(what):
+                return self.m.run(["systemctl", "show", "--property=" + what, "--value", self.at.unit])[1]
+            pid = re.match(r"([1-9]\d*)\s*$", show("MainPID"))
+            loaded = later = named(show("ExecStart"))
+            edited = show("NeedDaemonReload").strip() == "yes"
+        used = loaded
+        if pid:
+            used = named(self.m.run(["ps", "-ww", "-o", "args=", "-p", pid.group(1)])[1])
+            if used is None:
+                return loaded, "the command line of its running process names no settings file"
+        if later != used:
+            return used, "its service names %s for the next start" % (later or "none")
+        return used, "its unit was edited and not loaded again" if edited else None
+
+    def disabled(self):
+        """Whether launchd was told not to start the role's service at boot.
+        What `launchctl enable` or `disable` said last is over the file's own key."""
+        said = self.m.run(["launchctl", "print-disabled", "system"])[1]
+        found = re.search(r'"%s"\s*=>\s*(\w+)' % re.escape(self.at.label), said)
+        return found.group(1) in ("disabled", "true") if found else self.plist().get("Disabled") is True
 
     def account_problem(self, provision, mapping):
         """What provision-role.py --check would refuse."""
@@ -317,12 +345,22 @@ class Target:
         return None if provision.digest(*data) == digest else "in %s is not what its digest says" % folder
 
     def check_works(self, command):
-        """Why the role could not run its activation check, if it could not."""
+        """Why the role could not run its activation check, if it could not, and
+        the repair where it is not another command."""
         try:
             self.m.provisioning(self.files["provision-role.py"]).check_command(json.dumps(command))
         except (OSError, ValueError) as error:
-            return str(error)
-        return None
+            return dict(problem=str(error), fix=None)
+        user = self.m.user(self.at.account)
+        for name in [a for a in command if os.path.isabs(a)] if user else ():
+            runs = name == command[0]
+            test = '[ -f "$1" ] && [ -x "$1" ]' if runs else '[ -r "$1" ]'
+            if self.m.run(["/bin/sh", "-c", test, "sh", str(self.m.path(name))], env={"PATH": ROLE_PATH},
+                          user=user, timeout=60)[0] != 0:
+                return dict(problem="the role cannot %s %s" % ("run" if runs else "read", name),
+                            fix="`sudo chmod %s %s`, and let the role through each folder above it (mode 0755)"
+                                % ("a+rx" if runs else "a+r", name))
+        return dict(problem=None, fix=None)
 
     def inspect(self, digest):
         """What is there for the role, for role-machine.py to compare with yard's configuration."""
@@ -331,23 +369,31 @@ class Target:
             raise Refused("only Linux and macOS are supported")
         provision, mapping = m.provisioning(self.files["provision-role.py"]), self.mapping()
         user, group, worker = m.user(at.account), m.group(at.account), m.user(WORKER)
-        active = self.settings_file()
+        active, pending = self.settings_file()
         text = m.path(active).read_text() if active and m.path(active).is_file() else None
         used = m.real(str(m.path(active or at.config)))
         copies = [p for p in at.settings
                   if os.path.lexists(str(m.path(p))) and m.real(str(m.path(p))) != used]
         worker_file = m.path("/etc/yard/worker.toml")
         loaded = self.mac and m.run(["launchctl", "print", "system/" + at.label])[0] == 0
+        disabled = self.mac and self.disabled()
+        enable = "sudo launchctl enable system/" + at.label
+        start = ("sudo launchctl bootstrap system " + at.plist if self.mac and not loaded else
+                 "sudo launchctl kickstart -k system/" + at.label if self.mac else
+                 "sudo systemctl enable %s && sudo systemctl restart %s" % (at.unit, at.unit))
         return dict(
             mac=self.mac, uid=user and user.pw_uid, worker_uid=worker and worker.pw_uid,
             mapping=mapping, mapping_file=at.mapping,
             account=self.account_problem(provision, mapping) if mapping else None,
             policy=self.bundle_problem(provision, digest) if digest else None,
             runs=self.runs(at.label, at.unit), listens=m.path(at.socket).exists(), socket=at.socket,
-            at_boot=self.mac or m.run(["systemctl", "is-enabled", "--quiet", at.unit])[0] == 0,
-            start=("sudo launchctl bootstrap system " + at.plist if self.mac and not loaded else
-                   "sudo launchctl kickstart -k system/" + at.label if self.mac else
-                   "sudo systemctl enable %s && sudo systemctl restart %s" % (at.unit, at.unit)),
+            at_boot=(not disabled if self.mac else
+                     m.run(["systemctl", "is-enabled", "--quiet", at.unit])[0] == 0),
+            # launchd starts no disabled service, and a running one needs no restart to be enabled.
+            start=enable + " && " + start if disabled else start, enable=enable if self.mac else start,
+            pending=pending, service=at.plist or at.unit,
+            reload=("sudo launchctl bootout system/%s && sudo launchctl bootstrap system %s" % (at.label, at.plist)
+                    if self.mac else "sudo systemctl daemon-reload && sudo systemctl restart " + at.unit),
             settings=active, expected=at.config, text=text, copies=copies,
             worker_runs=self.worker_runs(),
             worker_host=top_level(worker_file.read_text(), "host") if worker_file.exists() else None,

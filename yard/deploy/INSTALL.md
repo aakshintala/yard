@@ -1263,13 +1263,14 @@ It covers:
 
 - the mapping in `yard.toml` or `roles.d`, the one on the second machine, and the account itself;
 - the policy digest: that the mapping names the policy you approved, and that the second machine has it whole;
-- the runner: that it runs, listens and starts at boot;
-- the settings file, below, and the activation check it sets;
+- the runner: that it runs, listens and starts at boot, on a Mac also that `launchctl` has not disabled it;
+- the settings file, below, and the activation check it sets: that the role can run its program and read its files;
 - the worker there, its membership of the role's group, and its link to `yardd`;
 - the role's `.activations` folder on `yardd`'s machine;
-- each tool the role's models reach, and its sign-in; a tool that cannot be asked is `ok`, and the line says so.
+- each tool yard runs the role's models on, and its sign-in; a tool that cannot be asked is `ok`, and the line says so.
 
-It prints the one settings file the runner's service reads, as the service itself has it.
+It prints the one settings file the runner reads, as the running process has it.
+When the service was edited and the runner not restarted, a `service change` line names what waits for the next start; settle that before you remove a copy.
 Edit that file and no other.
 It fails for each other copy of the role's settings in a place this guide names, which are `target-role-<name>.toml` and `role-<name>.toml` in `/etc/yard` and in `/Library/Yard/config`.
 Move any change you meant to make into the file in use, remove the copy, and restart the runner.

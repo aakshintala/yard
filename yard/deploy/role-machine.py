@@ -100,12 +100,16 @@ def with_mapping(text, role, host, mapping, own_file):
     return new
 
 
-def strings(value):
-    """Every text in a piece of configuration."""
+def model_names(value):
+    """The models a model step names, and not its entries' families or providers."""
     if isinstance(value, str):
         yield value
-    for inner in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
-        yield from strings(inner)
+    elif isinstance(value, dict) and "model" in value:
+        yield value["model"]
+    elif isinstance(value, dict):  # By tier, or by the wake or thread it is for.
+        yield from model_names([v for v in value.values() if not isinstance(v, str)])
+    for inner in value if isinstance(value, list) else ():
+        yield from model_names(inner)
 
 
 def check_files():
@@ -160,10 +164,13 @@ class Command:
     def tools(self, role):
         """The command that asks each tool the role's models reach whether it is signed in."""
         table, found = self.owning(role)[1], {}
-        models = [m for k in ("model", "wake_models", "owner_threads") for m in strings(table.get(k))]
-        for name, tool in self.main.get("harness", {}).items():
-            if any(m.startswith(tuple(tool.get("models", []))) for m in models):
-                found[name] = [tool.get("program", name), *LOGIN_STATUS.get(name, [])]
+        tools = sorted(self.main.get("harness", {}).items())
+        for model in [m for k in ("model", "wake_models", "owner_threads") for m in model_names(table.get(k))]:
+            # The first by name serves it, as `harness_for` in src/config/load.rs has it.
+            for name, tool in tools:
+                if model.startswith(tuple(tool.get("models", []))):
+                    found[name] = [tool.get("program", name), *LOGIN_STATUS.get(name, [])]
+                    break
         return found
 
 
@@ -475,11 +482,12 @@ class Check(Command):
         problem = ("it does not run" if not far["runs"] else
                    "it does not listen on %s" % far["socket"] if not far["listens"] else
                    "it is not started at boot" if not far["at_boot"] else None)
+        start = far["enable"] if far["runs"] and far["listens"] else far["start"]
         # A service that is not there is one `add` installs.
-        self.result(role, "runner", problem, self.on_host(far["start"]) if far["text"] is not None else self.add)
+        self.result(role, "runner", problem, self.on_host(start) if far["text"] is not None else self.add)
 
     def settings(self, role, far):
-        """The one file the runner's service reads, what it says, and any copy
+        """The one file the runner reads, what it says, and any copy
         an administrator could edit in its place."""
         used, there = far["settings"], far["mapping"] or {}
         target, check, problem, fix = {}, None, None, None
@@ -496,6 +504,11 @@ class Check(Command):
                 says += [("[role.target] " + k, target.get(k), k) for k in ("account", "home", "policy")]
                 says.append(("[role.target] name", target.get("name"), "role"))
                 wrong = ["%s = %s" % (k, json.dumps(there.get(t))) for k, v, t in says if v != there.get(t)]
+                # The one user the runner answers, by uid or by name.
+                uid = there.get("service_uid")
+                if table.get("role", {}).get("user") not in (
+                        str(uid), "yard-worker" if uid == far["worker_uid"] else None):
+                    wrong.append('[role] user = "%s"' % uid)
                 if there and wrong:
                     problem = "its runner reads %s, which does not agree with the mapping beside it" % used
                     fix = self.on_host("set %s in it, then `%s`" % (", ".join(wrong), far["start"]))
@@ -503,16 +516,20 @@ class Check(Command):
                 problem = "its runner reads %s, which is no TOML: %s" % (used, error)
                 fix = self.on_host("set it right, then `%s`" % far["start"])
         self.result(role, "settings file", problem, fix, "its runner reads %s" % used)
+        if far["pending"]:
+            self.result(role, "service change", "its runner reads %s, but %s" % (used, far["pending"]), self.on_host(
+                "make %s name the settings file you want, then `%s`" % (far["service"], far["reload"])))
         for copy in far["copies"]:
             self.result(role, "second settings file", "%s is another copy; its runner reads %s"
                         % (copy, used or "neither"),
+                        "settle the service change first, then run this again" if far["pending"] else
                         self.on_host("move what you need from it to %s, then `sudo rm %s`"
                                      % (used or far["expected"], copy)))
         if self.main.get("jobs", {}).get("activation_check") == []:
             return self.result(role, "activation check", note="turned off by [jobs] activation_check")
-        problem = ("none is set" if not check else self.there("check_works", role, command=check))
-        self.result(role, "activation check", problem, self.on_host(
-            "set activation_check under [role.target] in %s to a command of root's files, then `%s`"
+        works = self.there("check_works", role, command=check) if check else dict(problem="none is set", fix=None)
+        self.result(role, "activation check", works["problem"], self.on_host(
+            works["fix"] or "set activation_check under [role.target] in %s to a command of root's files, then `%s`"
             % (used or far["expected"], far["start"])))
 
     def worker(self, role, far):

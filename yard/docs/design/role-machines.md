@@ -208,7 +208,9 @@ As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells t
   When the other machine cannot be reached it says so and still checks yardd's side.
 - It covers the mapping on both sides, the account, the policy digest, the runner, the worker and its link, `.activations`, the activation check, and each tool and its sign-in.
 - Whether yard accepts the mapping, and whether the worker is connected, are yard's own answers, so those rules stay in one place.
-- It names the one settings file the runner's service reads, taken from the service manager and not from where the guide says it should be.
+- It names the one settings file the runner reads, taken from the running process and not from where the guide says it should be.
+  The service manager's word is used only for a runner that is not running: a unit can be edited or loaded again while the process keeps its old file.
+  Such a change waiting for a restart is its own failure, and no copy is called disposable until it is settled.
   Any other copy of that role's settings in a place the guide names is a failure: an administrator once edited a copy the service does not read, and nothing said so.
 - Repairs are printed, never made, and it signs in to nothing.
 
