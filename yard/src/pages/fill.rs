@@ -1,7 +1,7 @@
 //! Fill checked pages with the results of their queries, run by whoever's
 //! rights the caller gives.
 
-use super::Page;
+use super::{Page, table::PICK_NAMES};
 use crate::store::{QueryRows, Store, StoreError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -178,6 +178,8 @@ fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
             let result = fill_source(&kind, part, &source, results);
             let object = part.as_object_mut().ok_or("part is not an object")?;
             object.remove("from");
+            // A filled one comes back with the rows; a failed part keeps none.
+            object.remove("pick");
             match result {
                 Ok(fields) => object.extend(fields),
                 Err(e) => {
@@ -187,6 +189,47 @@ fn fill_parts(parts: &mut [Value], results: &Results) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Each of `rows` as an object of the cells `columns` name, in order.
+fn table_rows(columns: &Value, rows: &QueryRows) -> Result<Vec<Value>, String> {
+    let cols = columns.as_array().ok_or("table columns missing")?;
+    let indexes = cols
+        .iter()
+        .map(|c| col(rows, field(c, "id")?))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut data = Vec::new();
+    for row in &rows.rows {
+        let mut result = serde_json::Map::new();
+        for (column, index) in cols.iter().zip(&indexes) {
+            let value = &row[*index];
+            if column["kind"] == "number" && !value.is_null() {
+                number(value)?;
+            }
+            if column["kind"] == "text" && !value.is_null() {
+                string(value)?;
+            }
+            result.insert(field(column, "id")?.to_string(), value.clone());
+        }
+        data.push(Value::Object(result));
+    }
+    Ok(data)
+}
+
+/// `pick` with its query's rows under the bar each names in the column
+/// `key`, in the query's order.
+fn fill_pick(pick: &Value, results: &Results) -> Result<Value, String> {
+    let rows = rows(results, field(pick, "query")?)?;
+    let key = col(rows, field(pick, "key")?)?;
+    let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    for (row, cells) in rows.rows.iter().zip(table_rows(&pick["columns"], rows)?) {
+        let name = row[key].as_str().ok_or("pick key must be text")?;
+        groups.entry(name).or_default().push(cells);
+    }
+    if groups.len() > PICK_NAMES {
+        return Err(format!("pick exceeds {PICK_NAMES} names"));
+    }
+    Ok(json!({"chart": pick["chart"], "columns": pick["columns"], "rows": groups}))
 }
 
 fn fill_source(
@@ -255,25 +298,9 @@ fn fill_source(
             out.insert("series".into(), json!(series));
         }
         "table" => {
-            let cols = part["columns"].as_array().ok_or("table columns missing")?;
-            let indexes = cols
-                .iter()
-                .map(|c| col(rows, field(c, "id")?))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut data = Vec::new();
-            for row in &rows.rows {
-                let mut result = serde_json::Map::new();
-                for (column, index) in cols.iter().zip(&indexes) {
-                    let value = &row[*index];
-                    if column["kind"] == "number" && !value.is_null() {
-                        number(value)?;
-                    }
-                    if column["kind"] == "text" && !value.is_null() {
-                        string(value)?;
-                    }
-                    result.insert(field(column, "id")?.to_string(), value.clone());
-                }
-                data.push(Value::Object(result));
+            let data = table_rows(&part["columns"], rows)?;
+            if let Some(pick) = part.get("pick") {
+                out.insert("pick".into(), fill_pick(pick, results)?);
             }
             out.insert("rows".into(), json!(data));
         }

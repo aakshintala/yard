@@ -160,6 +160,7 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     columns,
                     rows,
                     from,
+                    pick,
                     ..
                 } => {
                     lines.push(
@@ -171,6 +172,9 @@ pub fn plain_text(page: &Page) -> Result<String, serde_json::Error> {
                     );
                     if let Some(source) = from {
                         lines.push(format!("Filled by query: {}", source.query));
+                    }
+                    if let Some(query) = pick.as_ref().and_then(|p| p.query.as_ref()) {
+                        lines.push(format!("Rows for each bar filled by query: {query}"));
                     }
                     if let Some(rows) = rows {
                         for row in rows {

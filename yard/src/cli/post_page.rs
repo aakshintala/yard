@@ -46,6 +46,7 @@ pub(super) fn snapshot(
 ) -> Result<FilledPage, CliError> {
     store.may_post_page(role, kind)?;
     let page = parse(file.as_bytes())?;
+    crate::pages::publishable(&page).map_err(|why| CliError::Usage(format!("--page: {why}")))?;
     let filled = crate::pages::fill_as(&page, store, role).map_err(CliError::Service)?;
     let mut failed = Vec::new();
     for (query, why) in filled["errors"].as_object().into_iter().flatten() {

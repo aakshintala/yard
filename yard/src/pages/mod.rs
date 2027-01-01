@@ -227,6 +227,10 @@ pub enum Part {
         sort: Option<bool>,
         group: Option<String>,
         totals: Option<Vec<String>>,
+        /// Left out, not null, when there is none: installed apps refuse a
+        /// key they do not know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pick: Option<Pick>,
     },
     Diff {
         id: String,
@@ -254,12 +258,17 @@ pub struct Refusal {
 
 #[cfg(test)]
 mod fill_tests;
+#[cfg(test)]
+mod pick_tests;
 
 mod fill;
 pub(crate) mod html;
+mod table;
 mod text;
 pub(crate) use fill::{QUERY_TIME, fill_with, run_all};
 pub use fill::{fill, fill_as};
+pub use table::Pick;
+pub(crate) use table::publishable;
 pub use text::plain_text;
 
 /// Parse and validate a page without evaluating its queries.
@@ -620,30 +629,18 @@ fn validate_parts(
                 filters,
                 group,
                 totals,
+                pick,
                 ..
             } => {
                 source(rows.is_some(), from.is_some(), &p, out);
-                size(columns.len(), 1, 16, &format!("{p}.columns"), out);
-                let mut names = HashSet::new();
-                for (j, c) in columns.iter().enumerate() {
-                    let loc = format!("{p}.columns[{j}].id");
-                    id(&c.id, &loc, out);
-                    if !names.insert(c.id.as_str()) {
-                        out.push(refusal(&loc, "duplicate id"));
-                    }
-                }
+                let names = table::check_columns(columns, &format!("{p}.columns"), out);
                 if let Some(rows) = rows {
-                    size(rows.len(), 0, 2000, &format!("{p}.rows"), out);
-                    for (j, row) in rows.iter().enumerate() {
-                        match row {
-                            Row::Array(a) if a.len() != columns.len() => out
-                                .push(refusal(&format!("{p}.rows[{j}]"), "row must match columns")),
-                            Row::Object(m) if m.keys().any(|k| !names.contains(k.as_str())) => {
-                                out.push(refusal(&format!("{p}.rows[{j}]"), "unknown column"))
-                            }
-                            _ => (),
-                        }
-                    }
+                    let at = format!("{p}.rows");
+                    table::check_rows(rows, &names, columns.len(), &at, out);
+                }
+                if let Some(pick) = pick {
+                    let at = format!("{p}.pick");
+                    table::check_pick(pick, parts, from.is_some(), &at, queries, out);
                 }
                 if let Some(f) = from {
                     query(&f.query, &format!("{p}.from.query"), queries, out);

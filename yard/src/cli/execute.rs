@@ -329,6 +329,7 @@ fn page_command(
     stdin.read_to_string(&mut text).map_err(CliError::Body)?;
     let page = post_page::parse(text.as_bytes())?;
     if let PageCommand::Put { name, by, .. } = command {
+        crate::pages::publishable(&page).map_err(CliError::Usage)?;
         let page = store.put_live_page(name, &text, named(by)?)?;
         let text = format!("page {} kept, revision {}", page.name, page.revision);
         return Output::new(page, text);

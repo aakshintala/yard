@@ -8,26 +8,26 @@ To send a page, give `--page` the unfilled file, beside the post's usual flags:
 
 The page is checked and filled once with your role's rights; its figures never change. An invalid page, failed query or part, or filled page over 512 KiB refuses the post without writing: run `yard page fill` to see the failure. Say the point in the post's text too: the app draws the page under it (above a question's options), while `yard read` and notifications show plain text after it. A lane cannot post a page.
 
-Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not invoice spend; the note may label the whole page. Count runs with no recorded cost separately; do not assume they cost nothing.
+Money is US dollars and must be labelled **list price**, not invoice spend; the note may label the whole page. Count runs with no recorded cost separately, not as free.
 
 To keep a page, run `yard page put <name> page.json`: it is checked and kept without running queries. Put the same name to replace it; use `yard page remove <name>` to remove it and `yard page list` to see roles and revisions. A name starts with a letter, contains lowercase letters, digits and `-`, and is at most 64 characters. You can change only your own pages; admin may remove any page. The owner opens a kept page under Pages in the Mac app; its queries run with your rights only while open, at most once a minute. The ready-to-publish spend dashboard is in `spend-page.md` beside this file.
 
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECT or WITH queries), and `parts`. Unknown properties are refused. Parts:
 
-- `empty`: `title` and optional `text`, for a centered message when there is nothing to show. It takes no query, button or icon.
+- `empty`: `title` and optional `text`, centered, for when there is nothing to show.
 - `heading`, `text`, `note`, `markdown`: `text`; `code`: `text` and optional `lang`.
 - `fold`: `id`, `title`, optional `open`, and nested `parts`.
-- `stats`: `items` with `label`, `value`, optional `hint`, `format`, and `trend`. A value is text, a number, or `{"query":"name","column":"column"}` (first row). A trend is up to 64 finite numbers oldest first, or the same query-and-column form (all rows in order). NULL is an error. Fewer than two points draws no line; plain text gives the first and last values.
+- `stats`: `items` with `label`, `value`, optional `hint`, `format`, and `trend`. A value is text, a number, or `{"query":"name","column":"column"}` (first row). A trend is up to 64 finite numbers oldest first, or the same query-and-column form (all rows in order). NULL is an error. Fewer than two points draws no line.
 - `bar_chart`: `id`, optional `label`, `horizontal`, `format`, and either `bars` (objects with `name` and numeric `value`), or stacked `labels` and `series` as for a line chart, or `from` with `query`, `name` and `value` column names for single bars, or `query`, `label` and `series` for stacked bars. Stacked values must be nonnegative; forms cannot be mixed.
-- `donut_chart`: `id`, optional `label` and `format`, and either `slices` (objects with `name` and nonnegative numeric `value`) or `from` with `query`, `name` and `value` column names. At most 8 slices. Empty or zero-total charts show "No figures"; the legend gives each figure and its share.
+- `donut_chart`: `id`, optional `label` and `format`, and either `slices` (objects with `name` and nonnegative numeric `value`) or `from` with `query`, `name` and `value` column names. The legend gives each share.
 - `line_chart`: `id`, optional `label` and `format`, and either `labels` plus `series` (objects with `name` and numeric `values`), or `from` with `query`, `label` and `series` (objects with `name` and `column`). A series name is fixed text, not taken from a query.
 - `table`: `id`, `columns` (objects with `id`, `title`, optional `kind`, `width`, `format`), and either `rows` or `from: {"query":"name"}`. Written rows are objects keyed by column id, or arrays of cells in column order. Each column id must occur in the query result. Optional `search` and `sort` are true or false; `sort` lets the reader press a header to sort, so order the first view in SQL. `filters` and `totals` are lists of column ids; a total needs `kind: "number"`. `group` is one column id. A column kind is `text` or `number`.
+  `pick` is what it shows while a bar of a `bar_chart` in the same list of parts is pressed: `"pick":{"chart":"days","query":"models_by_day","key":"bar","columns":[{"id":"name","title":"Model"}]}`. `key` is the text column naming the bar, at most 64. Written `rows` take `"rows":{"Thu 24":[["Opus"]]}`, not `query` and `key`. `check` and `fill` take it; `put` and `--page` refuse it until the apps show it.
 - `timeline`: `items` (objects with text `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
 - `diff`: `id`, optional `path`, `old`, `new`. `graph`: `id`, `nodes` (each `id`, `title`, optional `subtitle`) and `edges` (each `from`, `to`, optional `label`); endpoints must name nodes. No positions.
 
-In Pages and full-screen, each chart and table has a titled panel; pages inside posts have none.
-A section of one table or unlabelled chart gives its heading to the panel; other headings and big numbers stay outside.
-Columns fit headings and cells without a width setting, sharing spare space equally between gaps.
+In Pages and full-screen, not in posts, each chart and table has a panel, titled by its label or, alone in a section, by the heading.
+Columns fit their contents; set no width.
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 
@@ -60,7 +60,7 @@ For spend, read `spend`, not `jobs`: it has one row per ended job or role run, a
 
 ## Every day, including empty days
 
-This counts jobs in each UTC day of a three-day range; change the two dates to choose a range.
+Jobs in each UTC day of a range; change the two dates.
 
 ```json
 {"v":1,"title":"Daily runs","queries":{"days":"WITH RECURSIVE days(day) AS (SELECT '2000-01-01' UNION ALL SELECT date(day, '+1 day') FROM days WHERE day < '2000-01-03') SELECT days.day, COUNT(jobs.key) AS runs FROM days LEFT JOIN jobs ON jobs.started_at >= unixepoch(days.day) * 1000 AND jobs.started_at < unixepoch(days.day, '+1 day') * 1000 GROUP BY days.day ORDER BY days.day"},"parts":[{"type":"table","id":"daily","columns":[{"id":"day","title":"UTC day"},{"id":"runs","title":"Runs","kind":"number"}],"from":{"query":"days"}}]}

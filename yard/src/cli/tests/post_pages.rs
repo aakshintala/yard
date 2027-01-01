@@ -46,6 +46,11 @@ fn a_refused_page_names_the_reason_and_writes_nothing() {
         ),
         (
             "flywheel",
+            r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"b","bars":[{"name":"a","value":1}]},{"type":"table","id":"t","columns":[{"id":"n","title":"N"}],"rows":[],"pick":{"chart":"b","columns":[{"id":"n","title":"N"}],"rows":{}}}]}"#,
+            "parts[1].pick: installed apps cannot show",
+        ),
+        (
+            "flywheel",
             &figures(&["SELECT 1 AS n", "SELECT hash AS n FROM tokens"], 0),
             "query q1",
         ),

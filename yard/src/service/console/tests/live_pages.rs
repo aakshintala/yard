@@ -168,6 +168,37 @@ fn a_failed_part_keeps_its_last_figures_their_time_and_the_failure() {
     assert_eq!(page["failures"]["parts[1]"], Value::Null, "it recovered");
 }
 
+/// A table whose bar rows fail shows no new rows beside old bar rows.
+#[test]
+fn a_table_whose_pick_fails_keeps_its_last_rows_and_pick_together() {
+    let world = world("pages-pick", Duration::from_secs(5));
+    let id = ticket(&world.store, "open", &[]).id;
+    // Its key is a number, so not text, once the ticket is closed.
+    let by_bar = "SELECT CASE state WHEN 'closed' THEN 1 ELSE 'a' END AS bar, 5 AS n FROM tickets";
+    let page = json!({ "v": 1, "title": "T",
+        "queries": { "all": "SELECT count(*) AS n FROM tickets WHERE state != 'closed'", "by_bar": by_bar },
+        "parts": [
+            { "type": "bar_chart", "id": "b", "bars": [{ "name": "a", "value": 1 }] },
+            { "type": "table", "id": "t", "columns": [{ "id": "n", "title": "N" }],
+              "from": { "query": "all" }, "pick": { "chart": "b", "query": "by_bar", "key": "bar",
+              "columns": [{ "id": "n", "title": "N" }] } },
+        ] });
+    world
+        .store
+        .put_live_page("cost", &page.to_string(), ROLE)
+        .unwrap();
+    settled(&world, "cost");
+    world.store.close_ticket(id).unwrap();
+    world.clock.advance(Duration::from_secs(60));
+    read(&world, "cost");
+    let page = settled(&world, "cost");
+    let failure = &page["failures"]["parts[1]"];
+    assert_eq!(failure["error"], "pick key must be text");
+    let table = &page["page"]["parts"][1];
+    assert_eq!(table["rows"], json!([{ "n": 1 }]));
+    assert_eq!(table["pick"]["rows"], json!({ "a": [{ "n": 5 }] }));
+}
+
 #[test]
 fn a_page_over_512_kib_keeps_its_last_figures_and_all_pages_keep_to_8_mib() {
     let world = world("pages-memory", Duration::from_secs(5));

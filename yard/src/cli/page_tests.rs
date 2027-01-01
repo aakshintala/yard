@@ -99,6 +99,10 @@ fn a_named_page_changes_only_for_its_own_role_and_only_to_a_checked_page() {
         "invalid.json",
         r#"{"v":1,"title":"Spend","parts":[{"type":"no_such_part"}]}"#,
     );
+    let with_pick = file(
+        "pick.json",
+        r#"{"v":1,"title":"T","parts":[{"type":"bar_chart","id":"b","bars":[{"name":"a","value":1}]},{"type":"table","id":"t","columns":[{"id":"n","title":"N"}],"rows":[],"pick":{"chart":"b","columns":[{"id":"n","title":"N"}],"rows":{}}}]}"#,
+    );
     let clock = Arc::new(FakeClock::new(Timestamp(1)));
     let mut store = Store::in_memory(clock.clone()).unwrap();
     let config = Config::parse(&crate::config::testing::full("yard.db"), Path::new("")).unwrap();
@@ -121,6 +125,10 @@ fn a_named_page_changes_only_for_its_own_role_and_only_to_a_checked_page() {
     }
     let refused = error("surveyor", &["put", "spend", &invalid]);
     assert!(refused.contains("parts[0]"), "{refused}");
+    // Installed apps would refuse the page, yet it can be checked.
+    let refused = error("surveyor", &["put", "spend", &with_pick]);
+    assert!(refused.contains("parts[1].pick"), "{refused}");
+    page_as(&store, "surveyor", &["check", &with_pick]).unwrap();
     let refused = error("surveyor", &["put", "Not a name", &second]);
     assert!(refused.contains("page name"), "{refused}");
     let kept = page_as(&store, "flywheel", &["list"]).unwrap().value;

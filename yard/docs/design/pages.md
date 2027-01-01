@@ -26,6 +26,7 @@ The app draws that line, not the page.
 
 A page cannot approve, answer, send or change anything.
 Presses do what the app has built in: search, sort, filter, fold, and open a thread or a ticket.
+One more is agreed and not yet in the app: a press on a bar shows that bar's rows in the tables that follow its chart ("A table that follows a chart").
 
 One more is built in: **Ask about this**, on every part.
 It puts the part's name in a message box for the owner to finish and send.
@@ -97,6 +98,9 @@ The pages were not drawn.
 It returns filled JSON without storing the page (a post stores one: "A page on a post"), with `filled_at` in epoch milliseconds and an `errors` map for failed queries.
 Each part fed by a failed query, missing column, missing stat row, wrong type or excessive figure count carries an error instead of its figures; other parts still fill.
 Empty charts, tables and timelines are valid, and NULL is an empty table cell but an error in a chart.
+A table's `pick` is filled with the table: its query's rows are grouped by the text column `key`, in the query's order, with cells typed as the table's are.
+When that query fails, a column is missing, a key is not text or there are more than 64 names, the whole table part fails, so an open page keeps its last rows and its last `pick` together.
+A filled `pick` has `chart`, `columns` and `rows` only; a table without one is filled without the key, not even as null.
 The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
 All results together are limited to 512 KiB.
@@ -112,7 +116,7 @@ It points to `briefs/spend-page.md`, which holds the whole spend dashboard ready
   The row is written in the post's transaction and never changed: later figures, and an edit of the post's text, leave it as it was.
   Every string in it passes the redactor first, as a post's text does.
 - Filling comes before that transaction and holds no write lock, so a slow query delays only its own post.
-- The post is refused, naming the reason, with nothing written, when the check fails, when any query or part fails to fill, when the filled page is over 512 KiB as JSON, when the writer is a lane or not a configured role, or when the post is neither a message nor a question.
+- The post is refused, naming the reason, with nothing written, when the check fails, when any query or part fails to fill, when the filled page is over 512 KiB as JSON, when a table has a `pick` ("A table that follows a chart"), when the writer is a lane or not a configured role, or when the post is neither a message nor a question.
   `yard page fill` still returns a page whose parts failed, each with its error, so a role can see what to mend.
 - `yard read` shows the plain form after the post's text, under `Page:`, and as `page_text` in its JSON.
   A notification has it after the post's words, inside the same size limit.
@@ -147,7 +151,7 @@ Built (t-3345): a role keeps the definition of a live page under a name.
 
 A name belongs to one role in the whole store, so two roles cannot keep pages with the same name.
 It is lowercase letters, digits and `-`, starts with a letter, and has at most 64 characters.
-Another role's name, a lane and an invalid page are refused, and the page kept before stays as it was.
+Another role's name, a lane, an invalid page and a page with a `pick` ("A table that follows a chart") are refused, and the page kept before stays as it was.
 Keeping a page runs none of its queries and stores no figures.
 Replacing a page keeps the time it was added and adds one to its revision.
 A page whose role is no longer configured stays until admin removes it.
@@ -467,7 +471,7 @@ Stacked values must be nonnegative; each series has one value per label.
 Stacked bars show a legend and an accessible description of their figures.
 The existing single-bar form is unchanged.
 
-Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, 64 chart points or bars, 64 points per stat trend, eight chart series, eight donut slices, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string.
+Limits: 512 KiB per file, 256 parts, eight levels of parts, ten queries, 2,000 table rows, 16 table columns, a pick's 64 names and 2,000 rows over all of them, 64 chart points or bars, 64 points per stat trend, eight chart series, eight donut slices, eight stats, 40 timeline items, 12 graph nodes, 18 graph edges, and 16 KiB per string.
 Numbers must be finite; donut slice values must also be nonnegative.
 A donut has `id`, optional `label` and `format`, and either `slices` (objects with `name` and `value`) or `from` with `query`, `name` and `value` columns.
 Empty slices are allowed.
@@ -478,3 +482,31 @@ Validation does not run queries.
 Invalid input is refused with locations and reasons.
 Configured roles, the owner and admin may check; a lane may not.
 These limits supersede the earlier prototype guide's limits.
+
+### A table that follows a chart
+
+Built in `yardd`: the check and the filling.
+Not built: the app's own check and the drawing.
+
+A table may have a `pick`, which says what it shows while a bar of a chart is pressed.
+This table reads its rows for each bar from a query:
+
+```json
+{"type":"table","id":"models","columns":[{"id":"name","title":"Model"}],"from":{"query":"models"},"pick":{"chart":"days","query":"models_by_day","key":"bar","columns":[{"id":"name","title":"Model"},{"id":"usd","title":"Spend","kind":"number","format":"money"}]}}
+```
+
+Written, and in every filled page, `pick` holds the rows by the bar's name: `"pick":{"chart":"days","columns":[...],"rows":{"Thu 24":[{"name":"Opus","usd":12.5}]}}`.
+
+- `chart` is the id of a `bar_chart`, single or stacked, in the same list of parts as the table, before or after it.
+  Several tables may follow one chart; a table follows one.
+- `columns` are the table's columns while a bar is pressed, by the rules of a table's own.
+  They may differ from the table's; the same id in both means the same column.
+- A `pick` has either `query` and `key`, in a table filled with `from`, or `rows`, in a table with written `rows`.
+- Each row is an array or an object, as in a table.
+  A name no bar has is allowed and never shown.
+- The plain form shows the table with no bar pressed; before filling, it also names the pick's query.
+
+`yard page put` and `yard post --page` refuse a page with a `pick`.
+An installed app refuses a whole page that holds a key it does not know, and no request says which app is asking, so such a page would show nothing.
+The refusal goes once the apps that know `pick` are out.
+Before it does, the redactor must also cover a pick's bar names: they are keys, and it changes values only.
