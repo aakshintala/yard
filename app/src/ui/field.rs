@@ -79,10 +79,10 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
 pub(crate) fn change_address(st: &mut State) {
     st.attempt += 1;
     let kept = st.kept().unwrap_or_default();
-    super::reset(st, Screen::Field(Field::new(kept)));
+    super::push(st, Screen::Field(Field::new(kept)));
 }
 
-pub(crate) fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
+pub(crate) fn view(field: &Field, k: &Kit, back: bool, _device: &Device) -> El {
     let input = TextInput::new(&field.edit)
         .selection_color(crate::ui::theme::selection(k))
         .placeholder("yard.example.ts.net")
@@ -142,4 +142,5 @@ pub(crate) fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El 
         .padding(24.0)
         .center()
         .child(page)
+        .children(back.then(|| super::icons::back(k).pin(Some(16.0), Some(16.0), None, None)))
 }

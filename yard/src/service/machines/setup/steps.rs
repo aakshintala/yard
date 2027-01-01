@@ -10,7 +10,7 @@
 //! failures are counted across a restart. The count starts again after a stop.
 
 use super::join::{Reach, Tool};
-use super::{MADE, SETUP_OP, STOPPED_AT, SetupError, millis, random_key, stop};
+use super::{MADE, SETUP_OP, STOPPED_AT, SetupError, WAKE_CHECK, millis, random_key, stop};
 use serde_json::Value;
 
 use crate::ports::network::PrivateNetwork;
@@ -64,7 +64,7 @@ pub(super) const STILL_RUNNING: i64 = 75;
 const TRIES: usize = 3;
 pub(super) const CHECK_SECS: u64 = 60;
 pub(super) const ACTION_SECS: u64 = 600;
-/// The most of an error line that is kept.
+/// Maximum characters kept from each of the last error lines.
 const LINE_CHARS: usize = 300;
 /// How long the machine waits, up and paid for, for the person to sign in.
 const SIGN_IN_MILLIS: i64 = 60 * 60 * 1000;
@@ -263,12 +263,22 @@ impl Host<'_> {
         let held: Vec<String> = secret.into_iter().map(String::from).collect();
         match self.redactor.redact_with(output, &held) {
             Ok(clean) => {
-                let last = clean.lines().rev().find(|line| !line.trim().is_empty());
-                last.unwrap_or("it said nothing")
-                    .trim()
-                    .chars()
-                    .take(LINE_CHARS)
-                    .collect()
+                let lines: Vec<_> = clean
+                    .lines()
+                    .rev()
+                    .filter(|line| !line.trim().is_empty())
+                    .take(20)
+                    .collect();
+                if lines.is_empty() {
+                    "it said nothing".into()
+                } else {
+                    lines
+                        .into_iter()
+                        .rev()
+                        .map(|line| line.trim().chars().take(LINE_CHARS).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }
             }
             Err(_) => "its output could not be cleaned, so it is not shown".into(),
         }
@@ -405,9 +415,10 @@ fn through(
         }
         return Ok(Outcome::NotUp(state));
     }
+    let wake_check = row.setup_step.as_deref() == Some(WAKE_CHECK);
     let first = match row.setup_step.as_deref() {
-        // Nothing is left to set up.
-        None => STEPS.len(),
+        // Nothing is left to set up, or only a finished host's wake checks remain.
+        None | Some(WAKE_CHECK) => STEPS.len(),
         Some(MADE) => 0,
         // A saved step from a newer version or damaged record is not proof
         // that the steps this version knows have passed.
@@ -422,12 +433,15 @@ fn through(
     let mut todo: Vec<Step> = STEPS[..first]
         .iter()
         .copied()
-        .filter(|step| matches!(step, Step::Network | Step::Token))
         .filter(|step| {
-            woken
-                || open
-                    .as_ref()
-                    .is_some_and(|(_, name, _)| *name == op_of(*step))
+            (*step == Step::Toolchain
+                && (wake_check || row.setup_step.as_deref() == Some(Step::Toolchain.name())))
+                || (matches!(step, Step::Network | Step::Token)
+                    && (wake_check
+                        || woken
+                        || open
+                            .as_ref()
+                            .is_some_and(|(_, name, _)| *name == op_of(*step))))
         })
         .collect();
     let again = todo.len();
@@ -471,13 +485,39 @@ fn through(
         }
         if before.code != 0 {
             // One row may be open for a machine, so another step's gives way.
-            if let Some((op, ..)) = open.take() {
-                store.answer_machine_op(op, "dropped", millis(now))?;
+            if let Some((op, open_name, _)) = open.take() {
+                let answer = if step == Step::Toolchain && open_name == op_of(Step::Logins) {
+                    "toolchain changed"
+                } else {
+                    "dropped"
+                };
+                store.answer_machine_op(op, answer, millis(now))?;
             }
             let (op, since) = match mine {
                 Some((op, _, since)) => (op, since),
                 None => {
-                    let since = millis(now);
+                    // A changed toolchain must not grant a fresh hour to sign in.
+                    let since = if step == Step::Logins {
+                        ops.iter()
+                            .rev()
+                            .take_while(|op| {
+                                op.operation != "stop"
+                                    && !(op.operation == name
+                                        && matches!(
+                                            op.answer.as_deref(),
+                                            Some("passed" | "dropped")
+                                        ))
+                            })
+                            .filter(|op| {
+                                op.operation == name
+                                    && op.answer.as_deref() == Some("toolchain changed")
+                            })
+                            .map(|op| op.sent_at)
+                            .min()
+                            .unwrap_or_else(|| millis(now))
+                    } else {
+                        millis(now)
+                    };
                     let op = store.begin_machine_op(id, &name, &random_key()?, since)?;
                     (op, since)
                 }
@@ -485,12 +525,18 @@ fn through(
             mine = Some((op, name.clone(), since));
             if step == Step::Logins {
                 let words = format!(
-                    "{}. Open a terminal with `{}`, become yard-lane with `sudo -iu yard-lane`, \
-                     and sign in to: {}.",
-                    before.line,
+                    "Terminal: `{}`.\nSign in to: {}.\nBecome yard-lane with `sudo -iu yard-lane`. {}.",
                     inputs.terminal,
                     listed(inputs.tools),
+                    before.line,
                 );
+                let words = if inputs.tools.iter().any(|tool| tool.name == "fiber") {
+                    format!(
+                        "{words} Fiber needs its provider extensions installed and a running hub: as yard-lane run `fiber hub install` before signing in."
+                    )
+                } else {
+                    words
+                };
                 let words = match inputs.tools.iter().any(|tool| tool.status.is_none()) {
                     true => format!(
                         "{words} When you have signed in to those yard cannot check, \
@@ -580,6 +626,26 @@ fn through(
             Ok(true)
         })?;
         if !recorded {
+            return Err(SetupError::InvalidIntent);
+        }
+    }
+    if wake_check {
+        let cleared = store.atomically(|| {
+            let Some(mut current) = store.rented_machine(id)? else {
+                return Ok::<_, StoreError>(false);
+            };
+            if current.wanted != UP
+                || current.leaving_step.is_some()
+                || current.gone
+                || current.setup_step.as_deref() != Some(WAKE_CHECK)
+            {
+                return Ok(false);
+            }
+            current.setup_step = None;
+            store.update_rented_machine(&current)?;
+            Ok(true)
+        })?;
+        if !cleared {
             return Err(SetupError::InvalidIntent);
         }
     }

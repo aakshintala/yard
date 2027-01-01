@@ -51,6 +51,7 @@ A disconnected remote running session says `unknown`.
 Pending sends remain pending; an unresolved in-flight send says `uncertain`, not delivered.
 Host startup holds are independent, with the host-specific resume command as remedy.
 System and status expose `role_members`, `role_hold`, `role_readiness` and the runtime host `last_seen` acknowledgement.
+Status also gives each host `claude_sign_in`: `{made, days}` of the sign-in its roles share, or null.
 Historical projection `last_seen` is null when no heartbeat is available; connectivity never proves harness readiness.
 `yard doctor --role <role> --host <host>` reports runtime connectivity/holds and configured account labels, explicitly marking unverified readiness unknown.
 
@@ -127,6 +128,7 @@ The `[role.target]` boundary is opt-in; when absent, the local runner and shared
   yardd asks only when a check is due, and records nothing when the runner cannot be asked.
 - A target runner answers `tool` for its route's key.
   `JobRunner::target_tool(key, harness, program)` returns none for a local job; for a placed one it returns the route's host, account and policy digest with the runner's `ToolReport` (installed, login, and `version`: the first line of `--version`, absent when it cannot be read).
+  For Claude Code the report also has `sign_in_made`, the day the sign-in the machine's roles share was made, when there is one; the token is never in it (role-machines.md section 4).
   A failure to ask is an error, never a fallback to yardd's own tools.
   Activation start holds on it, and on `login_unread`: the tool has a login status command that could not start or did not finish.
   A tool with no such command reports neither.

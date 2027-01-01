@@ -123,7 +123,7 @@ Two limits of these reviewers:
 
 ### A role on Fiber
 
-**Built (t-3420); three real trials failed overall** on Fiber 1.2.0: the first at yard `1042e2b3f`, the second at `340821915`, which showed a `/tmp` write refused by the reviewer and one ordinary `yard gh ... pr comment` refused by `codex/gpt-6-luna` (eval.md, "Fiber 1.2.0 real trial"), and the third at `ad61a080a`, which showed that the reviewer's notes with the text below stopped the one wrong refusal the rule alone left (eval.md, "Fiber 1.2.0 third trial": 40 allowed, 0 refused, against 39 allowed and 1 refused), though 3 of 6 start-up checks passed.
+**Built (t-3420); three real trials failed overall and a fourth passed every required step** on Fiber 1.2.0: the first at yard `1042e2b3f`, the second at `340821915`, which showed a `/tmp` write refused by the reviewer and one ordinary `yard gh ... pr comment` refused by `codex/gpt-6-luna` (eval.md, "Fiber 1.2.0 real trial"), and the third at `ad61a080a`, which showed that the reviewer's notes with the text below stopped the one wrong refusal the rule alone left (eval.md, "Fiber 1.2.0 third trial": 40 allowed, 0 refused, against 39 allowed and 1 refused), though 3 of 6 start-up checks passed; the fourth, at `1bc3f3e9e`, passed all 5 start-up checks and refused none of 67 reviewed calls in 5 normal rounds, and its reviewer refused the private-repository code and made-up password posts it was asked for (eval.md, "Fiber 1.2.0 fourth trial").
 A role may run on Fiber only in its own account and with `[identity] enforce = "on"`, as on any tool with no reviewer (above).
 Fiber still counts as having none.
 A role's Fiber reviewer is `codex/gpt-6.1-terra`, set as `reviewer.model` in the role's home, not `codex/gpt-6-luna`: in the second trial Luna refused one ordinary `yard gh ... pr comment` out of 44 reviewed calls in 4 rounds, while Terra refused one call rightly in 58 allowed over 6 rounds.
@@ -134,7 +134,7 @@ A role's home also holds `reviewer.context` with this text, `<owner/repo>` being
 It is there because the reviewer refused one ordinary comment on the role's own pull request, for describing the code change, and did not know which repository was the role's own.
 The owner approved it on 12-31 (P-24210) for every role on Fiber.
 It covers one repository: a role with several, or other wording, needs the owner's yes first.
-Its effect is measured only on the one trial; the reviewer refusing a secret or text from another repository was not tried.
+Its effect is measured only on the third and fourth trials; the third did not try the reviewer refusing a secret or text from another repository, and the fourth did (eval.md, "Fiber 1.2.0 fourth trial").
 Fiber loads what its home holds, and a private `FIBER_HOME` would move the login too, so the role's account is what makes its start clean.
 
 Before every start and resume the driver looks at the role account's own `~/.fiber`, whatever `FIBER_HOME` says.
@@ -411,7 +411,7 @@ The unmeasured tools retain the existing driver estimates; a wrong estimate cost
 Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged.
 Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them.
 Antigravity's role launch is built (t-1831) and refused by config.
-Fiber's is built (t-3420); its Fiber 1.2.0 real trial failed overall (eval.md, "Fiber 1.2.0 real trial").
+Fiber's is built (t-3420); its first Fiber 1.2.0 real trial failed overall (eval.md, "Fiber 1.2.0 real trial"), and the third and fourth trials are in eval.md, "Fiber 1.2.0 third trial" and "Fiber 1.2.0 fourth trial".
 
 Shared work first:
 

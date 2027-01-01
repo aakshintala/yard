@@ -20,6 +20,7 @@ fn first_launch_shows_the_field() {
         let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), size);
         assert!(has(&rt, "address") && has(&rt, "connect"));
         assert!(!has(&rt, "home"));
+        assert!(!has(&rt, "back"), "first launch has nowhere to return");
         compare(&mut rt, name);
     }
 }
@@ -126,6 +127,12 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     assert!(texts(&rt).contains(&format!("Could not reach Yard at {KEPT}")));
     assert!(has(&rt, "try-again") && has(&rt, "change-address"));
     compare(&mut rt, "home-failed-phone");
+    tap(&mut rt, "change-address");
+    assert!(has(&rt, "back"), "the failed Home can be returned to");
+    type_address(&mut rt, "other.example.ts.net");
+    tap(&mut rt, "back");
+    assert!(has(&rt, "change-address"), "back returns to failed Home");
+    assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
 
     // Hold the button's nav answer until after the tap, so a timed retry cannot make the failed
     // view disappear before it and Loading proves the press started a read.
@@ -137,6 +144,37 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     fake.release_reads();
     until(&mut rt, home_settled);
     assert!(has(&rt, "channel-general"));
+}
+
+#[test]
+fn changing_address_from_settings_can_be_cancelled() {
+    let fake = Arc::new(Fake::console());
+    for (size, gear, drawing) in [
+        (PHONE, "home-settings", "field-change-phone"),
+        (MAC, "side-settings", "field-change-mac"),
+    ] {
+        let mut rt = runtime(&fake, kept(KEPT), size);
+        rt.update(|st, _| ui::home::refresh(st));
+        until(&mut rt, home_settled);
+        tap(&mut rt, gear);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), ui::Screen::Settings(s) if s.read.is_some()),
+        );
+        tap(&mut rt, "settings-address");
+        assert!(has(&rt, "back"), "Settings can be returned to");
+        compare(&mut rt, drawing);
+        type_address(&mut rt, "other.example.ts.net");
+        if size == PHONE {
+            tap(&mut rt, "back");
+        } else {
+            press(&mut rt, Key::Escape);
+        }
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "settings-address"), "back returns to Settings");
+        assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
+    }
 }
 
 #[test]

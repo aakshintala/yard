@@ -1078,6 +1078,9 @@ pub struct LiveJobRunner {
     /// would inherit.
     #[cfg(test)]
     parent_env: Vec<(String, String)>,
+    /// The Claude sign-in a target machine's roles share, as it was when
+    /// this runner was made; its supervisors pass it to Claude Code alone.
+    sign_in: Option<String>,
     /// The worker's own environment as a test gives it, for the bare
     /// `check_env` entries of a model job; [`process_env`] outside a test.
     own_env: fn(&str) -> Option<OsString>,

@@ -388,7 +388,7 @@ fn a_third_failure_stops_the_machine_and_says_why_without_the_token() {
     let Outcome::Stopped { why, stopped: true } = step(&store, &fake, id).unwrap() else {
         panic!("not stopped");
     };
-    assert!(why.starts_with("setup stopped at step binary: no build for"));
+    assert!(why.starts_with("setup stopped at step binary: first line\nno build for"));
     assert_eq!(fake.commands().len(), sent);
     assert_eq!(counted(&store, id), 100_000);
 
@@ -420,6 +420,38 @@ fn a_third_failure_stops_the_machine_and_says_why_without_the_token() {
         step(&store, &fake, id).unwrap(),
         Outcome::Failed { step: Step::Binary, line } if line == "no space"
     ));
+}
+
+#[test]
+fn failed_steps_show_earlier_lines_without_secrets() {
+    let (store, fake, id, _) = made();
+    let secret = "this-is-a-known-secret-value";
+    let redactor = Redactor::new(vec![secret.into()], Box::new(|_| false), None, Vec::new());
+    let network = network::fake::Fake::default();
+    let inputs = inputs(&network, &|_, _| Ok(TOKEN.to_string()));
+    fake.answer_runs(|_| Ok(exited(0, "connected connected timed-out")));
+    let output = format!(
+        "discarded one\ndiscarded two\n{secret}\n{}\nlast error",
+        (4..=21)
+            .map(|n| format!("cause {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    for attempt in 0..3 {
+        exits(&fake, 1, "missing user");
+        exits(&fake, 1, &output);
+        exits(&fake, 1, "still missing");
+        let outcome = prepare(&store, &fake, id, 1100 + attempt, &inputs, &redactor).unwrap();
+        let text = match outcome {
+            Outcome::Failed { line, .. } => line,
+            Outcome::Stopped { why, .. } => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(text.contains("cause 4"), "{text}");
+        assert!(!text.contains("discarded two"), "{text}");
+        assert!(text.contains("last error"), "{text}");
+        assert!(!text.contains(secret), "{text}");
+    }
 }
 
 #[test]

@@ -771,7 +771,7 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    To replace a key, make a new one, install it over the old file the same way, and then end the old one on the service's page.
    A new boat.dev key may not be allowed to delete a machine an older key made: yard then says so, and you delete that machine on boat.dev's dashboard.
 
-6. The toolchain script, if your repos' checks need more than a plain Ubuntu machine has: compilers, test tools, a database. Write it as `/etc/yard/rented-toolchain.sh`, beside `yard.toml`. Setup runs it on the machine as root, for at most an hour, and runs it again when its text changes, so it must be safe to run twice. It starts with a `#!` line and installs programs where every user finds them, such as `/usr/local/bin`. It is kept on the machine, so put no secret in it. It is also a good place to install the model tools. For a repo that needs `make` and a C compiler:
+6. The toolchain script, if your repos' checks need more than a plain Ubuntu machine has: compilers, test tools, a database. Write it as `/etc/yard/rented-toolchain.sh`, beside `yard.toml`. Setup runs it on the machine as root, for at most an hour, and runs it again when its text changes, so it must be safe to run twice. After setup finishes, a changed script runs at the machine's next start for work before it takes jobs; a wake only to keep the disk does not run it. It starts with a `#!` line and installs programs where every user finds them, such as `/usr/local/bin`. It is kept on the machine, so put no secret in it. It is also a good place to install the model tools. For a repo that needs `make` and a C compiler:
 
    ```sh
    #!/bin/sh
@@ -819,6 +819,7 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
 
    | Line | When it fails |
    |---|---|
+   | `[client] url for rented hosts` | Set `[client] url` to the network API address the rented host can reach |
    | `[rentals.boat] key`, `[network] key` | The file is missing, or others than `yard` can read it: install it again as in steps 4 and 5 |
    | `[rentals.boat] answers`, `[network] answers` | The service did not answer, or refused the key: it has expired, or lacks a scope |
    | `worker_lease_secs within [rentals.boat]'s longest deadline` | Set `worker_lease_secs` to the number it gives, or less |
@@ -838,15 +839,16 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    Choose `Yes, rent it`.
    Yard then makes the machine and sets it up; `yardcmd host list` shows the machine's state.
    Setup takes a while, mostly to clone your repos and run your script.
-   A step that fails three times stops the machine, and yard tells you the step and its last error line.
+   A step that fails three times stops the machine, and yard tells you the step and puts its last 20 error lines, redacted and limited in length, under Show the detail.
    Put that right and run `yardcmd host rent rented-1` again: it goes on where it stopped and asks nothing new.
 
 9. The model tools. When all else is done, yard tells you in the console that the machine waits for you to sign in, and gives the command that opens a terminal on it, `boat ssh <id>`. You have an hour. After that yard stops the machine, and `yardcmd host rent rented-1` starts it again with a new hour.
    1. On the computer of step 5, run that command.
    2. Become the user the jobs run as: `sudo -iu yard-lane`.
    3. Install each model tool your config has a `[harness.<name>]` table for, unless your script did. Follow the tool's own install page, and check that the program is in `~/.local/bin`, `~/.cargo/bin` or `/usr/local/bin`: nothing else is looked in.
-   4. Sign in to each, with the tool's own command, as section 4 does for `yardd`'s host. Yard never copies a sign-in from another machine.
-   5. If yard's message names a tool it cannot check, run `touch ~/.yard-signed-in` once you have signed in to it.
+   4. If Fiber is configured, its provider extensions must be installed and its hub running before sign-in: from the `yard-lane` shell, install the provider extensions you need and run `fiber hub install` (see also “A role's Fiber” below). The Fiber installer normally adds its extensions. Linger keeps the hub running after you leave.
+   5. Sign in to each, with the tool's own command, as section 4 does for `yardd`'s host. Yard never copies a sign-in from another machine.
+   6. If yard's message names a tool it cannot check, run `touch ~/.yard-signed-in` once you have signed in to it.
 
    Yard notices by itself, makes its last checks and tells you the host is set up.
    `yardcmd host list` then says `connected`, and the host takes tickets from then on, and none before.
@@ -1227,7 +1229,8 @@ With `--confirm` it does these in order, on Linux or macOS:
 5. It adds `[roles.<name>.machines.<host>]` to the role's file on `yardd`'s machine, runs `yard config check`, then `yard config reload`.
    If either fails, it puts the old file back, and has `yardd` read it again if the reload was what failed.
 
-It signs in to nothing and does not place the role: it names each missing sign-in, and its threads stay where they are.
+If the machine's roles share a Claude sign-in (the next section), the role gets it before its runner starts.
+It signs in to nothing else and does not place the role: it names each missing sign-in, and its threads stay where they are.
 
 If it stops part way, set right what it names and run the same command again.
 It keeps what is finished and does the rest.
@@ -1244,6 +1247,34 @@ It refuses, before it changes anything, and names the section of this guide that
 - a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
 - a second machine that does not meet "Before you start".
 
+### Signing the roles in to Claude
+
+One Claude sign-in serves every role on the machine, those added later included.
+Make it as the owner, on any machine where you are signed in to Claude, then give it to `<host>` the same day, from `yard/` on `yardd`'s machine:
+
+```sh
+claude setup-token
+python3 deploy/role-machine.py sign-in <host>
+```
+
+The first prints a token that works for a year.
+The second asks for it without showing it, and writes it to `~/.config/yard/harness.env` in each role account there.
+Keep no other copy, and make a separate token for each machine.
+`--ssh`, `--policy` and `--config` are as for `add`.
+
+- Sessions use it from their next start; nothing is restarted, and a running session keeps the token it has.
+- An account that had its own Claude sign-in uses this one from then on.
+- To replace the token, run both commands again.
+  `check` and `yard doctor` show its age, counted from the day you ran `sign-in`, and the chief is told once when 30 days are left.
+- If it names a role that did not get it, set that right and run the second command again with the same token, or a new one if you no longer have it.
+- Other tools renew their own sign-in file, so each of those is signed in once in each role's account, as `add` and `check` say.
+
+To cut a lost or retired machine off, its token must stop working at Claude; a new token for the other machines is not needed, since each has its own.
+Claude Code's own documentation (code.claude.com/docs/en/authentication, read 2027-01-01) gives no way to revoke one token made with `claude setup-token`, and the command has none.
+Others report a list of authorization tokens in the settings on claude.ai where one can be deleted, and disagree on whether a deleted token stops working: UNVERIFIED.
+So do not count on it: ask Anthropic's support to revoke the token, and treat it as working until its year is over.
+On a machine you still have, remove its roles (below), then delete the copy kept for later roles: `sudo rm /etc/yard/role-machine/claude-sign-in`, or on a Mac `sudo rm /Library/Yard/config/role-machine/claude-sign-in`.
+
 ### Checking the role
 
 When a role will not start there, or after you change anything by hand, run this from `yard/` on `yardd`'s machine:
@@ -1253,7 +1284,7 @@ python3 deploy/role-machine.py check <host> --role <name>
 ```
 
 It changes nothing on either machine.
-Without `--role` it checks every role that has a mapping for the host.
+Without `--role` it checks every role that has a mapping for the host, and the age of the Claude sign-in they share.
 `--ssh`, `--policy` and `--config` are as for `add`.
 It prints one line for each thing the role needs: `ok`, or `FAIL` with what is wrong and the command or edit that fixes it.
 It exits 1 when any line is `FAIL`.

@@ -111,6 +111,8 @@ At first launch the app shows one field: the console's address.
   When its read fails it shows "Try again" and "Change address".
   A kept address is replaced only by one that passes.
   "Change address" is also at the foot of Settings.
+  From either place the address screen has Back, which returns to the screen it came from without changing the kept address.
+  At first launch, with no kept address, the address screen has no Back.
 
 - [app/sign-in.md](app/sign-in.md): Writes during an update · Sign-in · What each device does · The sign-in sheet · When the console moved · Enrol with a code · Add a device · On Linux · Install
 - [app/notifications.md](app/notifications.md): Notifications · Turning them on · Encrypted notifications

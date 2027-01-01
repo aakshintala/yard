@@ -28,6 +28,7 @@ pub(in crate::service::machines) struct Machine {
     pub(in crate::service::machines) worker_token: String,
     pub(in crate::service::machines) probe: String,
     pub(in crate::service::machines) signed_in: bool,
+    pub(in crate::service::machines) toolchain_hash: Option<String>,
     /// Long-running units retain their result until polled.
     pub(in crate::service::machines) units: BTreeMap<String, bool>,
     /// The answer to the command this many from now is lost.
@@ -70,6 +71,9 @@ impl Machine {
                         exited(1, "unit already exists")
                     } else {
                         self.act(words[1]);
+                        if words[1] == "toolchain" {
+                            self.toolchain_hash = Some(words[4].into());
+                        }
                         self.units.insert(words[1].into(), true);
                         exited(0, "")
                     }
@@ -89,6 +93,11 @@ impl Machine {
         } else if of("token") && words[0] == "check" {
             let held = actor::hash(&self.worker_token);
             exited(i64::from(!sent.stdin.contains(&held)), "")
+        } else if of("toolchain") && words[0] == "check" {
+            exited(
+                i64::from(self.toolchain_hash.as_deref() != Some(words[1])),
+                "toolchain missing",
+            )
         } else if of("logins") {
             exited(i64::from(!self.signed_in), "not signed in")
         } else if let Some(step) = steps.into_iter().find(|step| of(step)) {
@@ -132,8 +141,10 @@ struct Rig {
     said: RefCell<String>,
     /// The host serves only tools yard cannot check.
     unchecked_only: bool,
+    fiber: bool,
     connected: bool,
     slot: Result<(), String>,
+    toolchain: String,
 }
 
 type Pass =
@@ -159,8 +170,10 @@ impl Rig {
             minted: Cell::new(0),
             said: RefCell::default(),
             unchecked_only: false,
+            fiber: false,
             connected: true,
             slot: Ok(()),
+            toolchain: "#!/bin/sh\nexit 0\n".into(),
         }
     }
 
@@ -176,15 +189,21 @@ impl Rig {
             name: name.into(),
             status: status.map(String::from),
         };
-        let tools = [tool("claude", Some("claude auth status")), tool("pi", None)];
+        let mut tools = vec![tool("claude", Some("claude auth status")), tool("pi", None)];
+        if self.fiber {
+            tools.push(tool("fiber", Some("fiber status")));
+        }
+        if self.unchecked_only {
+            tools.remove(0);
+        }
         let connected = || self.connected;
         let slot = || self.slot.clone();
         let inputs = Inputs {
             connected: &connected,
             slot: &slot,
             repos: &repos,
-            toolchain: Some("#!/bin/sh\nexit 0\n"),
-            tools: &tools[usize::from(self.unchecked_only)..],
+            toolchain: Some(&self.toolchain),
+            tools: &tools,
             ..inputs(&self.network, &mint)
         };
         let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
@@ -408,6 +427,60 @@ fn an_hour_without_a_sign_in_stops_the_machine_and_a_start_gives_another() {
 }
 
 #[test]
+fn a_changed_toolchain_runs_again_while_waiting_for_sign_in() {
+    let mut rig = Rig::new();
+    rig.on.lock().unwrap().signed_in = false;
+    assert_eq!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::Running(Step::Clones)
+    );
+    assert_eq!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::Running(Step::Toolchain)
+    );
+    assert!(matches!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::SignIn { .. }
+    ));
+    assert!(matches!(
+        rig.pass(prepare, 1101).unwrap(),
+        Outcome::SignIn { .. }
+    ));
+    assert_eq!(rig.on.lock().unwrap().acted["toolchain"], 1);
+    rig.toolchain.push_str("# changed\n");
+    assert_eq!(
+        rig.pass(prepare, 1102).unwrap(),
+        Outcome::Running(Step::Toolchain)
+    );
+    assert!(matches!(
+        rig.pass(prepare, 1103).unwrap(),
+        Outcome::SignIn { .. }
+    ));
+    rig.on.lock().unwrap().signed_in = true;
+    assert_eq!(rig.pass(prepare, 1104).unwrap(), Outcome::Prepared);
+    assert_eq!(rig.on.lock().unwrap().acted["toolchain"], 2);
+
+    // Rerunning the script does not extend the original hour paid for sign-in.
+    let mut rig = Rig::new();
+    rig.on.lock().unwrap().signed_in = false;
+    rig.pass(prepare, 1100).unwrap();
+    rig.pass(prepare, 1100).unwrap();
+    assert!(matches!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::SignIn { .. }
+    ));
+    rig.toolchain.push_str("# changed\n");
+    assert_eq!(
+        rig.pass(prepare, 1100 + HOUR - 1).unwrap(),
+        Outcome::Running(Step::Toolchain)
+    );
+    assert!(matches!(
+        rig.pass(prepare, 1100 + HOUR).unwrap(),
+        Outcome::Stopped { .. }
+    ));
+}
+
+#[test]
 fn tools_yard_cannot_check_still_wait_for_the_person() {
     let mut rig = Rig::new();
     rig.unchecked_only = true;
@@ -418,6 +491,15 @@ fn tools_yard_cannot_check_still_wait_for_the_person() {
     let Outcome::SignIn { words } = rig.pass(prepare, 1100).unwrap() else {
         panic!("{}", rig.said.borrow());
     };
+    assert!(!words.contains("fiber hub install"), "{words}");
+    rig.fiber = true;
+    let Outcome::SignIn { words } = rig.pass(prepare, 1101).unwrap() else {
+        panic!("{}", rig.said.borrow());
+    };
+    assert!(
+        words.contains("provider extensions") && words.contains("fiber hub install"),
+        "{words}"
+    );
     assert!(words.contains("pi (yard cannot check this one)"), "{words}");
     assert!(words.contains("`touch ~/.yard-signed-in`"), "{words}");
 }

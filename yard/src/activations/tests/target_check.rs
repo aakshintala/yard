@@ -3,11 +3,12 @@
 
 use super::tool_check::Tool;
 use super::*;
+use crate::config::RoleMachine;
 use crate::ports::job_runner::TargetTool;
 use crate::worker::protocol::{TargetCheck, ToolReport};
 
-fn place_on(tool: &Tool, host: &str) {
-    tool.h.jobs.place_on(TargetTool {
+fn target(host: &str) -> TargetTool {
+    TargetTool {
         host: host.to_string(),
         account: "yard-role".to_string(),
         policy_digest: "a".repeat(64),
@@ -17,8 +18,28 @@ fn place_on(tool: &Tool, host: &str) {
             login_unread: false,
             version: Some("1.0".to_string()),
             home: None,
+            sign_in_made: None,
         },
-    });
+    }
+}
+
+fn place_on(tool: &Tool, host: &str) {
+    tool.h.jobs.place_on(target(host));
+}
+
+/// Yard's configuration gives the role an account on `host`.
+fn share_a_machine(tool: &mut Tool, host: &str) {
+    let machine = tool.h.config.hosts.values().next().unwrap().clone();
+    tool.h.config.hosts.insert(host.to_string(), machine);
+    let account = RoleMachine {
+        account: "yard-role".to_string(),
+        uid: 900,
+        runner: "/run/yard-role/runner.sock".into(),
+        policy_digest: "a".repeat(64),
+    };
+    let roles = tool.h.config.roles.as_mut().unwrap();
+    let role = roles.get_mut(ROLE).unwrap();
+    role.machines.insert(host.to_string(), account);
 }
 
 /// The role placed on `second`, with claude 1.0 there and one run queued.
@@ -198,4 +219,44 @@ fn a_machine_with_no_check_configured_holds_whatever_yardds_own_config_says() {
         .target_checks_say(ended(Some(report("1.0", "passed"))));
     Tool::starts(tool.h.tick(), &[id]);
     assert!(!tool.open("tool-check-unset:claude:1.0:second/yard-role"));
+}
+
+#[test]
+fn the_chief_is_told_once_for_each_sign_in_when_thirty_days_of_its_year_are_left() {
+    const DAY: u64 = 24 * 60 * 60;
+    let (mut tool, id) = placed();
+    share_a_machine(&mut tool, "second");
+    let reports = |made: &str| {
+        let mut target = target("second");
+        target.report.sign_in_made = Some(made.to_string());
+        tool.h.jobs.place_on(target);
+        holds(&tool, id);
+    };
+    let told = || {
+        let alerts = tool.alerts("chief");
+        let about = |text: &&String| text.contains("Claude sign-in on second");
+        alerts.iter().filter(about).cloned().collect::<Vec<_>>()
+    };
+
+    // The test's clock starts in 1970. A day to come is not believed.
+    reports("1970-01-01");
+    reports("1971-01-01");
+    tool.h.clock.advance(Duration::from_secs(334 * DAY));
+    tool.h.tick();
+    assert_eq!(told(), Vec::<String>::new());
+
+    tool.h.clock.advance(Duration::from_secs(DAY));
+    tool.h.tick();
+    tool.h.tick();
+    let [alert] = told().try_into().unwrap();
+    assert!(alert.contains("ends on 1971-01-01"), "{alert}");
+    assert!(tool.open("machine-sign-in:second:1970-01-01"));
+
+    // A new one ends the alert; an account still on the old one changes nothing.
+    reports("1970-12-02");
+    reports("1970-01-01");
+    assert!(!tool.open("machine-sign-in:second:1970-01-01"));
+    let kept = tool.h.store.machine_sign_in("second").unwrap().unwrap();
+    assert_eq!((&*kept.made, kept.days), ("1970-12-02", 0));
+    assert_eq!(told().len(), 1);
 }
