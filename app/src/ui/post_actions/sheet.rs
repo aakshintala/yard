@@ -59,9 +59,14 @@ pub(super) fn listed(st: &State, at: At) -> Option<(u64, bool, Option<u64>)> {
     })
 }
 
-/// Mark unread, or Mark read on a thread that is unread, where the menu is a list row's.
+/// Mark unread, or Mark read using the list row's or open thread's mark rule.
 pub(super) fn read_item(st: &State, at: At) -> Option<MenuItem> {
-    let (id, unread, post) = listed(st, at)?;
+    let (id, unread, post) = if at.entry || at.direct {
+        listed(st, at)?
+    } else {
+        let post = crate::ui::thread::menu::post_unread(st, at.thread)?;
+        (at.thread, post.is_some(), post)
+    };
     Some(match unread {
         true => MenuItem::new("Mark read")
             .key("menu-read")

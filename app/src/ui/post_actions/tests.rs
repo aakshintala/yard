@@ -676,6 +676,89 @@ fn on_the_iphone_a_table_cell_with_a_sentence_wraps_inside_the_screen() {
 }
 
 #[test]
+fn thread_post_menus_mark_the_whole_thread_unread() {
+    for (size, post) in [(PHONE, "acts-201"), (PHONE, "acts-202"), (WIDE, "acts-202")] {
+        let fake = Arc::new(Fake::console());
+        ordinary(&fake, 200, "Root", "Reply");
+        let mut rt = opened(&fake, size, 200);
+        if size == PHONE {
+            long_press(&mut rt, post);
+        } else {
+            let [x, y, w, h] = rect(&rt, post);
+            rt.secondary_down(x + w / 2.0, y + h / 2.0);
+            rt.secondary_up(x + w / 2.0, y + h / 2.0);
+            frames(&mut rt, 2);
+        }
+        assert!(has(&rt, "menu-unread"), "{post}: {:?}", keys(&rt));
+        if post == "acts-202" {
+            let drawing = if size == PHONE {
+                "phone-thread-post-unread-menu"
+            } else {
+                "mac-thread-post-unread-menu"
+            };
+            compare(&mut rt, drawing);
+        }
+        crate::ui_tests::tap(&mut rt, "menu-unread");
+        assert_eq!(
+            wrote(&mut rt, &fake, "/api/topics/200/unread"),
+            vec![(Method::Json, json!({}))]
+        );
+        until(&mut rt, |st| !matches!(st.top(), Screen::Thread(_)));
+    }
+}
+
+#[test]
+fn standing_conversation_post_menu_has_no_unread_action() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 90);
+    long_press(&mut rt, "acts-91");
+    assert!(
+        !has(&rt, "menu-unread") && !has(&rt, "menu-read"),
+        "{:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn post_menu_uses_later_marks_and_keeps_the_thread_on_refusal() {
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 200, "Root", "Reply");
+    let mut rt = opened(&fake, PHONE, 200);
+    long_press(&mut rt, "acts-202");
+    fake.answer_writes(500, r#"{"error":"no"}"#);
+    crate::ui_tests::tap(&mut rt, "menu-unread");
+    wrote(&mut rt, &fake, "/api/topics/200/unread");
+    until(&mut rt, |st| {
+        st.notice
+            .as_ref()
+            .is_some_and(|(line, _)| line == "Not sent: no")
+    });
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if !t.left)
+    ));
+    assert!(has(&rt, "acts-202"));
+
+    fake.answer_writes(200, "{}");
+    let body: Value = json!({"id":200,"title":"Code","state":"open",
+        "direct_role":"design", "direct_in": 90, "marked":true, "mark":8,
+        "posts":[{"id":201,"at":1796209800000_i64,"sender":"owner","kind":"note","text":"Root"},
+                 {"id":202,"at":1796209860000_i64,"sender":"design","kind":"reply","text":"Reply"}]});
+    fake.serve("/api/topics/200", body.to_string());
+    let landed = read(&mut rt, |st| st.ran);
+    rt.update(|st, _| crate::ui::thread::refresh(st, 200));
+    until(&mut rt, move |st| st.ran > landed);
+    long_press(&mut rt, "acts-202");
+    assert!(has(&rt, "menu-read"), "{:?}", keys(&rt));
+    crate::ui_tests::tap(&mut rt, "menu-read");
+    until(&mut rt, |_| {
+        writes(&fake, "/api/topics/200/seen")
+            .iter()
+            .any(|(_, b)| *b == json!({"post":202}))
+    });
+}
+
+#[test]
 fn on_the_iphone_a_long_press_shows_the_reaction_pill_above_the_menu() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 90);
@@ -733,15 +816,22 @@ fn on_the_iphone_a_long_press_shows_the_reaction_pill_above_the_menu() {
         menu_y >= pill_y + pill_h && menu_y + menu_h <= PHONE.1,
         "menu at {menu_y}"
     );
-    // A short root sits high with room under it, and the menu opens there. It is not the
-    // owner's, so the menu has no Edit row.
-    ordinary_by(&fake, 700, "coordinator", "Root", "Answer");
+    // A short root with room under it opens the menu there. More reply text leaves space for
+    // the extra unread row. The root is not the owner's, so it has no Edit.
+    ordinary_by(
+        &fake,
+        700,
+        "coordinator",
+        "Root",
+        "Answer\nSecond line\nThird line\nFourth line\nFifth line\nSixth line\nSeventh line\nEighth line\nNinth line\nTenth line\nEleventh line",
+    );
     let mut rt = opened(&fake, PHONE, 700);
     long_press(&mut rt, "acts-701");
     let [_, post_y, _, post_h] = rect(&rt, "acts-701-row");
     assert!(
         rect(&rt, "post-menu-menu")[1] >= post_y + post_h,
-        "the menu is not under post 701"
+        "the menu is not under post 701: post {post_y} {post_h}, menu {:?}",
+        rect(&rt, "post-menu-menu")
     );
 }
 
