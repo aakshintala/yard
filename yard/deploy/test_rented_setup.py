@@ -48,7 +48,10 @@ for last; do :; done
 echo "${owner#* } $(/usr/bin/stat -c %a "$3")\"""",
     "id": '[ $# = 1 ] && echo 0 || echo 1002',
     "uname": 'case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac',
-    "chown": 'echo "$2 $1" >>"$FAKE/owners"',
+    "chown": """case $1 in
+  -R) find "$3" | while read -r p; do echo "$p $2"; done >>"$FAKE/owners" ;;
+  *) echo "$2 $1" >>"$FAKE/owners" ;;
+esac""",
     "systemctl": """case $1 in
   show)
     if [ -e "$FAKE/unit" ]; then
@@ -180,9 +183,15 @@ class RentedSetupTests(unittest.TestCase):
         (usr_local / "bin").chmod(0o775)
         (usr_local / "bin/tool").write_text("tool\n")
         (usr_local / "bin/tool").chmod(0o666)
+        # The fake chown keeps each path's owner in this ledger: the tool's is seeded.
+        tool = str(usr_local / "bin/tool")
+        (self.fake / "owners").write_text(f"{tool} 1002:1002\n")
         self.shell("users.sh", "act", EMAIL)
         self.assertEqual((usr_local / "bin").stat().st_mode & 0o777, 0o755)
         self.assertEqual((usr_local / "bin/tool").stat().st_mode & 0o777, 0o666)
+        owners = (self.fake / "owners").read_text().splitlines()
+        self.assertEqual([line for line in owners if line.startswith(tool + " ")],
+                         [f"{tool} 1002:1002"])
         target = self.root / "opt/elsewhere"
         target.mkdir(parents=True)
         target.chmod(0o775)
