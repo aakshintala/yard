@@ -973,7 +973,7 @@ impl Store {
         Ok(Lenient {
             last_at: rows.last().map(|row| row.at),
             record: record.map(|at| rows.swap_remove(at)),
-            facts: Facts::fold(&events),
+            facts: super::event_read::replay(&events),
         })
     }
 

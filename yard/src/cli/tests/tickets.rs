@@ -2690,6 +2690,10 @@ fn events_and_ack_print_the_record() {
         events.text,
         "1\t1000\tpush.done\t{\"commit\":\"c1\"}\n2\t1000\trounds.acknowledged\t{\"by\":\"flywheel\"}"
     );
+    assert_eq!(
+        world.yard(&["events", "t-999"]).unwrap_err().to_string(),
+        "ticket t-999 does not exist"
+    );
 }
 
 /// D-630-1: `yard approve` records `second_review.approved` only from

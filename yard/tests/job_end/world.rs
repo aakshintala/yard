@@ -17,6 +17,7 @@ use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobRunner};
+pub(super) use yard::store::testing::TicketEvents;
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 

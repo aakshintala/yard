@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
+use crate::store::testing::TicketEvents;
 
 mod kept;
 use crate::ports::clock::fake::FakeClock;
@@ -508,7 +509,7 @@ fn an_unchanged_imported_label_does_not_skip_the_export_table() {
 /// refuses: the older commit is not its saved head.
 #[test]
 fn a_failed_latest_save_refuses_an_export_and_a_return() {
-    let w = world();
+    let mut w = world();
     w.save(1, "c11");
     w.store
         .append_event(
@@ -517,7 +518,15 @@ fn a_failed_latest_save_refuses_an_export_and_a_return() {
             &json!({ "error": "disk full", "after_job": 2 }),
         )
         .unwrap();
+    for _ in 0..200 {
+        w.store
+            .append_event(w.id(1), "padding", &json!({}))
+            .unwrap();
+    }
+    let work = crate::store::testing::count_operation(&mut w.store);
     let error = w.export().unwrap_err().to_string();
+    assert!(work.taken().event_rows < 100, "{:?}", work.taken());
+    drop(work);
     assert!(error.contains("latest wip save failed"), "{error}");
     assert!(error.contains("disk full"), "{error}");
     assert!(w.code_host.comments().is_empty());

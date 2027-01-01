@@ -74,7 +74,7 @@ fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError
                 .iter()
                 .map(Event::from_row)
                 .collect::<Result<Vec<_>, _>>()?;
-            if crate::values::position::Facts::fold(&events).failed_here(None) {
+            if super::event_read::replay(&events).failed_here(None) {
                 return Ok(());
             }
         }
@@ -833,7 +833,7 @@ impl Store {
             .iter()
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let facts = crate::values::position::Facts::fold(&events);
+        let facts = super::event_read::replay(&events);
         // A ruling on an `environment` park, which a verify's findings raise
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its

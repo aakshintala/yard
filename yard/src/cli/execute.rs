@@ -901,7 +901,7 @@ pub(crate) fn execute_store_on(
             Output::new(rows, text)
         }
         Command::Events(EventsArgs { ticket }) => {
-            let events = store.events(*ticket)?;
+            let events = store.ticket_events_after(*ticket, 0)?;
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
             Output::new(events, text)
         }

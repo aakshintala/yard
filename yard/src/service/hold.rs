@@ -642,6 +642,7 @@ impl GitHub for HoldMerges<'_> {
 mod tests {
     use super::*;
     use crate::ports::github::fake::FakeCodeHost;
+    use crate::store::testing::TicketEvents;
 
     #[test]
     fn a_merge_into_a_red_repo_is_a_wait_and_others_go_through() {

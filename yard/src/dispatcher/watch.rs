@@ -817,7 +817,7 @@ impl Dispatcher {
             let id = ticket.id;
             let sighting = self.store.check_sighting(id)?;
             let latest_head = events.iter().rev().find(|event| head_event(event));
-            let folded = crate::conductor::event_read::lenient_facts(&self.store, id)?;
+            let folded = crate::store::event_read::lenient_facts(&self.store, id)?;
             let current_head = folded
                 .head
                 .as_ref()
@@ -990,7 +990,7 @@ impl Dispatcher {
         ticket: &Ticket,
     ) -> Result<Option<crate::conductor::Step>, StoreError> {
         use crate::conductor::{Position, place};
-        let facts = crate::conductor::event_read::lenient_facts(&self.store, ticket.id)?;
+        let facts = crate::store::event_read::lenient_facts(&self.store, ticket.id)?;
         Ok(
             match place(self.config.shape(ticket), &facts, None).position {
                 Position::Run(step) | Position::Wait { step, .. } => Some(step),

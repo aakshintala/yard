@@ -1267,6 +1267,7 @@ pub(crate) fn github(
 
 #[cfg(test)]
 mod tests {
+    use crate::store::testing::TicketEvents;
     use std::path::Path;
     use std::time::Duration;
 

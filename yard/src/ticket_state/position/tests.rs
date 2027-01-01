@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::store::testing::{FactsFold, position};
 mod check_repair;
 mod ci_merge;
 mod diagnose;

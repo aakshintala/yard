@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::*;
 use crate::ports::clock::Clock;
 use crate::ports::clock::fake::FakeClock;
+use crate::store::testing::TicketEvents;
 use crate::store::{Activating, Ended, Exit, NewPost, Started, Subject};
 
 const ROLES: [&str; 2] = ["flywheel", "switchyard"];

@@ -8,7 +8,6 @@ mod adopt;
 mod describe;
 mod drive;
 pub(crate) use crate::ticket_state::event;
-pub(crate) mod event_read;
 pub(crate) use crate::ticket_state::evidence;
 mod fix_quotes;
 mod hand_verdict;
@@ -49,7 +48,7 @@ pub use event::{
 pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
 pub(crate) use pipeline::Pipeline;
-pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place, position};
+pub use position::{Derived, Facts, MergeRepair, Position, Shape, members_at, place};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
 #[allow(unused_imports)] // Compatibility paths for callers moving to values.

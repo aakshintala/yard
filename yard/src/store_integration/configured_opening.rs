@@ -37,6 +37,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::ports::clock::SystemClock;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{open_park_roots, stale_root, store_from_before, ticket};
 use crate::store::{JobEnd, SplitLimit, Store, StoreError, held_elsewhere};
 use crate::types::TicketId;

@@ -244,9 +244,9 @@ fn a_bad_row_leaves_the_fit_unread_and_counts_the_tier_drop() {
             &serde_json::json!({"bogus": 1}),
         )
         .unwrap();
-    let before = crate::conductor::event_read::dropped_count();
+    let before = crate::store::event_read::dropped_count();
     assert_eq!(rig.fit(&rig.host), Fit::Unread);
-    assert!(crate::conductor::event_read::dropped_count() > before);
+    assert!(crate::store::event_read::dropped_count() > before);
 }
 
 /// A ticket's bad row is its own: two tickets sharing a tick's fit cache

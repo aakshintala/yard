@@ -6,6 +6,7 @@
 use super::*;
 use crate::conductor::Event;
 use crate::service::console::step_text;
+use crate::store::testing::{FactsFold, position};
 
 /// The ticket's last event and its activity line.
 fn last_line(world: &World) -> (EventRow, String) {
@@ -240,7 +241,7 @@ fn a_role_unparks_a_pushed_workflow_edit_park_bare_or_with_a_ruling() {
         );
         // The ticket goes on past the push: it is neither sent to a fix job
         // nor parked again.
-        let derived = crate::conductor::position(
+        let derived = position(
             crate::conductor::Shape::from(crate::store::TicketKind::Task),
             &events,
             None,

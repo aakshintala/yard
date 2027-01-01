@@ -12,6 +12,7 @@ use yard::conductor::{Outcome, Wait};
 use yard::ports::github::fake::FakeCodeHost;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
+use yard::store::testing::FactsFold;
 use yard::store::{LanePlace, Store};
 use yard::types::TicketId;
 

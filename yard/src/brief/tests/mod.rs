@@ -3,6 +3,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
+use crate::store::testing::TicketEvents;
 use crate::store::testing::{set_applied, store, ticket};
 use crate::store::{
     DecisionKind, LessonKind, NewLesson, NewPost, NewReach, NewTicket, PostKind, ReachKind,

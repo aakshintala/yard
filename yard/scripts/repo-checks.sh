@@ -18,8 +18,8 @@
 #   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
-#   hermetic     scripts/hermetic.sh, the hermetic-test lint, and the
-#                literal-main source scan: no build
+#   hermetic     scripts/hermetic.sh, the hermetic-test lint, literal-main,
+#                and the ticket-history boundary source scan: no build
 #   features     no dev-dependency changes the features of a package the
 #                normal build uses (t-851): `cargo tree` (CARGO names its
 #                cargo, default `cargo`), no build. `cargo test` resolves
@@ -808,6 +808,7 @@ check_hermetic() {
   hermetic_status=$?
   [ -n "$out" ] && printf '%s\n' "$out" | sed 's|^\([^ :]*\.rs:[0-9]*:\)|yard/\1|'
   python3 -B yard/scripts/literal-main.py || hermetic_status=$?
+  python3 -B yard/scripts/ticket-history.py || hermetic_status=$?
   return "$hermetic_status"
 }
 

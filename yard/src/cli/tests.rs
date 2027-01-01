@@ -12,6 +12,7 @@ use crate::ports::github::live::tests::key_file;
 use crate::ports::job_runner::fake::FakeJobRunner;
 use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
 use crate::store::Cause;
+use crate::store::testing::TicketEvents;
 use crate::testing::TempDir;
 use crate::types::Timestamp;
 use parks::red_main_fix;
