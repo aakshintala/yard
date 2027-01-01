@@ -473,6 +473,22 @@ class Role(unittest.TestCase):
         self.assert_step(7, lambda f: f["turns"]["compaction"].update(compacted=False),
                          "not_run", "not_run")
 
+    def test_incomplete_steps_keep_the_sessions_evidence(self):
+        facts = seen_everything()
+        facts["turns"]["first"].update(said="PICKED=albatross\nfirst explanation")
+        facts["turns"]["resume"].update(said="resume explanation", resumed=False)
+        facts["turns"]["compaction"].update(
+            said="compaction explanation", compacted=False, tokens_in=12345,
+            tools=[{"name": "Bash", "text": "cat /tmp/fill/part-00.txt"},
+                   {"name": "Bash", "text": "cat /tmp/fill/part-01.txt"}])
+        report = self.check(facts)[1]
+        self.assertIn("resume explanation", report["steps"][1]["detail"])
+        self.assertIn("first explanation", report["steps"][4]["detail"])
+        detail = report["steps"][6]["detail"]
+        self.assertIn("compaction explanation", detail)
+        self.assertIn("12345", detail)
+        self.assertIn("2 cat", detail)
+
     def test_a_tool_with_no_activation_launch_is_reported_as_unable_to_run_a_role(self):
         code, report = self.check({}, driver="fiber")
         self.assertEqual((code, report["result"]), (4, "cannot_run"))
