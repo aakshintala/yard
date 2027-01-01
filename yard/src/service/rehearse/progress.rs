@@ -55,6 +55,13 @@ impl Patience {
         }
     }
 
+    /// The same watch, with `ceiling` in place of [`CEILING_FACTOR`] times the
+    /// stall limit. The stall rule is unchanged.
+    pub(crate) fn with_ceiling(mut self, ceiling: Duration) -> Patience {
+        self.ceiling = ceiling;
+        self
+    }
+
     /// Read what is watched, with `read`, if it is due, and say what it is over,
     /// if anything.
     pub(crate) fn over(
