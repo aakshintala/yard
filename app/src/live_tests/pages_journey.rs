@@ -44,10 +44,10 @@ fn the_owner_opens_the_spend_dashboard_a_role_published() {
     for words in [
         "Flywheel",
         "US dollars at list price",
-        "Today, list price",
+        "Today so far",
         "$0.00",
         "No merges",
-        "Runs with no cost",
+        "No cost",
         "By model",
         "By kind of work",
         "Subscription quota left",

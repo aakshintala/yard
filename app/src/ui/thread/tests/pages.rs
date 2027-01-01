@@ -77,6 +77,7 @@ fn a_page_is_drawn_under_its_message_and_above_a_questions_buttons() {
     let mut rt = drawn(&fake, TALL);
     assert_eq!(count(&rt, "in the plain form"), 0, "{:?}", texts(&rt));
     assert_eq!(count(&rt, "$12.50"), 2);
+    assert_eq!(count(&rt, "Weekly spend"), 2);
     assert_eq!(count(&rt, "Switchyard · Figures from 3 Dec 10:40"), 1);
     assert_eq!(count(&rt, "Design · Figures from 3 Dec 10:40"), 1);
     // A part that cannot be drawn says so in its place, and the parts after it are drawn.
@@ -116,7 +117,13 @@ fn a_page_opens_full_screen_and_asking_about_a_part_only_drafts() {
     click(&mut rt, "page-full-16");
     frames(&mut rt);
     assert_eq!(rect(&rt, "page-whole"), [0.0, 0.0, TALL.0, TALL.1]);
-    compare(&mut rt, "posted-page-full");
+    // Rasterization of obscured text differs between Linux and the Mac.
+    let drawing = if cfg!(target_os = "linux") {
+        "posted-page-full-linux"
+    } else {
+        "posted-page-full"
+    };
+    compare(&mut rt, drawing);
     click(&mut rt, "page-close");
     frames(&mut rt);
     assert!(!has(&rt, "page-whole") && has(&rt, "page-16"));

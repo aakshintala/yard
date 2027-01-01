@@ -41,12 +41,11 @@ side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 - "All pages" 328 52 57 20 bg=#e0e0e0 ink=#202020
-- "cost" 405 52 35 21 bg=#e0e0e0 ink=#202020
+- "Tickets now" 405 48 128 28 bg=#e0e0e0 ink=#202020
+- "Flywheel · Figures from just now" 542 52 199 20 bg=#e0e0e0 ink=#606060
 - "Reload" 1021 52 43 20 bg=#e0e0e0 ink=#202020
-- "Flywheel · Figures from just now" 300 89 792 28 bg=#e0e0e0 ink=#606060
-- "Tickets now" 316 133 760 28 bg=#e0e0e0 ink=#202020
-- "Open" 316 173 181 12 bg=#e0e0e0 ink=#606060
-- "11" 316 187 24 34 bg=#e0e0e0 ink=#202020
-- "Oldest parked" 316 233 181 12 bg=#e0e0e0 ink=#606060
-- "t-44" 316 247 60 34 bg=#e0e0e0 ink=#202020
-- "Not refreshed: query returned no rows. These figures are from just now." 355 298 708 20 bg=#e0e0e0 ink=#202020
+- "Open" 316 125 760 12 bg=#e0e0e0 ink=#606060
+- "11" 316 139 24 34 bg=#e0e0e0 ink=#202020
+- "Oldest parked" 316 193 760 12 bg=#e0e0e0 ink=#606060
+- "t-44" 316 207 60 34 bg=#e0e0e0 ink=#202020
+- "Not refreshed: query returned no rows. These figures are from just now." 355 258 708 20 bg=#e0e0e0 ink=#202020

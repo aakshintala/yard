@@ -8,18 +8,19 @@ use std::rc::Rc;
 
 use rune::{Align, El, GrowthSpec, ScrollSpec, TextEdit, col, row};
 use rune_kit::{
-    Button, ButtonVariant, Collapsible, SortDir, Table, TableColumn, TableState, TextInput,
+    Button, ButtonVariant, Collapsible, SortDir, Table, TableColumn, TableState, TableStyle,
+    TextInput,
 };
 
-use super::{Draw, figure, weak, wrapped};
-use crate::client::page::{Cell, Column, ColumnKind, Part, Row};
+use super::{Draw, figure_with_money, weak, wrapped};
+use crate::client::page::{Cell, Column, ColumnKind, Format, Part, Row};
 use crate::profile::Zone;
 
 /// A column's width, in points, when the page gives none.
 const TEXT_WIDTH: f32 = 160.0;
 const NUMBER_WIDTH: f32 = 96.0;
 /// The tallest a table's box gets before its rows scroll.
-const HEIGHT: f32 = 420.0;
+const HEIGHT: f32 = 430.0;
 
 /// What the reader has done to one table.
 pub(super) struct TableUi {
@@ -60,9 +61,10 @@ impl Line {
     }
 }
 
-fn base_width(c: &Column) -> f32 {
-    let default = match c.kind {
-        Some(ColumnKind::Number) => NUMBER_WIDTH,
+pub(super) fn base_width(c: &Column) -> f32 {
+    let default = match (c.kind, c.format) {
+        (_, Some(Format::Time)) => 112.0,
+        (Some(ColumnKind::Number), _) => NUMBER_WIDTH,
         _ => TEXT_WIDTH,
     };
     c.width.map_or(default, |w| (w as f32).clamp(48.0, 800.0))
@@ -75,10 +77,10 @@ fn cell<'a>(row: &'a Row, columns: &[Column], i: usize) -> Option<&'a Cell> {
     }
 }
 
-fn shown(cell: Option<&Cell>, column: &Column, zone: Zone) -> String {
+fn shown(cell: Option<&Cell>, column: &Column, zone: Zone, whole: bool) -> String {
     match cell {
         Some(Cell::String(s)) => s.clone(),
-        Some(Cell::Number(n)) => figure(*n, column.format, zone),
+        Some(Cell::Number(n)) => figure_with_money(*n, column.format, zone, whole),
         Some(Cell::Bool(b)) => b.to_string(),
         Some(Cell::Null(())) | None => String::new(),
     }
@@ -110,6 +112,7 @@ fn lines(
     group: Option<usize>,
     totals: &[String],
     zone: Zone,
+    whole: &[bool],
 ) -> Vec<Line> {
     let needle = ui.search.text.trim().to_lowercase();
     let mut kept: Vec<(usize, Vec<String>)> = rows
@@ -119,12 +122,16 @@ fn lines(
             let texts = columns
                 .iter()
                 .enumerate()
-                .map(|(i, c)| shown(cell(row, columns, i), c, zone))
+                .map(|(i, c)| shown(cell(row, columns, i), c, zone, whole[i]))
                 .collect::<Vec<_>>();
             (r, texts)
         })
         .filter(|(_, texts)| {
-            needle.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&needle))
+            needle.is_empty()
+                || texts.iter().any(|t| {
+                    let text = t.to_lowercase();
+                    text.contains(&needle) || text.replace(',', "").contains(&needle)
+                })
         })
         .filter(|(_, texts)| {
             columns
@@ -162,7 +169,7 @@ fn lines(
                         _ => None,
                     })
                     .fold(0.0, |a, b| a + b);
-                figure(sum, c.format, zone)
+                figure_with_money(sum, c.format, zone, whole[i])
             })
             .collect();
         if sums[0].is_empty() {
@@ -234,23 +241,74 @@ where
                     .key(format!("{at}.search")),
             );
         }
-        for id in filters.iter().flatten() {
-            if let Some(i) = columns.iter().position(|c| c.id == *id) {
-                all = all.child(self.filter(columns, rows, i, at, ui));
-            }
-        }
-
+        let totals = totals.as_deref().unwrap_or_default();
+        let mut whole: Vec<bool> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if !matches!(c.format, Some(Format::Money)) {
+                    return false;
+                }
+                let values: Vec<f64> = rows
+                    .iter()
+                    .filter_map(|row| match cell(row, columns, i) {
+                        Some(Cell::Number(n)) => Some(*n),
+                        _ => None,
+                    })
+                    .collect();
+                values.iter().any(|n| n.abs() >= 100.0)
+                    || (totals.contains(&c.id) && values.iter().sum::<f64>().abs() >= 100.0)
+            })
+            .collect();
         let group = group
             .as_ref()
             .and_then(|g| columns.iter().position(|c| c.id == *g));
-        let totals = totals.as_deref().unwrap_or_default();
-        let lines: Rc<[Line]> = lines(columns, rows, ui, group, totals, self.zone).into();
+        // A filtered subtotal can cross the threshold even when the unfiltered total
+        // does not. Consider matches in both precisions before choosing one, so the
+        // choice cannot erase the matches that caused it.
+        for precision in [whole.clone(), vec![true; columns.len()]] {
+            let matched = lines(columns, rows, ui, group, totals, self.zone, &precision);
+            for (i, column) in columns.iter().enumerate() {
+                if matches!(column.format, Some(Format::Money)) && totals.contains(&column.id) {
+                    let sum: f64 = matched
+                        .iter()
+                        .filter_map(|line| match line {
+                            Line::Row(index, _) => match cell(&rows[*index], columns, i) {
+                                Some(Cell::Number(n)) => Some(*n),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .sum();
+                    whole[i] |= sum.abs() >= 100.0;
+                }
+            }
+        }
+        for id in filters.iter().flatten() {
+            if let Some(i) = columns.iter().position(|c| c.id == *id) {
+                all = all.child(self.filter(columns, rows, i, at, ui, whole[i]));
+            }
+        }
 
+        let lines: Rc<[Line]> = lines(columns, rows, ui, group, totals, self.zone, &whole).into();
+
+        let spare = (self.width - columns.iter().map(base_width).sum::<f32>()).max(0.0);
+        let first_text = columns
+            .iter()
+            .position(|c| c.kind != Some(ColumnKind::Number));
         let header: Vec<TableColumn> = columns
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(i, c)| {
                 let number = c.kind == Some(ColumnKind::Number);
-                let base = base_width(c);
+                let extra = if first_text == Some(i) {
+                    spare
+                } else if first_text.is_none() {
+                    spare / columns.len() as f32
+                } else {
+                    0.0
+                };
+                let base = base_width(c) + extra;
                 let mut column = TableColumn::new(c.id.clone(), c.title.clone())
                     .flex(base)
                     .min(base)
@@ -278,6 +336,9 @@ where
             |_| 0,
             |_, _| Cow::Borrowed(""),
         );
+        let mut style = TableStyle::from_kit(k);
+        style.cell_pad = 8.0;
+        table = table.style(style);
         for column in &header {
             table = table.column(column.clone());
         }
@@ -317,11 +378,18 @@ where
                         Line::Row(_, texts) => (texts, false),
                         Line::Totals(texts) => (texts, true),
                     };
-                    let mut all = row().w_full();
+                    let mut all = row()
+                        .w_full()
+                        .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
                     for ((c, number), t) in header.iter().zip(&numbers).zip(texts) {
                         let font = if strong { k.ty.ui_medium } else { k.ty.ui };
+                        let font = if *number {
+                            font.features("'tnum' 1")
+                        } else {
+                            font
+                        };
                         let text = wrapped(t.clone()).font(font).color(k.c.text_base);
-                        let mut cell = col().padding(8.0).child(text);
+                        let mut cell = col().px(8.0).py(6.0).child(text);
                         if *number {
                             cell = cell.items_end();
                         }
@@ -330,11 +398,12 @@ where
                     all
                 },
             );
-        let scroll = col()
-            .w_full()
-            .max_h(HEIGHT)
-            .scroll(ScrollSpec::default())
-            .scroll_xy()
+        let scroll = if rows.len() > 20 {
+            col().w_full().max_h(HEIGHT).scroll_xy()
+        } else {
+            col().w_full().scroll_x()
+        };
+        let scroll = scroll
             .key(format!("{at}.scroll"))
             .child(col().w_full().min_w(width).child(head).child(body));
         all = all.child(scroll);
@@ -345,7 +414,15 @@ where
     }
 
     /// One filtered column: a fold naming what it is held to, over every value it can be.
-    fn filter(&self, columns: &[Column], rows: &[Row], i: usize, at: &str, ui: &TableUi) -> El {
+    fn filter(
+        &self,
+        columns: &[Column],
+        rows: &[Row],
+        i: usize,
+        at: &str,
+        ui: &TableUi,
+        whole: bool,
+    ) -> El {
         let k = self.k;
         let get_mut = self.get_mut;
         let column = &columns[i];
@@ -365,7 +442,7 @@ where
         if open {
             let values: BTreeSet<String> = rows
                 .iter()
-                .map(|r| shown(cell(r, columns, i), column, self.zone))
+                .map(|r| shown(cell(r, columns, i), column, self.zone, whole))
                 .collect();
             let choices: Rc<[Option<String>]> = std::iter::once(None)
                 .chain(values.into_iter().map(Some))

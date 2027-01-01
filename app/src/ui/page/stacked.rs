@@ -3,7 +3,7 @@
 use rune::{El, col, el, row};
 use rune_kit::Kit;
 
-use super::{figure, weak};
+use super::{figure_with_money, weak};
 use crate::client::page::{Format, Series};
 use crate::profile::Zone;
 
@@ -17,6 +17,11 @@ pub(super) fn draw(
     k: &Kit,
 ) -> El {
     let (labels, series) = figures;
+    let whole = matches!(format, Some(Format::Money))
+        && series
+            .iter()
+            .flat_map(|s| &s.values)
+            .any(|v| v.abs() >= 100.0);
     let colors = [
         k.c.text_accent,
         k.c.success.fg,
@@ -71,7 +76,11 @@ pub(super) fn draw(
             label,
             series
                 .iter()
-                .map(|s| format!("{} {}", s.name, figure(s.values[i], format, zone)))
+                .map(|s| format!(
+                    "{} {}",
+                    s.name,
+                    figure_with_money(s.values[i], format, zone, whole)
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         );

@@ -52,10 +52,12 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
                 cx.window_size().0,
                 |ms| rune::LocalTime::at_offset(ms, 0),
                 None,
+                true,
             );
             let scroll = col()
                 .w_full()
                 .h_full()
+                .fill(k.c.bg_base)
                 .scroll(ScrollSpec::default())
                 .key("scroll");
             let full = PageView::full_screen(
@@ -113,6 +115,7 @@ fn overflowing(rt: &Runtime<Shown>) -> Vec<String> {
 }
 
 mod layout;
+mod table_tests;
 
 #[test]
 fn trends_draw_and_expose_figures_on_phone() {
@@ -569,13 +572,68 @@ fn page_of(part: serde_json::Value) -> String {
 }
 
 #[test]
+fn money_rounding_and_total_precision_match_what_search_and_filters_show() {
+    let table = |rows| {
+        page_of(serde_json::json!({
+            "type": "table", "id": "costs", "columns": [
+                {"id": "name", "title": "Name"},
+                {"id": "cost", "title": "Cost", "kind": "number", "format": "money"}
+            ], "search": true, "filters": ["cost"], "totals": ["cost"], "rows": rows
+        }))
+    };
+    let mut rt = drawn(
+        &table(serde_json::json!([["a", 60], ["b", 60]])),
+        MAC,
+        false,
+    );
+    assert!(has(&rt, "$60"), "{}", texts(&rt));
+    tap(&mut rt, "page.0.filter.cost");
+    tap(&mut rt, "page.0.choice.cost=$60");
+    assert!(
+        has(&rt, "a") && has(&rt, "b") && !has(&rt, "No rows"),
+        "{}",
+        texts(&rt)
+    );
+
+    let mut rt = drawn(
+        &table(serde_json::json!([["a", 60.5], ["b", 60.5]])),
+        MAC,
+        false,
+    );
+    assert!(has(&rt, "$61"), "{}", texts(&rt));
+    type_into(&mut rt, "page.0.search", "$61");
+    assert!(
+        has(&rt, "a") && has(&rt, "b") && !has(&rt, "No rows"),
+        "{}",
+        texts(&rt)
+    );
+
+    let rt = drawn(
+        &table(serde_json::json!([
+            ["large", 100],
+            ["half", 0.5],
+            ["negative half", -0.5],
+            ["tiny", 0.1]
+        ])),
+        MAC,
+        false,
+    );
+    assert!(
+        has(&rt, "$1") && has(&rt, "-$1") && has(&rt, "<$1"),
+        "{}",
+        texts(&rt)
+    );
+    assert!(!has(&rt, "$0") && !has(&rt, "-$0"), "{}", texts(&rt));
+}
+
+#[test]
 fn a_large_table_searches_filters_sorts_groups_and_totals_drawing_only_rows_in_view() {
     let mut rt = drawn(&page_of(runs(0.0)), PHONE, false);
     assert!(has(&rt, "run-0") && has(&rt, "grok"));
     assert!((1..60).contains(&built_rows(&rt)), "{}", built_rows(&rt));
     scroll(&mut rt, "page.0.scroll", 0.0, 1.0e6);
     scroll(&mut rt, "page.0.scroll", 0.0, 1.0e6);
-    assert!(has(&rt, "1999000") && has(&rt, "Total"), "{}", texts(&rt));
+    assert!(has(&rt, "1,999,000") && has(&rt, "Total"), "{}", texts(&rt));
     assert!(has(&rt, "run-1999") && !has(&rt, "run-0"));
     scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
     scroll(&mut rt, "page.0.scroll", 0.0, -1.0e6);
@@ -588,11 +646,11 @@ fn a_large_table_searches_filters_sorts_groups_and_totals_drawing_only_rows_in_v
 
     type_into(&mut rt, "page.0.search", "RUN-199");
     assert_eq!(built_rows(&rt), 11);
-    assert!(has(&rt, "20144"), "{}", texts(&rt));
+    assert!(has(&rt, "20,144"), "{}", texts(&rt));
     tap(&mut rt, "page.0.filter.model");
     tap(&mut rt, "page.0.choice.model=opus");
     assert_eq!(built_rows(&rt), 6);
-    assert!(has(&rt, "10174") && !has(&rt, "grok"), "{}", texts(&rt));
+    assert!(has(&rt, "10,174") && !has(&rt, "grok"), "{}", texts(&rt));
 
     assert!(top(&rt, "run-199")[1] < top(&rt, "run-1999")[1]);
     // Ascending, then descending.
@@ -622,9 +680,11 @@ fn new_figures_keep_the_search_filter_sort_fold_and_scroll() {
     }
     scroll(&mut rt, "page.0.0.scroll", 0.0, 600.0);
     let rows = |rt: &Runtime<Shown>| {
+        let bounds = keyed(rt, "page.0.0.scroll").unwrap().rect;
         let row = |e: ElementInfo| {
             let key = e.key.filter(|k| k.starts_with("page.0.0.row."))?;
-            Some((key, e.rect[1]))
+            (e.rect[1] + e.rect[3] > bounds[1] && e.rect[1] < bounds[1] + bounds[3])
+                .then_some((key, e.rect[1]))
         };
         rt.elements()
             .into_iter()
@@ -640,7 +700,12 @@ fn new_figures_keep_the_search_filter_sort_fold_and_scroll() {
     assert_eq!(rows(&rt), before);
     assert!(has(&rt, "Model: opus"), "{}", texts(&rt));
     let row: usize = before[2].0.rsplit('.').next().unwrap().parse().unwrap();
-    assert!(has(&rt, &(row + 10000).to_string()), "{}", texts(&rt));
+    let updated = row + 10000;
+    assert!(
+        has(&rt, &format!("{},{:03}", updated / 1000, updated % 1000)),
+        "{}",
+        texts(&rt)
+    );
 }
 
 /// Titles Mermaid could read as its own syntax.
