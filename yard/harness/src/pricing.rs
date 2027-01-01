@@ -5,6 +5,7 @@
 //! - https://developers.openai.com/api/docs/models/gpt-6-luna
 //! - https://developers.openai.com/api/docs/models/gpt-6.1-terra
 //! - https://developers.openai.com/api/docs/models/gpt-6.1-sol
+//! - https://developers.openai.com/api/docs/models/gpt-6.3-astra
 //! - https://opencode.ai/inference/go/v1/models
 //! - https://platform.claude.com/docs/en/about-claude/pricing
 //! - https://aistudio.google.com/docs/pricing
@@ -49,6 +50,15 @@ const PRICES: &[(&str, Price)] = &[
             output: 10.0,
             cache_read: 0.1,
             cache_write: 2.5,
+        },
+    ),
+    (
+        "gpt-6.3-astra",
+        Price {
+            input: 8.0,
+            output: 40.0,
+            cache_read: 0.4,
+            cache_write: 10.0,
         },
     ),
     (
@@ -284,6 +294,7 @@ mod tests {
             "fiber/codex/gpt-6-luna",
             "fiber/codex/gpt-6.1-terra",
             "fiber/codex/gpt-6.1-sol",
+            "fiber/codex/gpt-6.3-astra",
             "fiber/opencode-go/gpt-6-luna",
             "fiber/opencode-go/deepseek-v4.1-flash",
             "fiber/opencode-go/glm-5.3-flash",
@@ -300,6 +311,16 @@ mod tests {
             let expected = price(base).expect("base model must have a price");
             assert_eq!(price(suffixed), Some(expected), "{suffixed}");
         }
+    }
+
+    #[test]
+    fn gpt_6_3_astra_is_priced_per_million() {
+        // Short-context, short-retention rates from the model's OpenAI page.
+        let m = "fiber/codex/gpt-6.3-astra";
+        assert_eq!(cost(m, &million(|u| &mut u.input)), Some(8.0));
+        assert_eq!(cost(m, &million(|u| &mut u.output)), Some(40.0));
+        assert_eq!(cost(m, &million(|u| &mut u.cache_read)), Some(0.4));
+        assert_eq!(cost(m, &million(|u| &mut u.cache_write)), Some(10.0));
     }
 
     #[test]
