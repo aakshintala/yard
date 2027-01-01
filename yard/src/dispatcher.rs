@@ -216,6 +216,9 @@ pub struct Dispatcher {
     whole_local_logs: std::cell::RefCell<BTreeSet<PathBuf>>,
     /// Runner directories already known to have a completion receipt.
     whole_role_logs: std::cell::RefCell<BTreeSet<PathBuf>>,
+    /// Runner marks that could not be parsed (t-3542); a pass skips one until
+    /// its bytes change.
+    unreadable_marks: Arc<role_logs::UnreadableMarks>,
     /// The last successful session-event retention sweep.
     last_session_prune: std::cell::Cell<Option<Duration>>,
     /// Runner I/O never occupies the dispatcher's tick.
@@ -320,6 +323,7 @@ impl Dispatcher {
             log_read: Default::default(),
             whole_local_logs: Default::default(),
             whole_role_logs: Default::default(),
+            unreadable_marks: Default::default(),
             last_session_prune: Default::default(),
             role_logs: Default::default(),
             last_pr_refresh: None,
