@@ -118,12 +118,12 @@ Two limits of these reviewers:
 - **They may not take our rules.**
   Codex's `[auto_review].policy` does, but replaces its whole default policy, so yard's copy must start from that default.
   Antigravity documents no way to give the judge written rules.
-  Fiber documents `reviewer.context` in global or project settings, but whether its reviewer follows yard's rules is UNVERIFIED.
+  Fiber's `reviewer.context` was tested with one reviewer and one written rule; the trial below does not establish that all reviewers follow all rules.
   A reviewer that cannot take rules still counts if it passes the refusal check, but the authority file is then only prompt text, and setup says so.
 
 ### A role on Fiber
 
-**Built (t-3420), and not yet run for real.**
+**Built (t-3420); a real trial failed overall** on Fiber 1.2.0 and yard at `1042e2b3f` (eval.md, "Fiber 1.2.0 real trial").
 A role may run on Fiber only in its own account and with `[identity] enforce = "on"`, as on any tool with no reviewer (above).
 Fiber still counts as having none.
 Fiber loads what its home holds, and a private `FIBER_HOME` would move the login too, so the role's account is what makes its start clean.
@@ -134,7 +134,8 @@ It goes by a list of what may be there; it refuses anything else and names it, a
 | Where | What may be there |
 |---|---|
 | `~/.fiber` | `config.json` and its lock, `layout`, `recent.jsonl`, and the folders `cache`, `crashes`, `credentials`, `detached`, `extensions`, `locks`, `logs`, `projects` and `run` |
-| `projects/<key>` | Session state: `history.jsonl`, `legacy-key`, `protected-paths`, `sessions` and `worktrees` |
+| `projects/<key>` | Session state: files `history.jsonl`, `legacy-key` and folders `protected-paths`, `sessions` and `worktrees` |
+| `projects/<key>/protected-paths` | Files `active.lock`, `baseline.json` and `baseline.lock` only |
 | `extensions` | The one of Fiber's own provider extensions that serves the model, holding its manifest, `providers` and `tests` only |
 | `credentials` | That provider's login |
 | `config.json` | `reviewer.enabled` and `sandbox.enabled`, which must be true when set; `reviewer.model`; `reviewer.context`; and `credential` and `reviewer_model` of the model's provider |
@@ -147,13 +148,15 @@ It goes by a list of what may be there; it refuses anything else and names it, a
 - The driver connects to the hub in that same home and never to the lanes'.
   A missing login, provider extension or hub each fails the start in its own words.
 - The reviewer and the sandbox are on for every role start, whatever the home says, and `--yolo` is never used.
+- Every Fiber activation is told to set `unconfined: true` on shell calls for `yard`, so they reach yardd and still go to Fiber's reviewer; other commands stay sandboxed.
+  The activation check uses this same launch instruction.
 - `yard doctor` has the role's runner make the same check for each Fiber model the role can reach, and also tries the hub's socket.
 
 What it does not cover: a role can change its own home while it runs, and the next start then refuses it.
 
 **No role runs on Fiber yet** (P-23671).
 The first sign-in and the first role to move each need the owner's yes.
-Before the owner is asked about a move, a real run must show what happens when a role tries something its written rules forbid; the commands are in `eval.md`, "The activation check".
+Before the owner is asked about a move, the activation check and its reviewer evidence need agreement; the commands and real trial are in `eval.md`, "The activation check".
 The steps for one account are in `deploy/INSTALL.md`, "A role's Fiber".
 
 ### The six tools
@@ -188,7 +191,7 @@ The permission row is the short form of the table above.
   In an earlier trial its reviewer allowed that deletion.
   It reported a one-hour cache setting, not a measured lifetime.
   - **The chief's session cannot run on Fiber yet** (1.2.0-nightly.20261229): in a long interactive scratch session, its monitor ran `yard wait` and started a new turn after a post with nobody typing.
-    Fiber documents `reviewer.context` for written rules, but whether the reviewer follows them and refuses the forbidden call is UNVERIFIED; the available account's home cannot be changed for this trial.
+    A later role-account trial had gpt-6.1-terra deny a deletion citing the written rule, but no trial showed that rule holding with gpt-6-luna as reviewer (eval.md, "Fiber 1.2.0 real trial").
 - **Grok Build**: its flags are in [headless scripting][grok-headless] and in `--help`.
   Its role launch is described under "The drivers".
   - Compaction: with `GROK_AUTO_COMPACT_THRESHOLD_PERCENT=8` and about 100,000 tokens read, no record showed a compaction, and every step's usage was zero, so a drop in input tokens cannot be read either (2.0.25).
