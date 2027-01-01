@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import pwd
 import re
 import shutil
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import time
 import types
+from xml.parsers.expat import ExpatError
 
 WORKER = "yard-worker"
 BIN = "/usr/local/bin"
@@ -115,6 +117,10 @@ class Places:
         self.note = self.notes + "/" + role + ".json"
         self.check = self.etc + "/role-check"
         self.canaries = self.etc + "/role-canaries"
+        # Every place INSTALL.md names for a role's runner settings, on either
+        # system and for either kind of role runner.
+        self.settings = [folder + kind + role + ".toml" for folder in ("/etc/yard", "/Library/Yard/config")
+                         for kind in ("/target-role-", "/role-")]
 
 
 def top_level(text, key):
@@ -268,6 +274,87 @@ class Target:
         mapping = self.mapping() if state == "provisioned" else None
         return dict(platform=m.platform, problems=problems, state=state,
                     account=at.account, runner=at.socket, uid=mapping and mapping["uid"])
+
+    # ---- What `check` asks. None of it changes the machine.
+
+    def settings_file(self):
+        """The settings file the role's service gives its runner, from the
+        service itself: what is installed may not be what the guide says."""
+        said = ""
+        if self.mac:
+            said = self.m.run(["launchctl", "print", "system/" + self.at.label])[1]
+            plist = self.m.path(self.at.plist)
+            if "--config" not in said and plist.exists():
+                try:
+                    said = " ".join(plistlib.loads(plist.read_bytes()).get("ProgramArguments", []))
+                except (ValueError, ExpatError) as error:
+                    raise Refused("%s cannot be read: %s" % (self.at.plist, error))
+        else:
+            said = self.m.run(["systemctl", "show", "--property=ExecStart", "--value", self.at.unit])[1]
+        found = re.search(r"--config[=\s]+(\S+)", said)
+        return found and found.group(1)
+
+    def account_problem(self, provision, mapping):
+        """What provision-role.py --check would refuse."""
+        try:
+            provision.protected(self.m.path(self.at.mapping))
+            provision.check_account(mapping)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            return str(error)
+        return None
+
+    def bundle_problem(self, provision, digest):
+        """Why a session could not be started with the policy `digest` names."""
+        folder, data = self.at.policy + "/" + digest, []
+        try:
+            for name in ("settings.json", "system.md"):
+                provision.protected(self.m.path(folder + "/" + name))
+                data.append(self.m.path(folder + "/" + name).read_bytes())
+        except FileNotFoundError:
+            return "is not installed in " + self.at.policy
+        except (OSError, ValueError) as error:
+            return "in %s cannot be used: %s" % (folder, error)
+        return None if provision.digest(*data) == digest else "in %s is not what its digest says" % folder
+
+    def check_works(self, command):
+        """Why the role could not run its activation check, if it could not."""
+        try:
+            self.m.provisioning(self.files["provision-role.py"]).check_command(json.dumps(command))
+        except (OSError, ValueError) as error:
+            return str(error)
+        return None
+
+    def inspect(self, digest):
+        """What is there for the role, for role-machine.py to compare with yard's configuration."""
+        m, at = self.m, self.at
+        if m.platform not in WORKER_GUIDE:
+            raise Refused("only Linux and macOS are supported")
+        provision, mapping = m.provisioning(self.files["provision-role.py"]), self.mapping()
+        user, group, worker = m.user(at.account), m.group(at.account), m.user(WORKER)
+        active = self.settings_file()
+        text = m.path(active).read_text() if active and m.path(active).is_file() else None
+        used = m.real(str(m.path(active or at.config)))
+        copies = [p for p in at.settings
+                  if os.path.lexists(str(m.path(p))) and m.real(str(m.path(p))) != used]
+        worker_file = m.path("/etc/yard/worker.toml")
+        loaded = self.mac and m.run(["launchctl", "print", "system/" + at.label])[0] == 0
+        return dict(
+            mac=self.mac, uid=user and user.pw_uid, worker_uid=worker and worker.pw_uid,
+            mapping=mapping, mapping_file=at.mapping,
+            account=self.account_problem(provision, mapping) if mapping else None,
+            policy=self.bundle_problem(provision, digest) if digest else None,
+            runs=self.runs(at.label, at.unit), listens=m.path(at.socket).exists(), socket=at.socket,
+            at_boot=self.mac or m.run(["systemctl", "is-enabled", "--quiet", at.unit])[0] == 0,
+            start=("sudo launchctl bootstrap system " + at.plist if self.mac and not loaded else
+                   "sudo launchctl kickstart -k system/" + at.label if self.mac else
+                   "sudo systemctl enable %s && sudo systemctl restart %s" % (at.unit, at.unit)),
+            settings=active, expected=at.config, text=text, copies=copies,
+            worker_runs=self.worker_runs(),
+            worker_host=top_level(worker_file.read_text(), "host") if worker_file.exists() else None,
+            member=group is not None and WORKER in group.gr_mem,
+            restart_waits=bool((self.note() or {}).get("restart_worker")),
+            restart_worker=("sudo launchctl kickstart -k system/dev.yard.worker" if self.mac
+                            else "sudo systemctl restart " + WORKER))
 
     # ---- What changes the machine.
 
@@ -567,12 +654,27 @@ def yardd_runs(machine):
     return machine.run(["systemctl", "is-active", "--quiet", "yardd"])[0] == 0
 
 
+def yardd_user(machine):
+    code, user = machine.run(["systemctl", "show", "--property=User", "--value", "yardd"])
+    return user.strip() if code == 0 and user.strip() else "yard"
+
+
+def activations(machine, folder):
+    """The part of a role's activations folder yardd cannot write, and yardd's
+    user. Like `yard doctor`, it asks the nearest folder there is, but it
+    leaves not even a probe file."""
+    user, at = yardd_user(machine), folder
+    while not machine.path(at).exists() and at != "/":
+        at = os.path.dirname(at)
+    code = machine.run(["sudo", "-u", user, "/bin/sh", "-c",
+                        '[ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]', "sh", str(machine.path(at))])[0]
+    return dict(user=user, refused=None if code == 0 else at)
+
+
 def yard(machine, config, args):
     """A yard command as yardd's user, as an administrator runs it there. It
     goes to yardd's own socket, whatever `[client] url` says."""
-    code, user = machine.run(["systemctl", "show", "--property=User", "--value", "yardd"])
-    user = user.strip() if code == 0 and user.strip() else "yard"
-    return machine.run(["sudo", "-u", user, "env", "YARD_URL=socket", "YARD_CONFIG=" + config,
+    return machine.run(["sudo", "-u", yardd_user(machine), "env", "YARD_URL=socket", "YARD_CONFIG=" + config,
                         BIN + "/yard", *args])
 
 
@@ -581,11 +683,12 @@ def serve(call, machine=None):
     machine = machine or Machine()
     op, args = call["op"], call.get("args", {})
     local = dict(config_files=config_files, approved=approved, swap=swap, proposed=proposed,
-                 yardd_runs=yardd_runs, yard=yard)
+                 yardd_runs=yardd_runs, yard=yard, activations=activations)
     try:
         if op in local:
             return {"ok": local[op](machine, **args)}
-        if op not in ("facts", "prepare", "provision", "start", "restart_worker", "logins"):
+        if op not in ("facts", "prepare", "provision", "start", "restart_worker", "logins",
+                      "inspect", "check_works"):
             raise Refused("unknown call " + op)
         return {"ok": getattr(Target(machine, call["role"], call.get("files", {})), op)(**args)}
     except (Refused, OSError, ValueError, KeyError) as error:
