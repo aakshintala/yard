@@ -164,11 +164,34 @@ class RentedSetupTests(unittest.TestCase):
         self.shell("users.sh", "check", EMAIL)
 
     def test_a_group_writable_usr_local_is_mended_before_the_binary_step(self):
+        # Setup runs `act` only when `check` fails, so the accounts are already
+        # right here: the check must still look at /usr/local.
+        self.shell("users.sh", "act", EMAIL)
         (self.root / "usr/local").chmod(0o775)
+        self.assertIn("/usr/local is writable by group",
+                      self.shell("users.sh", "check", EMAIL, code=1))
         self.shell("users.sh", "act", EMAIL)
         self.shell("users.sh", "check", EMAIL)
         self.act()
         self.shell("binary.sh", "check", COMMIT)
+
+    def test_the_installers_folders_alone_are_changed_and_no_link_is_followed(self):
+        usr_local = self.root / "usr/local"
+        (usr_local / "bin").chmod(0o775)
+        (usr_local / "bin/tool").write_text("tool\n")
+        (usr_local / "bin/tool").chmod(0o666)
+        self.shell("users.sh", "act", EMAIL)
+        self.assertEqual((usr_local / "bin").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((usr_local / "bin/tool").stat().st_mode & 0o777, 0o666)
+        target = self.root / "opt/elsewhere"
+        target.mkdir(parents=True)
+        target.chmod(0o775)
+        (usr_local / "sbin").symlink_to(target)
+        self.assertIn("/usr/local/sbin is a link",
+                      self.shell("users.sh", "check", EMAIL, code=1))
+        self.assertIn("/usr/local/sbin is a link",
+                      self.shell("users.sh", "act", EMAIL, code=1))
+        self.assertEqual(target.stat().st_mode & 0o777, 0o775)
 
     def send(self):
         """The two runs before `act`: the helper's files, then the token."""
