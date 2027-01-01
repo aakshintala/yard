@@ -167,19 +167,9 @@ pub(crate) fn start_checks(config: &Config) -> Vec<Check> {
             .take()
             .or(may_write(&config.database).err());
     }
-    // yardd writes hook settings beside the charter even when the role runs
-    // on another machine. Prepare that directory before accepting the setup.
-    for (name, role) in config.roles.iter().flatten() {
-        if !role.activations || role.machines.is_empty() {
-            continue;
-        }
-        let Some(charter) = &role.charter else {
-            continue;
-        };
-        let dir = crate::activations::activation_dir(charter, name, &config.jobs.state);
-        let result = fs::create_dir_all(&dir)
-            .map_err(|error| format!("{}: {error}", dir.display()))
-            .and_then(|()| writable(&dir));
+    // Check without creating: doctor may run as a different user than yardd.
+    for (name, dir) in placed_activation_dirs(config) {
+        let result = writable(&dir).map_err(|error| format!("{}: {error}", dir.display()));
         checks.push(Check::new(format!("role {name} .activations"), result));
     }
     for file in brief_files() {
@@ -190,6 +180,24 @@ pub(crate) fn start_checks(config: &Config) -> Vec<Check> {
         checks.push(Check::new(format!("[jobs] briefs {file}"), read));
     }
     checks
+}
+
+/// Activation directories yardd needs for roles mapped to another machine.
+pub(crate) fn placed_activation_dirs(config: &Config) -> Vec<(&str, PathBuf)> {
+    config
+        .roles
+        .iter()
+        .flatten()
+        .filter(|(_, role)| role.activations && !role.machines.is_empty())
+        .filter_map(|(name, role)| {
+            role.charter.as_ref().map(|charter| {
+                (
+                    name.as_str(),
+                    crate::activations::activation_dir(charter, name, &config.jobs.state),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Whether this process may write `path`, asked of the kernel with no

@@ -982,6 +982,7 @@ It is written as `activation_check` under `[role.target]` in the runner's `.toml
 For an older account provisioned without it, the administrator adds that line and restarts the runner.
 Until then a role placed there is held, and the reason says so, unless `[jobs] activation_check = []` disables the version and pass requirement.
 On yardd's machine, for an activated role with a target machine mapping, yardd's startup and config-reload checks create `.activations/<role>` beside its charter and verify it is writable.
+`yard doctor` checks whether the directory can be made or written without creating it, even when run as root.
 A failure names the path; repair its permissions for yardd before starting or reloading.
 
 Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
