@@ -9,6 +9,63 @@ use std::sync::{Arc, Mutex};
 
 const SESSION: &str = "s_role";
 
+fn assert_role_rules(path: &Path) {
+    let rules = fs::read_to_string(path).unwrap();
+    let actual: Vec<Value> = rules
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let expected = [
+        "post",
+        "read",
+        "react",
+        "topic",
+        "work",
+        "resolve",
+        "ticket",
+        "note",
+        "answer",
+        "park",
+        "unpark",
+        "settle",
+        "finding",
+        "decision",
+        "approve",
+        "commitment",
+        "journal",
+        "lesson",
+        "entry",
+        "report",
+        "shelf",
+        "card",
+        "page",
+        "activation",
+        "session list",
+        "session show",
+        "session search",
+        "job show",
+        "job wait",
+        "status",
+        "waits",
+        "stats",
+        "search",
+        "query",
+        "find",
+        "guide",
+        "skill",
+        "help",
+    ];
+    let expected: Vec<Value> = expected
+        .iter()
+        .map(|command| {
+            json!({
+                "decision": "allow", "tool": "shell", "prefix": format!("yard {command}")
+            })
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 /// A clean role home, which a start requires. Keep the first session's
 /// environment for its resumes and inspect each activation's identity while
 /// its private files still exist. What the hub records goes beside the home,
@@ -27,6 +84,7 @@ fn hub(home: &Path, turns: usize) {
     fs::create_dir_all(home.join("run")).unwrap();
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
     let records = home.parent().unwrap().to_path_buf();
+    let rules = home.join("rules");
     thread::spawn(move || {
         let env = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         for turn in 1..=turns {
@@ -50,6 +108,7 @@ fn hub(home: &Path, turns: usize) {
                 let result = match command["command"].as_str().unwrap() {
                     "start" => {
                         started = true;
+                        fs::copy(&rules, records.join("start-rules")).unwrap();
                         fs::write(records.join("start.json"), args.to_string()).unwrap();
                         *env.lock().unwrap() = args["env"]
                             .as_array()
@@ -60,7 +119,10 @@ fn hub(home: &Path, turns: usize) {
                             .collect();
                         json!({"session_id": SESSION})
                     }
-                    "subscribe" if !started && args["level"] != "summary" => json!({"last_seq":1}),
+                    "subscribe" if !started && args["level"] != "summary" => {
+                        fs::copy(&rules, records.join("resume-rules")).unwrap();
+                        json!({"last_seq":1})
+                    }
                     _ => json!({}),
                 };
                 send(
@@ -88,7 +150,7 @@ fn hub(home: &Path, turns: usize) {
                         let shell = crate::testing::command("bash")
                             .args([
                                 "-c",
-                                "printf '%s\\n%s\\n' \"$YARD_TOKEN\" \"$YARD_ACTIVATION\"",
+                                "printf '%s\\n%s\\n%s\\n' \"$YARD_TOKEN\" \"$YARD_ACTIVATION\" \"$YARD_FIBER_ROLE\"",
                             ])
                             .envs(env)
                             .output()
@@ -150,6 +212,10 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
         .start(first_key, &activation(&setup, 9, "first-role-token"))
         .unwrap();
     assert_eq!(runner.wait(&first).unwrap(), JobState::Succeeded);
+    let rules = home.join("rules");
+    assert_role_rules(&rules);
+    assert_role_rules(&account.join("start-rules"));
+    fs::remove_file(&rules).unwrap();
     let first_dir = setup.job_dir(first_key);
     let start: Value =
         serde_json::from_slice(&fs::read(account.join("start.json")).unwrap()).unwrap();
@@ -172,7 +238,7 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
     );
     let one: Value =
         serde_json::from_slice(&fs::read(account.join("observed-1.json")).unwrap()).unwrap();
-    assert_eq!(one["shell"], "first-role-token\n9\n");
+    assert_eq!(one["shell"], "first-role-token\n9\n1\n");
     assert_eq!(one["target"], json!(fs::canonicalize(&first_dir).unwrap()));
     assert_eq!(
         (one["token_mode"].as_u64(), one["env_mode"].as_u64()),
@@ -189,6 +255,8 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
         )
         .unwrap();
     assert_eq!(runner.wait(&second).unwrap(), JobState::Succeeded);
+    assert_role_rules(&rules);
+    assert_role_rules(&account.join("resume-rules"));
     let second_dir = setup.job_dir(second_key);
     assert_eq!(
         fs::read_to_string(second_dir.join("fiber-session-env")).unwrap(),
@@ -196,13 +264,28 @@ fn a_fiber_activation_and_resume_use_the_current_private_identity() {
     );
     let two: Value =
         serde_json::from_slice(&fs::read(account.join("observed-2.json")).unwrap()).unwrap();
-    assert_eq!(two["shell"], "second-role-token\n10\n");
+    assert_eq!(two["shell"], "second-role-token\n10\n1\n");
     assert_eq!(two["target"], json!(fs::canonicalize(&second_dir).unwrap()));
     assert_eq!(
         (two["token_mode"].as_u64(), two["env_mode"].as_u64()),
         (Some(0o600), Some(0o600))
     );
     assert!(!second_dir.join("token").exists());
+
+    fs::write(&rules, "tampered rules\n").unwrap();
+    let third_key = "t-0-activation-1000-11";
+    let third = runner
+        .resume(
+            third_key,
+            &second,
+            &activation(&setup, 11, "third-role-token"),
+            "continue",
+        )
+        .unwrap();
+    assert_eq!(runner.wait(&third).unwrap(), JobState::Failed);
+    let error = fs::read_to_string(setup.job_dir(third_key).join("stderr")).unwrap();
+    assert!(error.contains(&rules.display().to_string()), "{error}");
+    assert_eq!(fs::read_to_string(&rules).unwrap(), "tampered rules\n");
 }
 
 #[test]

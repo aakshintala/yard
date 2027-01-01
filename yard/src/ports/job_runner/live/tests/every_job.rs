@@ -102,6 +102,10 @@ fn fiber_role_gets_network_instruction_without_changing_other_sessions() {
         section.contains("For every `yard` command, set `unconfined: true`"),
         "{section}"
     );
+    assert!(section.contains("skip the reviewer"));
+    assert!(section.contains("each `yard` command on its own"));
+    assert!(section.contains("flags after the subcommand"));
+    assert!(section.contains("--text-file"));
     assert!(
         section.contains("Keep the sandbox on for all other commands"),
         "{section}"
