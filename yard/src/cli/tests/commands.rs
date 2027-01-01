@@ -1152,6 +1152,16 @@ fn check_file(new: &Path, live: Option<&Path>) -> Result<Output, CliError> {
     crate::cli::run_in(&Cli::try_parse_from(args).unwrap(), &|_| None)
 }
 
+#[test]
+fn config_check_accepts_repos_with_roles() {
+    let dir = temp_dir("config-check-repo-roles");
+    let path = dir.join("yard.toml");
+    let text = testing::full(dir.join("yard.db").to_str().unwrap());
+    std::fs::write(&path, text).unwrap();
+    let output = check_file(&path, None).unwrap();
+    assert_eq!(output.code, 0, "{}", output.text);
+}
+
 /// A loadable config whose one repo lists `workflows`, written to `name`.
 fn with_workflows(dir: &Path, name: &str, workflows: &[(&str, bool)]) -> std::path::PathBuf {
     let database = dir.join("yard.db");
