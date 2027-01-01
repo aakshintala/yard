@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ports::job_runner::LaneToken;
+use crate::service::deploy::HostUpdate;
 use crate::store::{DeployStep, PostFilter, PostKind};
 use crate::update_helper::testing::{FakeHelper, Host};
 use crate::update_helper::{Action, Answer, Helper, OrderKind, UpdateOrder};
@@ -350,6 +351,42 @@ fn a_host_whose_previous_is_another_build_fetches_and_installs_the_old_one() {
     assert_eq!(yardd.told(), Vec::<String>::new());
 }
 
+/// Its machine slept through both deploys, so its worker is two builds old
+/// when it connects. A worker let in on it could be given a ticket.
+#[test]
+fn a_host_that_slept_through_two_deploys_is_let_in_only_on_the_newest_build() {
+    let yardd = yardd("update-slept", THIRD, Host::on(THIRD, Some(NEW)));
+    let slept = [HOSTS[1].to_string()];
+    for commit in [NEW, THIRD] {
+        let deploy = yardd.store.begin_deploy(commit, &[]).unwrap().unwrap();
+        assert!(yardd.store.leave_out_asleep(deploy.id, &slept).unwrap());
+        yardd
+            .store
+            .deploy_step(deploy.id, DeployStep::Workers)
+            .unwrap();
+        assert!(yardd.store.confirm_deploy(deploy.id).unwrap());
+        assert!(yardd.store.end_deploy(deploy.id, "done").unwrap());
+    }
+    let (shared, early) = (yardd.shared.clone(), Arc::new(AtomicBool::new(false)));
+    let seen = early.clone();
+    let lane = yardd.lane_as(HOSTS[1], Host::on(OLD, None), move |worker, commit| {
+        if shared.workers.get(HOSTS[1]).is_some() {
+            seen.store(true, Ordering::SeqCst);
+        }
+        *worker.version.lock().unwrap() = match commit == THIRD {
+            true => protocol::VERSION.to_string(),
+            false => format!("0.0.0+{commit}"),
+        };
+    });
+    wait_until("the worker to be let in", || yardd.connected(HOSTS[1]));
+    assert_eq!(lane.installed(), THIRD);
+    assert!(!early.load(Ordering::SeqCst), "let in on an old build");
+    wait_until("its update to be over", || {
+        yardd.shared.helpers.update_of(HOSTS[1]).is_none()
+    });
+    assert_eq!(yardd.told(), Vec::<String>::new());
+}
+
 #[test]
 fn a_host_whose_fallback_is_refused_stays_out_and_the_chief_hears_once() {
     for refused in ["fetch", "install"] {
@@ -371,6 +408,8 @@ fn a_host_whose_fallback_is_refused_stays_out_and_the_chief_hears_once() {
         });
 
         assert!(!yardd.connected(HOSTS[1]), "it takes no jobs");
+        let updates = HOSTS.map(|host| yardd.shared.helpers.update_of(host));
+        assert_eq!(updates, [None, Some(HostUpdate::Failed)]);
         assert_eq!([first.installed(), second.installed()], [OLD, NEW]);
         let mut wanted = vec![
             request("previous", &id),

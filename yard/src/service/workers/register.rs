@@ -261,6 +261,7 @@ impl Listener {
             let (helpers, tokens) = (&self.shared.helpers, &self.shared.tokens);
             helpers.refusing(&config, &store, tokens, host, update.as_ref())
         })?;
+        self.shared.helpers.note_update(host, None);
         Ok((host.clone(), proof))
     }
 

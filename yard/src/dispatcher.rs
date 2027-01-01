@@ -66,7 +66,7 @@ pub(crate) mod builds;
 mod cpu;
 pub(crate) mod quota_feed;
 pub mod release;
-mod waits;
+pub(crate) mod waits;
 pub(crate) mod wake;
 mod workflow_alerts;
 pub(crate) use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
@@ -80,6 +80,7 @@ mod main_waits;
 mod merge_stall;
 mod run_waits;
 mod shipped;
+pub(crate) mod sleeping;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
@@ -635,6 +636,8 @@ impl Dispatcher {
         if let Err(error) = self.store.fill_states() {
             eprintln!("yardd: rebuilding ticket state: {error}");
         }
+        progress.step("reading which rented hosts rest");
+        sleeping::note_resting(&self.store, &self.config, &self.shared)?;
         progress.step("checking GitHub allowance");
         if let Err(error) = github_usage::alert(&self.store, &self.config.alerts.github) {
             eprintln!("yardd: checking GitHub allowance: {error}");

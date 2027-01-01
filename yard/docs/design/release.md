@@ -216,6 +216,8 @@ It is public, so it names no machine, account or person.
 | 9 | A rented machine takes a real ticket (t-1894) | boat.dev |
 | 10 | Each guide of section 6 is followed from its first line by someone who did not write it: a user guide by a person or a chief on a clean machine, an extension guide by a job told to add a made-up adapter from the guide alone | As each guide says |
 
+The separate Grok owner trial in setup.md section 3 is not this release check and its stand-in tests do not show that Grok can host the chief.
+
 Steps already done by hand for an earlier build count only if nothing they cover has changed since.
 The row then names that build.
 

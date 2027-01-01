@@ -1,7 +1,9 @@
 //! Sleeping when idle and waking for a ticket (machines.md section 3).
 
 use super::*;
-use crate::store::{Reason, Waiting};
+use crate::service::deploy::HostUpdate;
+use crate::store::{DeployStep, Reason, Waiting};
+use crate::update_helper::{Answer, Helper};
 
 /// The default `idle_minutes`.
 const IDLE: i64 = 20 * MINUTE;
@@ -30,7 +32,7 @@ impl World {
     }
 
     /// A ticket on the sleeping host's disk asks for it.
-    fn asks(&self) -> TicketId {
+    pub(super) fn asks(&self) -> TicketId {
         self.ticked();
         let ticket = self.placed();
         self.waits(ticket, &Waiting::new(Reason::HostWaking).on(HOST));
@@ -329,6 +331,59 @@ fn work_cut_off_by_the_deadline_wakes_the_machine_after_a_restart() {
     world.after(MINUTE);
     assert_eq!((world.wants(), world.sent("start")), (needed_by(ticket), 2));
     assert!(world.alerts().is_empty());
+}
+
+/// A deploy left the machine out, and its worker is refused for its build. The
+/// ticket on its disk keeps it up while its helper is asked for yardd's build.
+/// Once the helper could not install it, the ticket neither keeps the machine
+/// up at a cost nor wakes it again.
+#[test]
+fn a_machine_whose_update_failed_sleeps_and_is_not_woken() {
+    let (world, worker) = World::up();
+    let ticket = world.asks();
+    world.after(IDLE);
+    assert_eq!(world.sent("stop"), 0, "{ticket} needs it");
+    world.shared.workers.remove(&worker);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let helpers = &world.shared.helpers;
+    helpers.set(Helper::default(), &commit[..12], "ghs_x");
+    let deploy = world.store.begin_deploy(commit, &[]).unwrap().unwrap();
+    let asleep = [HOST.to_string()];
+    assert!(world.store.leave_out_asleep(deploy.id, &asleep).unwrap());
+    world
+        .store
+        .deploy_step(deploy.id, DeployStep::Workers)
+        .unwrap();
+    assert!(world.store.end_deploy(deploy.id, "done").unwrap());
+    let refused = |last: Option<&Answer>| {
+        let tokens = Default::default();
+        let (order, _) = helpers.refusing(&world.config, &world.store, &tokens, HOST, last);
+        (order, helpers.update_of(HOST))
+    };
+    let (order, update) = refused(None);
+    assert_eq!(update, Some(HostUpdate::Going));
+    world.after(MINUTE);
+    world.after(IDLE);
+    assert_eq!(world.sent("stop"), 0, "its update may still end well");
+
+    let last = Answer {
+        id: Some(format!("{}-install", order.unwrap().id)),
+        action: Some("install".into()),
+        commit: Some(commit.into()),
+        outcome: "refused".into(),
+        reason: Some("the disk is full".into()),
+        running: None,
+        from: None,
+        to: None,
+    };
+    assert_eq!(refused(Some(&last)), (None, Some(HostUpdate::Failed)));
+    world.after(MINUTE);
+    world.after(IDLE);
+    assert_eq!((world.wants().0.as_str(), world.sent("stop")), (ASLEEP, 1));
+    world.fake.set_state("m-rented-1", State::Stopped);
+    let starts = world.sent("start");
+    world.run(HOUR);
+    assert_eq!(world.sent("start"), starts);
 }
 
 /// Nothing starts a machine yard holds, may delete, was refused, or has no
