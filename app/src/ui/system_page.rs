@@ -580,11 +580,15 @@ fn vitals(sys: &client::System, now: i64, down: Option<i64>, at: i64, k: &Kit) -
         .filter(|h| h.connected && !h.asleep())
         .count();
     let machine = if n == 1 { "machine" } else { "machines" };
+    let missing = sys
+        .hosts
+        .iter()
+        .any(|h| !h.connected && !h.asleep() && !h.waking());
     items.push(if on == n {
         item(known(Mark::Good), format!("{n} {machine} connected"), k)
     } else {
         item(
-            known(Mark::Bad),
+            known(if missing { Mark::Bad } else { Mark::Good }),
             format!("{on} of {n} {machine} connected"),
             k,
         )
@@ -911,11 +915,29 @@ mod tests {
         );
         body["hosts"][1]["rental"]["state"] = "waking".into();
         body["hosts"][1]["past"] = serde_json::json!([]);
-        let sys: client::System = serde_json::from_value(body).unwrap();
+        let sys: client::System = serde_json::from_value(body.clone()).unwrap();
         assert!(
             !trouble(&sys, NOW)
                 .iter()
                 .any(|r| r.says.contains("not connected") && r.says.contains(&name))
+        );
+        let (_, rt) = crate::ui::system_tests::system(&body.to_string(), crate::ui_tests::WIDE);
+        let elements = crate::ui_tests::on_screen(&rt);
+        let text = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some("1 of 2 machines connected"))
+            .unwrap();
+        let [x, y, _, h] = text.rect;
+        assert!(
+            elements.iter().any(|e| {
+                let [mx, my, mw, mh] = e.rect;
+                e.label.as_deref() == Some("Fine")
+                    && mx + mw <= x
+                    && x - (mx + mw) < 8.0
+                    && my < y + h
+                    && my + mh > y
+            }),
+            "waking host must not make the connection mark a fault"
         );
     }
 
