@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use crate::cli::CliError;
-use crate::config::Config;
+use crate::config::{Config, shown_host};
 use crate::dispatcher::sleeping::rented;
 use crate::service::{Lanes, Shared};
 use crate::store::machine_asks::{ASLEEP, UP};
@@ -84,7 +84,12 @@ pub(super) fn asleep_line(deploy: &Deploy) -> Option<String> {
     (!deploy.asleep.is_empty()).then(|| {
         format!(
             "Asleep, so left out: {}. Each gets this build when it wakes, before it takes work.",
-            deploy.asleep.join(", ")
+            deploy
+                .asleep
+                .iter()
+                .map(|host| shown_host(host))
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     })
 }
