@@ -102,12 +102,16 @@ fn a_slow_but_moving_rehearsal_passes() {
 
 /// Moving is not enough on its own: one that keeps moving still ends, at the
 /// longer limit on the clock, so a loop that never finishes is not left to run.
+///
+/// Its movers are short-lived processes sampled every 250 ms, so the stall limit
+/// is 2 s, not 1 s: a scan that runs late on a busy host must not read as a stall
+/// before the ceiling (4 times the stall, 8 s) is reached.
 #[cfg(target_os = "linux")] // Progress is read from /proc (rehearse/progress.rs).
 #[test]
 fn a_rehearsal_that_keeps_moving_ends_at_the_ceiling() {
     let dir = TempDir::new("rehearsal", "ceiling");
     let limits = Limits {
-        whole: Duration::from_secs(1),
+        whole: Duration::from_secs(2),
         ..SHORT
     };
     let state = ran(
@@ -118,7 +122,7 @@ fn a_rehearsal_that_keeps_moving_ends_at_the_ceiling() {
     );
     assert_eq!(
         describe(&state),
-        "Rehearsal failed: timed-out: it still ran after 4 s, so it and all it started were killed"
+        "Rehearsal failed: timed-out: it still ran after 8 s, so it and all it started were killed"
     );
 }
 
