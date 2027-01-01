@@ -1,9 +1,9 @@
 //! Standing rules installed for Fiber roles. Only these yard commands skip
 //! Fiber's reviewer; Fiber still classifies the whole shell command first.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const COMMANDS: &[&str] = &[
@@ -59,29 +59,59 @@ pub(super) fn content() -> String {
 /// Replace the complete file: Fiber reads it on every decision. The temporary
 /// file sits beside `.fiber`, not in it, so a start's home check never sees it.
 pub(super) fn install(home: &Path) -> Result<(), String> {
+    install_with(home, &mut fresh_name, &mut || {})
+}
+
+/// A temporary name no other process uses now: the pid, then a counter.
+fn fresh_name() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let target = home.join(".fiber/rules");
-    let temp = home.join(format!(
+    format!(
         ".yard-rules-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(content().as_bytes())?;
-        fs::rename(&temp, &target)
-    })();
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(format!(
+    )
+}
+
+/// `name` gives the next temporary name to try, and `written` runs once the
+/// temporary file holds the rules, before the rename. A name already taken,
+/// such as a crashed process's leftover with a reused pid, is skipped and
+/// left as it is.
+pub(super) fn install_with(
+    home: &Path,
+    name: &mut dyn FnMut() -> String,
+    written: &mut dyn FnMut(),
+) -> Result<(), String> {
+    let target = home.join(".fiber/rules");
+    let fail = |error: std::io::Error| {
+        format!(
             "cannot install Fiber rules at {}: {error}",
             target.display()
-        ));
+        )
+    };
+    let (temp, mut file) = create_temp(home, name).map_err(fail)?;
+    let result = file.write_all(content().as_bytes()).and_then(|()| {
+        written();
+        fs::rename(&temp, &target)
+    });
+    result.map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        fail(error)
+    })
+}
+
+/// Create a new file under the first free name `name` gives, in `home`.
+fn create_temp(home: &Path, name: &mut dyn FnMut() -> String) -> std::io::Result<(PathBuf, File)> {
+    const TRIES: usize = 16;
+    let mut last = None;
+    for _ in 0..TRIES {
+        let path = home.join(name());
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => last = Some(error),
+            Err(error) => return Err(error),
+        }
     }
-    Ok(())
+    Err(last.unwrap_or_else(|| ErrorKind::AlreadyExists.into()))
 }
 
 #[cfg(test)]

@@ -368,6 +368,35 @@ mod tests {
     }
 
     #[test]
+    fn a_check_during_an_install_does_not_refuse_its_temporary_file() {
+        let home = Home::new("mid-install");
+        let mut seen = None;
+        super::super::rules::install_with(
+            &home.0,
+            &mut || ".yard-rules-1-0".to_string(),
+            &mut || seen = Some(check(&home.0, MODEL)),
+        )
+        .unwrap();
+        assert_eq!(seen, Some(Ok(())));
+    }
+
+    #[test]
+    fn a_leftover_temporary_name_is_skipped_and_kept() {
+        let home = Home::new("leftover");
+        home.write(".yard-rules-1-0", "left by a crashed start");
+        let mut names = [".yard-rules-1-0", ".yard-rules-1-1"].into_iter();
+        super::super::rules::install_with(
+            &home.0,
+            &mut || names.next().unwrap().to_string(),
+            &mut || {},
+        )
+        .unwrap();
+        let leftover = fs::read_to_string(home.0.join(".yard-rules-1-0")).unwrap();
+        assert_eq!(leftover, "left by a crashed start");
+        assert_eq!(check(&home.0, MODEL), Ok(()));
+    }
+
+    #[test]
     fn only_yards_exact_global_rules_are_accepted() {
         let home = Home::new("yard-rules");
         super::super::rules::install(&home.0).unwrap();
