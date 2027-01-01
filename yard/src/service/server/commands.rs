@@ -1577,9 +1577,9 @@ impl Server {
             store.set_host_mark(id, Some(host), by)?;
             Ok::<_, CliError>(store.ticket(id)?)
         })?;
-        let text = crate::cli::ticket_line(&ticket);
+        let (value, text) = crate::cli::filed_output(store, &ticket)?;
         Ok(Output {
-            value: serde_json::to_value(&ticket).map_err(StoreError::from)?,
+            value,
             text,
             code: 0,
             raw: false,
