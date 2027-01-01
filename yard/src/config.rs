@@ -45,6 +45,7 @@ pub(crate) use host_names::{publish as publish_host_names, shown_condition, show
 pub use hosts::*;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
+pub(crate) use live::shared_copy;
 pub(crate) use load::*;
 pub use repo::*;
 pub(crate) use role::*;

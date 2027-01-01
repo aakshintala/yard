@@ -34,6 +34,7 @@ mod outside;
 pub mod owner;
 pub(crate) mod pass;
 pub mod quick_check;
+mod reads;
 pub mod rehearse;
 pub(crate) mod reload;
 pub(crate) mod repo_look;
@@ -163,6 +164,8 @@ pub struct Shared {
     pub(crate) sizes: slot::SlotSizes,
     /// The sweeps of the hosts' slot directories over their cap.
     pub(crate) sweeps: slot::CacheSweeps,
+    /// The store connection blocked requests read through.
+    pub(crate) reads: reads::SharedReads,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     requests: requests::Requests,
@@ -642,6 +645,7 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             sweeps: Default::default(),
+            reads: reads::SharedReads::default(),
             waits: AtomicUsize::new(0),
             requests: requests::Requests::noting(work.clone()),
             work,

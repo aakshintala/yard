@@ -866,6 +866,18 @@ pub(super) fn answer_command(
 /// How often a wait reads the board: two a second at most.
 pub(super) const POLL: Duration = Duration::from_millis(500);
 
+/// What a request that may block reads the store through: its own store, or
+/// in `yardd` the one connection blocked requests share.
+pub(crate) trait Reads {
+    fn read<R>(&self, read: impl FnOnce(&Store) -> R) -> Result<R, StoreError>;
+}
+
+impl Reads for Store {
+    fn read<R>(&self, read: impl FnOnce(&Store) -> R) -> Result<R, StoreError> {
+        Ok(read(self))
+    }
+}
+
 /// Where a wait takes its time from: the clock that sets its deadline, and
 /// the sleep between reads. A test passes its own, so it moves both.
 pub(crate) struct Pace<'a> {
@@ -983,7 +995,16 @@ pub(crate) fn wait_output(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
-    let mut posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    woken_output(store, for_name, posts)
+}
+
+/// What a wait that found `posts` answers, recording them picked up.
+pub(crate) fn woken_output(
+    store: &Store,
+    for_name: &str,
+    mut posts: Vec<Post>,
+) -> Result<Output, CliError> {
     store.mark_close_notes(&mut posts)?;
     store.pick_up_for_wait(
         for_name,
@@ -1037,8 +1058,8 @@ pub(super) fn stale_output(
 /// at the start plus the timeout, and a post was written by it when its `at`
 /// is no later. So a read that comes after the deadline still returns a post
 /// written before it, and leaves out one written after it.
-pub(super) fn wait_for_posts(
-    store: &Store,
+pub(crate) fn wait_for_posts(
+    reads: &impl Reads,
     pace: &Pace<'_>,
     addressee: &str,
     after: i64,
@@ -1066,8 +1087,8 @@ pub(super) fn wait_for_posts(
         open_questions: false,
     };
     loop {
-        let posts: Vec<Post> = store
-            .read_posts(&filter)?
+        let posts: Vec<Post> = reads
+            .read(|store| store.read_posts(&filter))??
             .into_iter()
             .filter(|post| deadline.is_none_or(|deadline| post.at.0 <= deadline.0))
             .collect();
