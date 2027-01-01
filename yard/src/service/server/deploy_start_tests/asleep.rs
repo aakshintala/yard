@@ -109,7 +109,31 @@ fn status_identifies_a_left_out_sleeping_host() {
     world.deploy(&["start"]).unwrap();
     let status = world.deploy(&["status"]).unwrap();
     assert!(
-        status.text.contains("sleeper: asleep, updated when it wakes"),
+        status
+            .text
+            .contains("sleeper: asleep, updated when it wakes"),
+        "{}",
+        status.text
+    );
+}
+
+#[test]
+fn status_still_says_not_connected_for_a_disconnected_host_not_asleep() {
+    let world = renting(
+        "status-disconnected",
+        &[("sleeper", ASLEEP), ("broken", UP)],
+    );
+    world.deploy(&["start", "--without", "broken"]).unwrap();
+    let status = world.deploy(&["status"]).unwrap();
+    assert!(
+        status.text.contains("broken: build not connected"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains("sleeper: asleep, updated when it wakes"),
         "{}",
         status.text
     );

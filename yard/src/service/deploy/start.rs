@@ -140,8 +140,12 @@ fn untested(repo: &str, sha: &str, macs: &[&str], own: &str) -> String {
     why
 }
 
-/// The build `host` is on, as far as yardd knows.
-fn build_of(config: &Config, shared: &Shared, host: &str) -> String {
+/// What `status` shows for a host left out asleep in place of its build.
+const ASLEEP_SHOWN: &str = "asleep, updated when it wakes";
+
+/// The build `host` is on, as far as yardd knows. A host the deploy left out
+/// asleep is shown as [`ASLEEP_SHOWN`] rather than as not connected.
+fn build_of(config: &Config, shared: &Shared, host: &str, asleep: &[String]) -> String {
     let own = shared.helpers.build().unwrap_or("unknown".to_string());
     // The review worker is no host of the config, and always a worker.
     if host != REVIEW_WORKER && (host == config.service.host || !config.remote(host)) {
@@ -156,6 +160,7 @@ fn build_of(config: &Config, shared: &Shared, host: &str) -> String {
             "{}, refused",
             sent.build.unwrap_or_else(|| "unknown".to_string())
         ),
+        _ if asleep.iter().any(|sleeper| sleeper == host) => ASLEEP_SHOWN.to_string(),
         _ => "not connected".to_string(),
     }
 }
@@ -168,6 +173,9 @@ pub(crate) fn status(
     clock: &dyn Clock,
 ) -> Result<Output, CliError> {
     let newest = store.newest_deploy()?;
+    let asleep: Vec<String> = newest
+        .as_ref()
+        .map_or_else(Vec::new, |(deploy, _)| deploy.asleep.clone());
     // One the running deploy began with is shown until that deploy ends.
     let review = review_worker_counts(store)?
         || matches!(&newest, Some((deploy, None)) if deploy.caps.contains_key(REVIEW_WORKER));
@@ -176,7 +184,12 @@ pub(crate) fn status(
         .keys()
         .map(String::as_str)
         .chain(review.then_some(REVIEW_WORKER))
-        .map(|host| (host.to_string(), json!(build_of(config, shared, host))))
+        .map(|host| {
+            (
+                host.to_string(),
+                json!(build_of(config, shared, host, &asleep)),
+            )
+        })
         .collect();
     let Some((deploy, outcome)) = newest else {
         let value = json!({"deploy": null, "hosts": hosts});
@@ -224,7 +237,12 @@ pub(crate) fn status(
         text.push_str(&format!("\nleft out: {}", named.join(", ")));
     }
     if !deploy.asleep.is_empty() {
-        text.push_str(&format!("\nleft out asleep: {}", deploy.asleep.join(", ")));
+        let shown: Vec<String> = deploy
+            .asleep
+            .iter()
+            .map(|host| crate::config::shown_host(host))
+            .collect();
+        text.push_str(&format!("\nleft out asleep: {}", shown.join(", ")));
     }
     let value = json!({
         "rehearsal": rehearsal, "verification": verification,
@@ -238,11 +256,12 @@ pub(crate) fn status(
 
 fn with_hosts(mut text: String, hosts: &serde_json::Map<String, serde_json::Value>) -> String {
     for (host, build) in hosts {
-        text.push_str(&format!(
-            "\n{host}: build {}",
-            build.as_str().unwrap_or_default(),
-            host = crate::config::shown_host(host)
-        ));
+        let build = build.as_str().unwrap_or_default();
+        let host = crate::config::shown_host(host);
+        match build == ASLEEP_SHOWN {
+            true => text.push_str(&format!("\n{host}: {build}")),
+            false => text.push_str(&format!("\n{host}: build {build}")),
+        }
     }
     text
 }
