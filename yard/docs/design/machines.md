@@ -270,7 +270,7 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 | 2 `binary` | Installs the update helper from yard's repo at `yardd`'s commit, then has the helper fetch `yardd`'s own build | Step 2 |
 | 3 `network` | Joins the private network and checks the access rules (section 2) | New |
 | 4 `token` | Puts the worker token in place (section 2) | Step 5 |
-| 5 `services` | Writes `worker.toml`, installs and enables the `yard-runner` and `yard-worker` units, and makes the runner want and follow the lane user's active systemd user service | Steps 6, 9 |
+| 5 `services` | Writes `worker.toml`, installs and enables the `yard-runner` and `yard-worker` units, makes the runner follow the lane user's active systemd user service, and orders both after disk settlement | Steps 6, 9 |
 | 6 `clones` | Clones the repos the host serves | Step 8 |
 | 7 `toolchain` | Runs the person's own script for compilers and the like, as root, when the config names one, and again only when its text changes | Step 7 |
 | 8 `logins` | Waits for the person to sign in to each model tool as `yard-lane` | Step 7 |
@@ -279,6 +279,12 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 - A service may start a fresh image on wake and restore its files only after the first services have started.
   Nothing may rely on what boot read from `/etc` or `/var` before that restoration.
   The services step writes the runner's dependency on the lane user's user service, starts that service and checks it is active.
+  In the boat.dev trial (t-3201), a full stop restored files through a temporary `ascii-lazyfs` disk while the real disk downloaded, then swapped in the real disk.
+  A start from a full stop took 80 to 150 seconds; a stop under about ten minutes resumed from memory in about 30 seconds.
+  A socket, or anything else tied to a file opened before the swap, must be opened after it: Fiber's hub otherwise leaves its socket on the retired mount and jobs cannot reach it.
+  The services step writes a oneshot disk-settlement unit and makes both the lane user's service and the runner want and follow it.
+  It checks once a second for `ascii-lazyfs` mounts at `/etc`, `/usr` or `/var/lib/yard*`, and lets services start after 480 seconds even if a mount remains, so the machine is not held indefinitely.
+  The setup check verifies the unit and drop-ins, but does not require the oneshot to have run.
 - Yard makes the units and files the same way for a rented host as INSTALL.md says for any other.
   The step scripts live in the repo and hold no secret.
 - `yardd` carries the step scripts and the update helper's files in its own binary, so they are always those of its own commit, and sends them through `run`.

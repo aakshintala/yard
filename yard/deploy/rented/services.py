@@ -53,7 +53,17 @@ def lane_user_unit():
 
 
 def service_files(files, user_unit):
-    return files + [["/etc/systemd/system/yard-runner.service.d/lane-user.conf",
+    settled = "yard-disk-settled.service"
+    disk_unit = ("[Unit]\nDescription=Wait for the rented machine's disk to settle\n"
+                 "[Service]\nType=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=500\n"
+                 "ExecStart=/bin/bash -c 'for i in {1..480}; do grep -Eq \"^[^ ]+ [^ ]+ [^ ]+ [^ ]+ /(etc|usr|var/lib/yard[^ ]*) .* ascii-lazyfs\" /proc/self/mountinfo || { echo \"settled after $i s\"; exit 0; }; sleep 1; done; echo \"not settled after 480 s\"'\n")
+    disk_dropin = f"[Unit]\nWants={settled}\nAfter={settled}\n"
+    return files + [[f"/etc/systemd/system/{settled}", disk_unit, "root:root", "644"],
+                    [f"/etc/systemd/system/{user_unit}.d/yard-disk-settled.conf",
+                     disk_dropin, "root:root", "644"],
+                    ["/etc/systemd/system/yard-runner.service.d/yard-disk-settled.conf",
+                     disk_dropin, "root:root", "644"],
+                    ["/etc/systemd/system/yard-runner.service.d/lane-user.conf",
                      f"[Unit]\nWants={user_unit}\nAfter={user_unit}\n", "root:root", "644"]]
 
 
