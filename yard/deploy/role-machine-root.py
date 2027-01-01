@@ -28,6 +28,11 @@ WORKER = "yard-worker"
 BIN = "/usr/local/bin"
 ROLE_PATH = "/usr/local/bin:/usr/bin:/bin"
 ROOT_PATH = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# Where each tool keeps its sign-in in a home, as docs/design/identities/unix-users.md
+# ("Logins") has it, and the file of keys a role's tools read.
+SIGN_INS = (".claude/.credentials.json", ".codex/auth.json", ".fiber/credentials", ".pi/agent/auth.json",
+            ".grok/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+            ".config/yard/harness.env")
 CHILDREN = ("jobs", "tmp", "session", "clones", "worktrees")
 # The sections of INSTALL.md that say how to set right what a check refuses.
 WORKER_GUIDE = {"linux": 'A lane host with `yardd` elsewhere', "darwin": "11. The Mac as a lane host"}
@@ -180,16 +185,22 @@ class Target:
         note, mapping, traces = self.note(), self.mapping(), self.traces()
         if not traces:
             return "new"
-        mine = note is not None and (mapping is None or self.at.canaries + "/store" in mapping["protected"])
-        if not mine:
-            raise Refused("role %s is already on this machine and this command did not make it (%s); "
-                          "it is never adopted" % (self.role, ", ".join(traces)))
+        self.made_here(note, mapping, traces)
+        if note.get("removing"):
+            raise Refused("`remove` took role %s off this machine and kept the account %s and its files; "
+                          "delete them with `remove ... --delete-files --confirm`, then add the role again"
+                          % (self.role, self.at.account))
         if mapping is None:
             return "partial"
         user = self.m.user(self.at.account)
         if user is None or user.pw_uid != mapping["uid"]:
             raise Refused("the account %s is not the one its mapping names" % self.at.account)
         return "provisioned"
+
+    def made_here(self, note, mapping, traces):
+        if note is None or not (mapping is None or self.at.canaries + "/store" in mapping["protected"]):
+            raise Refused("role %s is already on this machine and this command did not make it (%s); "
+                          "it is never adopted" % (self.role, ", ".join(traces)))
 
     def outward(self, name):
         """Whether an account of no shared group could read `name`."""
@@ -436,8 +447,12 @@ class Target:
             for name in (at.base, at.etc, at.runtime):
                 self.folder(name, 0o755)
         self.folder(at.notes, 0o700)
-        if self.note() is None:
-            if self.traces():
+        note, traces = self.note(), self.traces()
+        if note and note.get("removing") and not traces:  # A removal that stopped with only its note left.
+            self.m.path(at.note).unlink()
+            note = None
+        if note is None:
+            if traces:
                 self.state()  # Refuses: someone made it since the first look.
             self.write_note(restart_worker=True)
         self.folder(at.canaries, 0o700)
@@ -541,9 +556,12 @@ class Target:
         for name in [at.home + "/" + c for c in CHILDREN] + [at.home, at.socket_dir]:
             if m.path(name).exists():
                 m.path(name).rmdir()
+        self.forget_account()
+
+    def forget_account(self):
         for kind, mac, linux in (("user", "/Users/", "userdel"), ("group", "/Groups/", "groupdel")):
             if self.record(kind):
-                self.do(["dscl", ".", "-delete", mac + at.account] if self.mac else [linux, at.account])
+                self.do(["dscl", ".", "-delete", mac + self.at.account] if self.mac else [linux, self.at.account])
 
     def do(self, argv):
         code, said = self.m.run(argv)
@@ -576,21 +594,34 @@ class Target:
     def worker_runs(self):
         return self.runs("dev.yard.worker", WORKER)
 
-    def restart_worker(self):
-        """Give the running worker the groups of the roles just added. Its jobs go on."""
+    def restart_worker(self, removing=False):
+        """Give the running worker the groups of the roles just added or
+        removed. Its jobs go on. A removal does not start a stopped worker:
+        its next start reads the groups anew."""
         notes = {p: json.loads(p.read_text()) for p in self.m.path(self.at.notes).glob("*.json")}
         waiting = [note["role"] for note in notes.values() if note.get("restart_worker")]
         if not waiting:
+            return False
+        if removing and not self.worker_runs() and not self.processes(self.m.user(WORKER)):
+            self.groups_settled(waiting)
             return False
         self.do(["launchctl", "kickstart", "-k", "system/dev.yard.worker"] if self.mac
                 else ["systemctl", "restart", WORKER])
         for _ in range(20):
             self.m.sleep(1)
             if self.worker_runs():
-                for role in waiting:
-                    Target(self.m, role, {}).write_note(restart_worker=False)
+                self.groups_settled(waiting)
                 return True
         raise Refused("the worker did not start again")
+
+    def groups_settled(self, roles):
+        """Note that the worker no longer has to restart for these roles."""
+        for role in roles:
+            target = Target(self.m, role, {})
+            if target.note().get("removing") and not target.traces():
+                self.m.path(target.at.note).unlink()  # Nothing is kept, so nothing to come back to.
+            else:
+                target.write_note(restart_worker=False)
 
     def logins(self, tools):
         """Whether each tool is signed in as the role's account. Starts no sign-in."""
@@ -607,6 +638,112 @@ class Target:
                 found[name] = {0: "signed in", 124: "did not answer"}.get(
                     ask("/usr/bin/env", *argv), "not signed in")
         return found
+
+
+    # ---- Removing. The note goes last, so an unfinished removal is gone on with.
+
+    def removal(self):
+        """What there is to remove. Changes nothing, and refuses what this
+        command did not make."""
+        if self.m.platform not in WORKER_GUIDE:
+            raise Refused("only Linux and macOS are supported")
+        note, mapping, traces = self.note(), self.mapping(), self.traces()
+        user = self.m.user(self.at.account)
+        if traces:
+            self.made_here(note, mapping, traces)
+            self.same_account(note, mapping, user)
+        state = "none" if not traces and note is None else "kept" if (note or {}).get("removing") else "there"
+        return dict(state=state, account=self.at.account, home=self.at.home, user=user is not None)
+
+    def same_account(self, note, mapping, user):
+        uid = mapping["uid"] if mapping else (note or {}).get("uid")
+        if user is not None and uid is not None and user.pw_uid != uid:
+            raise Refused("the account %s is not the one this command made" % self.at.account)
+
+    def stop_runner(self):
+        """Stop the role's runner for good, and see nothing of the account run."""
+        at, user = self.at, self.m.user(self.at.account)
+        if self.mac:
+            if self.m.run(["launchctl", "print", "system/" + at.label])[0] == 0:
+                self.do(["launchctl", "bootout", "system/" + at.label])
+            if self.m.path(at.plist).exists():
+                self.m.path(at.plist).unlink()
+            if user:  # macOS starts services of its own for an account; none may be there to stop.
+                self.m.run(["launchctl", "bootout", "user/%d" % user.pw_uid])
+        elif self.mapping() is not None or self.runs(at.label, at.unit):
+            # The unit file is a template every role shares: it stays.
+            self.do(["systemctl", "disable", "--now", at.unit])
+        for _ in range(10):
+            left = self.processes(user)
+            if not left and not self.runs(at.label, at.unit):
+                return
+            self.m.sleep(1)
+        raise Refused("the account %s still runs something (processes %s); stop it first"
+                      % (at.account, ", ".join(left) or "of its runner"))
+
+    def processes(self, user):
+        if user is None:
+            return []
+        code, said = self.m.run(["pgrep", "-u", str(user.pw_uid)])
+        if code not in (0, 1):
+            raise Refused("pgrep failed: " + said.strip())
+        return said.split()
+
+    def sign_out(self):
+        """Remove the tools' sign-ins. It runs as the account itself: the home
+        is the role's, so a link in it must reach nothing the role could not."""
+        user = self.m.user(self.at.account)
+        if user is None or not self.m.path(self.at.home).exists():
+            return
+        code, said = self.m.run(["/bin/rm", "-rf", "--", *[self.at.home + "/" + name for name in SIGN_INS]],
+                                user=user)
+        if code != 0:
+            raise Refused("a sign-in could not be removed: " + said.strip())
+
+    def clean(self):
+        """Remove the role's settings, policy and socket folder, and the
+        worker's way in. Returns the other copies of its settings."""
+        at, m, user, mapping = self.at, self.m, self.m.user(self.at.account), self.mapping()
+        uid, note = mapping["uid"] if mapping else user.pw_uid if user else None, self.note() or {}
+        group = m.group(at.account)
+        member = group is not None and WORKER in group.gr_mem
+        # A running worker keeps the group until it restarts. Noted before the
+        # change, so a removal that stops in between still restarts it.
+        self.write_note(removing=True, uid=note.get("uid", uid),
+                        restart_worker=member or bool(note.get("restart_worker")))
+        if member:
+            self.do(["dseditgroup", "-o", "edit", "-d", WORKER, "-t", "user", at.account] if self.mac
+                    else ["gpasswd", "-d", WORKER, at.account])
+        for name in (at.policy, at.socket_dir):
+            if m.path(name).exists():
+                shutil.rmtree(str(m.path(name)))
+        for name in (at.config, at.mapping):
+            if m.path(name).exists():
+                m.path(name).unlink()
+        if not self.traces() and not self.note()["restart_worker"]:  # Nothing to come back to.
+            m.path(at.note).unlink()
+        return [name for name in at.settings if os.path.lexists(str(m.path(name)))]
+
+    def delete(self):
+        """Delete the account `clean` left, and everything in its home."""
+        at, m, note, user = self.at, self.m, self.note(), self.m.user(self.at.account)
+        if note is None and not self.traces():
+            return
+        if note is None or not note.get("removing"):
+            raise Refused("the setup of role %s is not removed yet" % self.role)
+        if note.get("restart_worker"):  # Its group's number may be given to another group.
+            raise Refused("the worker still holds the group of role %s until it restarts" % self.role)
+        self.same_account(note, None, user)
+        if user is not None and user.pw_dir not in (at.home, "", "/var/empty"):
+            raise Refused("the account %s is not as this command makes it" % at.account)
+        left = self.processes(user)
+        if left:
+            raise Refused("the account %s still runs something (processes %s); stop it first"
+                          % (at.account, ", ".join(left)))
+        if m.path(at.home).exists():
+            shutil.rmtree(str(m.path(at.home)))
+        self.forget_account()
+        m.path(at.note).unlink()
 
 
 # ---- yardd's own machine.
@@ -734,7 +871,7 @@ def serve(call, machine=None):
         if op in local:
             return {"ok": local[op](machine, **args)}
         if op not in ("facts", "prepare", "provision", "start", "restart_worker", "logins",
-                      "inspect", "check_works"):
+                      "inspect", "check_works", "removal", "stop_runner", "sign_out", "clean", "delete"):
             raise Refused("unknown call " + op)
         return {"ok": getattr(Target(machine, call["role"], call.get("files", {})), op)(**args)}
     except (Refused, OSError, ValueError, KeyError) as error:

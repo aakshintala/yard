@@ -9,6 +9,7 @@ Nothing here moves an existing role, creates an exploring role, installs a login
 Existing local placements, including the legacy shared account, remain unchanged until explicitly migrated.
 Ticket t-3484 adds `deploy/role-machine.py add`, one administrator command for both machines (section 4); it is tested against fake machines, and its first run on a real Linux host and a real Mac is outstanding.
 Ticket t-3485 adds `deploy/role-machine.py check`, which reports what a role's setup on a machine lacks and changes nothing (section 4); it too is tested against fake machines only.
+Ticket t-3486 adds `deploy/role-machine.py remove`, which takes that setup away again (section 4); it too is tested against fake machines only, and its first run on a real Linux host and a real Mac is outstanding.
 Ticket 2 adds administrator-only fresh account provisioning on Linux/macOS, private directories and actual protected read probes, root-owned account mappings and immutable policy bundles.
 The target runner checks its own account and the service peer uid, refuses another role or policy digest and lane/git calls, and drops inherited login environment.
 Legacy local runner configuration remains unchanged.
@@ -120,6 +121,7 @@ As built (t-3254):
 - The mapping is administrator config in `yard.toml`: `account`, `uid`, `runner` and `policy_digest` under `[roles.<name>.machines.<host>]`, written by `deploy/role-machine.py add` from what it set up on that host (section 4).
   A role never sets it.
   `deploy/role-machine.py check` compares it with the protected mapping on that host, and its `policy_digest` with the approved policy and the bundle installed there.
+  `deploy/role-machine.py remove` takes it out again.
 - A start is held, with the reason, when the host has no mapping, identity enforcement is off, the mapping changed after the run's route was saved, the host has no live link, or the relay cannot be opened, which includes a runner socket owned by another uid.
   It is tried again at later ticks.
   It never runs on yardd's own machine instead.
@@ -213,6 +215,25 @@ As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells t
   Such a change waiting for a restart is its own failure, and no copy is called disposable until it is settled.
   Any other copy of that role's settings in a place the guide names is a failure: an administrator once edited a copy the service does not read, and nothing said so.
 - Repairs are printed, never made, and it signs in to nothing.
+
+As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete-files]` takes the setup away again.
+
+- Without `--confirm` it makes every check, prints what it would do and changes nothing.
+- It refuses, naming each, while yard's store has on that machine a queued or running session of the role, a helper, a placed thread, an unfinished move or a lost job not accounted for, or when the machine is the role's default.
+  It asks `yard role show <role> --host <host>` on yardd's machine; no clear answer is a refusal too.
+- An account `add` did not make is refused, as `add` refuses to adopt one.
+- The mapping leaves yard's configuration first, so yardd stops using the account before its runner stops.
+  A failed `yard config check` or `yard config reload` puts the file back, and so does work that came in before the reload.
+- Then, on the other machine: the runner is stopped and not started at boot, the tools' sign-in files are removed as the role's own account, and the mapping, settings, policy and socket folder are removed.
+  It stops if the account still runs a process, or if a tool still says it is signed in.
+  Sessions outlive their runner on Linux, so the process check is what shows none is left.
+- The account and the rest of its home are kept, and it says so, unless `--delete-files` is given.
+  `add` refuses a role whose account was kept this way, because its files were not made by that setup; `--delete-files` may be given later to clear them.
+- The worker leaves the role's group and is then restarted, since a running process keeps the groups it started with.
+  The account and group are deleted only after that, because the system may give the group's number to another group.
+  The note records the restart as due before the membership changes, so an interrupted removal still makes it.
+- Each step can be repeated, and its own note on that machine goes last, so the same command finishes an interrupted removal.
+- The tool check and canaries every role there shares stay, and so does the Linux unit template.
 
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
@@ -309,6 +330,7 @@ Read APIs return role default, saved override, effective host/account label, gen
 Role-wide `placements` includes only threads with a queued/running activation or a pending move.
 Look these up from current work using its indexes, not by scanning historical placements.
 An idle thread retains its saved override in `thread_machines`.
+`yard role show <role> --host <host>` lists the idle placements on that one machine too.
 Host members use the running and per-role queued indexes; status reads members once per host.
 Human role, session and status commands print words, not machine JSON: sessions name selected host, actual host and state (no machine words for a job reader); status names each role, activation and state, and each helper job and state, omitting empty member lists.
 

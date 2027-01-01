@@ -96,6 +96,8 @@ class Machine(ROOT.Machine):
         self.reads = None  # Another settings file than the guide's, given to the runner.
         self.loaded = None  # And one its unit names since, not given to the runner yet.
         self.edited, self.disabled = "no", ""
+        self.processes = ""  # What the role's account still runs.
+        self.held = set()  # The groups the running worker started with.
 
     # ---- Its disk.
 
@@ -206,6 +208,10 @@ class Machine(ROOT.Machine):
             if "provision-role.py" in line:
                 return 0, self.provision(argv[2], argv[3:])
             self.step(line)
+            if argv[0] == "groupdel" or argv[:3] == ["dscl", ".", "-delete"] and "/Groups/" in line:
+                if self.groups[line.replace("/", " ").split()[-1]].gr_name in self.held and (
+                        {"yard-worker", "dev.yard.worker"} & self.running):
+                    raise ValueError("the running worker still holds the group")
         except (ValueError, OSError) as error:
             return 1, str(error)
         if argv[0] == "/bin/sh" and "command -v" not in argv[2]:
@@ -215,6 +221,27 @@ class Machine(ROOT.Machine):
             return 0 if argv[-1] in self.installed else 1, ""
         if argv[0] == "/usr/bin/env":
             return 0 if argv[1] in self.signed_in else 1, ""
+        if argv[0] == "pgrep":
+            found = self.processes
+            if argv[-1] == str(self.accounts["yard-worker"].pw_uid):
+                found = "90\n" if {"yard-worker", "dev.yard.worker"} & self.running else ""
+            return 0 if found else 1, found
+        if argv == ["systemctl", "restart", "yard-worker"] or argv[:2] == ["launchctl", "kickstart"]:
+            self.running.add("yard-worker" if self.platform == "linux" else "dev.yard.worker")
+            self.held = {name for name, group in self.groups.items() if "yard-worker" in group.gr_mem}
+        if argv[0] == "/bin/rm":
+            self.signed_out_as = user.pw_name
+            for name in argv[3:]:
+                if name.endswith("/.claude/.credentials.json"):
+                    self.signed_in.discard("claude")
+                if self.path(name).is_dir():
+                    shutil.rmtree(self.path(name))
+                elif self.path(name).exists():
+                    self.path(name).unlink()
+        if argv[:2] == ["gpasswd", "-d"] or (argv[0] == "dseditgroup" and "-d" in argv):
+            self.groups[argv[-1]].gr_mem.remove("yard-worker")
+        if argv[:2] == ["systemctl", "disable"] or argv[:2] == ["launchctl", "bootout"]:
+            self.running.discard(argv[-1].replace("system/", ""))
         if argv[0] in ("userdel", "groupdel"):
             del (self.accounts if argv[0] == "userdel" else self.groups)[argv[1]]
         if argv[0] == "dscl":
@@ -279,6 +306,7 @@ class Home(Machine):
         self.running.add("yardd")
         self.refuse, self.link, self.unmapped = None, "connected", None
         self.loaded = self.files()
+        self.work, self.after_reload = {}, None  # What `role show --host` answers, now and after a reload.
 
     def files(self):
         return [self.path("/etc/yard/" + n).read_text() for n in ("yard.toml", "roles.d/beta.toml")]
@@ -286,16 +314,20 @@ class Home(Machine):
     def run(self, argv, **how):
         if argv[:2] == ["/usr/local/bin/yard", "doctor"]:
             return 0, self.doctor(Path(argv[3]), argv[5], argv[7])
+        if "show" in argv and "role" in argv:
+            on_host = dict(default=False, sessions=[], helpers=[], threads=[], moves=[], lost=[])
+            return 0, self.work if isinstance(self.work, str) else json.dumps(
+                [{"name": argv[-4], "on_host": dict(on_host, **self.work)}])
         if "doctor" in argv:
             return 0, self.doctor(Path(self.path("/etc/yard/yard.toml")), argv[-3], argv[-1])
         if argv[-2:] == ["config", "check"] or argv[-2:] == ["config", "reload"]:
-            added = "policy_digest" in "".join(self.files())
-            if added and self.refuse == argv[-1]:
+            if self.files() != self.loaded and self.refuse == argv[-1]:
                 return 1, "made to refuse"
             if argv[-1] == "reload":
                 if "YARD_URL=socket" not in argv:
                     return 1, "no YARD_TOKEN for [client] url"
                 self.loaded = self.files()
+                self.work, self.after_reload = self.after_reload or self.work, None
             return 0, "config ok"
         return super().run(argv, **how)
 
