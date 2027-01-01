@@ -31,6 +31,20 @@ fn open_page(fake: &Arc<Fake>, size: (f32, f32), theme: rune::ColorScheme) -> ru
 }
 
 #[test]
+fn today_recent_row_shows_only_time() {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let clock = rune::LocalTime::at_offset(at, 0);
+    let expected = format!("{:02}:{:02}", clock.hour, clock.minute);
+    let fake = Arc::new(Fake::console());
+    let mut page: serde_json::Value = serde_json::from_str(crate::fixtures::recent::serve("/api/recent").unwrap()).unwrap();
+    page["topics"][3]["last_at"] = at.into();
+    fake.serve("/api/recent", page.to_string());
+    let rt = open_page(&fake, PHONE, rune::ColorScheme::Light);
+    let actual: Vec<_> = rt.elements().iter().filter(|e| e.path.contains("unread-11/")).filter_map(|e| e.text.clone()).collect();
+    assert!(actual.contains(&expected), "expected {expected:?} in row, got {actual:?}");
+}
+
+#[test]
 fn seen_write_updates_recent_row_before_refresh() {
     let fake = Arc::new(Fake::console());
     fake.answer_writes(200, r#"{"ok":true}"#);
