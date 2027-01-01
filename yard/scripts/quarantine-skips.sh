@@ -22,6 +22,10 @@
 # it builds with cargo test, not nextest (t-1252).
 #
 # Usage: quarantine-skips.sh yard|app [--nextest | --check-listed <list.json>]
+#
+# The script needs bash: started by sh (dash on Ubuntu), it hands itself to
+# bash before any bash-only line is read (the ticket's check runs it with sh).
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 set -euo pipefail
 ws="${1:-}"
 case "$ws" in

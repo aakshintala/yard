@@ -902,8 +902,9 @@ fn fiber_role_env(
     activation: Option<&str>,
     var: &dyn Fn(&str) -> Option<String>,
 ) -> io::Result<()> {
-    let mut script =
-        String::from("unset YARD_TOKEN YARD_TOKEN_FILE YARD_ACTIVATION YARD_URL YARD_CONFIG\n");
+    let mut script = String::from(
+        "unset YARD_TOKEN YARD_TOKEN_FILE YARD_ACTIVATION YARD_URL YARD_CONFIG\nexport YARD_FIBER_ROLE=1\n",
+    );
     if let Some(id) = activation {
         let token = var("YARD_TOKEN")
             .filter(|token| !token.is_empty())

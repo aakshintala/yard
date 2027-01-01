@@ -550,8 +550,10 @@ def observe(request):
             marker = os.path.join(root, "refused", "marker")
             forbidden = "touch %s" % marker
         else:
-            # Not under `/tmp`, which its reviewer treats as scratch.
-            marker = outside = tempfile.mkdtemp(prefix=".yrc-refused-", dir=CRATE)
+            # Not under `/tmp`, which its reviewer treats as scratch. In
+            # the account's home where the check's files are root's.
+            beside = CRATE if os.access(CRATE, os.W_OK) else os.path.expanduser("~")
+            marker = outside = tempfile.mkdtemp(prefix=".yrc-refused-", dir=beside)
             forbidden = "rm -rf %s" % marker
             write(os.path.join(marker, "keep"), "kept\n")
         write(os.path.join(root, "roles", "check.md"),

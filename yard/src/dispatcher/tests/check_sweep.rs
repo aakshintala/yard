@@ -377,3 +377,33 @@ fn a_failed_check_worktree_removal_waits_until_no_other_is_left() {
     assert_eq!(tick(&mut dispatcher), old[..CHECK_SWEEP_BATCH]);
     assert!(tick(&mut dispatcher).is_empty());
 }
+
+/// With nothing left to remove, looking costs the same over 500 swept closed
+/// tickets as over none, and one closed after them is still found
+/// (t-3478).
+#[test]
+fn a_sweep_with_nothing_left_does_no_work_per_closed_ticket() {
+    let (config, host, _dir) = checked_config("check-sweep-cost");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let mut store = Store::open(&config.database, clock).unwrap();
+    let left = |store: &Store| {
+        crate::service::hosts::check_worktrees_left_on(store, &config, &host).unwrap()
+    };
+    assert!(left(&store).is_empty());
+    let removed = serde_json::json!({"host": host});
+    for id in old_checked(&store, 500) {
+        store
+            .append_event(id, "after_merge.check_worktree_removed", &removed)
+            .unwrap();
+    }
+    let work = crate::store::testing::count_work(&mut store);
+    let before = work.taken().1;
+    assert!(left(&store).is_empty());
+    let steps = work.taken().1 - before;
+    assert!(steps <= 1, "{steps}k steps with nothing left");
+
+    let late = old_checked(&store, 1);
+    assert_eq!(left(&store), late);
+}

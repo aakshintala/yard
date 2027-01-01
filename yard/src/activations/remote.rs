@@ -144,7 +144,7 @@ pub(crate) fn remote_role(
         Some(saved) => saved,
         None => {
             let placement = store.activation_placement(row.id).map_err(read)?;
-            if placement.host == config.service.host || !config.remote_roles.is_on() {
+            if placement.host == config.service.host {
                 return Ok(None);
             }
             let mapping = config
@@ -184,16 +184,13 @@ pub(super) fn refused(
     if host == config.service.host {
         return Ok(None);
     }
+    if let Some(why) = config.remote_role_refusal(&row.role, &host) {
+        return Ok(Some(why));
+    }
     let mapping = match config.role_mapping(&row.role, &host) {
         Ok(mapping) => mapping,
         Err(reason) => return Ok(Some(reason)),
     };
-    if config.identity.enforce != Enforce::On {
-        return Ok(Some(format!(
-            "role {} cannot run on host {host} while identity enforcement is off",
-            row.role
-        )));
-    }
     let changed = match store.role_route(row.id)? {
         Some(saved) => saved.mapping_revision != mapping.revision()?,
         None => false,

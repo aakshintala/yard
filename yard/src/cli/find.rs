@@ -166,10 +166,21 @@ pub(super) fn ask(
     })?;
     let repos: Vec<Known> = serde_json::from_value(may.value)?;
     let here = std::env::current_dir().map_err(CliError::Exe)?;
-    let source = source(&here, args.repo.as_deref(), &repos)?;
+    let source = source_with(&here, args.repo.as_deref(), &repos, &|known| {
+        let home = std::env::var_os("HOME").ok_or_else(|| {
+            CliError::Usage("HOME is not set; set it to create a repository copy".into())
+        })?;
+        let url = format!("https://github.com/{}.git", known.name);
+        copy_for_find(known, Path::new(&home), &url, &|| {
+            find_token(config, env, &known.name)
+        })
+    })?;
     let (scratch, commit) = match &source {
         Some(source) => {
-            let (scratch, commit) = source.at_main()?;
+            // A public clone can be read without a login. A private copy needs
+            // the same narrowly scoped token again to refresh on later finds.
+            let token = find_token(config, env, &source.name).ok();
+            let (scratch, commit) = source.at_main_with_token(token.as_deref())?;
             (scratch, Some(commit))
         }
         None => (Scratch::new()?, None),
@@ -253,7 +264,12 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 /// The clone `dir` is in when it is `repo`'s (any repo's when none is
 /// named), else yardd's clone of `repo`, or of its only repo.
 /// `None`: the records alone are read.
-fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Source>, CliError> {
+fn source_with(
+    dir: &Path,
+    repo: Option<&str>,
+    repos: &[Known],
+    copy: &dyn Fn(&Known) -> Result<PathBuf, CliError>,
+) -> Result<Option<Source>, CliError> {
     let of = |name: &str| repos.iter().find(|known| known.name == name);
     if let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) {
         let top = PathBuf::from(top);
@@ -296,9 +312,141 @@ fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Sour
             path: known.clone.clone(),
             name,
         })),
-        _ => Err(CliError::Usage(format!(
-            "no clone of {name} here or in yardd's clones"
+        Some(known) => Ok(Some(Source {
+            main: known.base.clone(),
+            path: copy(known)?,
+            name,
+        })),
+        None => Err(CliError::Usage(format!(
+            "repository {name} is not served by yard; add it to yard's configuration first"
         ))),
+    }
+}
+
+fn copy_for_find(
+    known: &Known,
+    home: &Path,
+    url: &str,
+    token: &dyn Fn() -> Result<String, CliError>,
+) -> Result<PathBuf, CliError> {
+    match public_copy(known, home, url) {
+        Ok(path) => Ok(path),
+        Err(_) => copy_with_token(known, home, url, Some(&token()?)),
+    }
+}
+
+/// Create a public copy without consulting the caller's Git credentials.
+fn public_copy(known: &Known, home: &Path, url: &str) -> Result<PathBuf, CliError> {
+    copy_with_token(known, home, url, None)
+}
+
+/// Ask yardd for a token restricted to reading this configured repository.
+fn find_token(
+    config: Option<&Config>,
+    env: &dyn Fn(&str) -> Option<String>,
+    repo: &str,
+) -> Result<String, CliError> {
+    let request = crate::service::server::Request {
+        command: Command::GhToken(super::GhTokenArgs {
+            repo: repo.to_string(),
+            workflows: false,
+            read_only: true,
+            job: None,
+        }),
+        stdin: String::new(),
+        token: super::token(config, env)?,
+    };
+    Ok(super::send(config, &request)?.text)
+}
+
+/// Supply only Yard's held token through its credential helper, never in a URL or argument.
+fn with_token(process: &mut Process, token: &str) -> Result<(), CliError> {
+    let binary = std::env::current_exe().map_err(CliError::Exe)?;
+    let binary = binary.to_string_lossy().replace('\'', "'\\''");
+    process
+        .args([
+            "-c",
+            &format!("credential.helper=!'{binary}' credential"),
+            "-c",
+            "credential.https://github.com.useHttpPath=true",
+        ])
+        .env("YARD_GIT_TOKEN", token);
+    Ok(())
+}
+
+fn copy_with_token(
+    known: &Known,
+    home: &Path,
+    url: &str,
+    token: Option<&str>,
+) -> Result<PathBuf, CliError> {
+    let parts: Vec<_> = known.name.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || *part == "."
+                || *part == ".."
+                || part.starts_with('-')
+                || !part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
+    {
+        return Err(CliError::Usage(format!(
+            "invalid repository name: {}",
+            known.name
+        )));
+    }
+    let parent = home.join("clones").join(parts[0]);
+    let target = parent.join(parts[1]);
+    let failure = |why: &str| {
+        CliError::Service(format!(
+            "cannot make a copy of {}: {why}. Check the network and access to the repository, including its private contents",
+            known.name
+        ))
+    };
+    std::fs::create_dir_all(&parent).map_err(|e| failure(&e.to_string()))?;
+    if target.join(".git").exists() {
+        return Ok(target);
+    }
+    if target.exists() {
+        return Err(failure(
+            "the destination exists but is not a working copy; move it aside and retry",
+        ));
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos());
+    let temp = parent.join(format!(
+        ".yard-find-{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&temp).map_err(|e| failure(&e.to_string()))?;
+    let scratch = Scratch(temp);
+    let mut process = Process::new("git");
+    process.args(["-c", "credential.helper=", "-c", "core.askPass="]);
+    if let Some(token) = token {
+        with_token(&mut process, token)?;
+    }
+    let output = process
+        .args(["clone", "--", url])
+        .arg(&scratch.0)
+        .stdin(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_ASKPASS")
+        .output()
+        .map_err(|e| failure(&e.to_string()))?;
+    if !output.status.success() {
+        return Err(failure(String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    match std::fs::rename(&scratch.0, &target) {
+        Ok(()) => Ok(target),
+        Err(_) if target.join(".git").exists() => Ok(target),
+        Err(e) => Err(failure(&e.to_string())),
     }
 }
 
@@ -325,9 +473,32 @@ impl Drop for Scratch {
 impl Source {
     /// A clone of this repository at main, and main's commit. Main is
     /// fetched first; without a network the last fetched one is read.
+    #[cfg(test)]
     fn at_main(&self) -> Result<(Scratch, String), CliError> {
+        self.at_main_with_token(None)
+    }
+
+    fn at_main_with_token(&self, token: Option<&str>) -> Result<(Scratch, String), CliError> {
         let failed = |what: &str| CliError::Service(format!("{}: {what}", self.name));
-        let _ = git(&self.path, &["fetch", "-q", "origin", &self.main]);
+        if let Some(token) = token {
+            let mut process = Process::new("git");
+            process.args(["-c", "credential.helper=", "-c", "core.askPass="]);
+            with_token(&mut process, token)?;
+            let _ = process
+                .arg("-C")
+                .arg(&self.path)
+                .args(["fetch", "-q", "origin", &self.main])
+                .stdin(Stdio::null())
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_ASKPASS")
+                .output();
+        } else {
+            let _ = git(&self.path, &["fetch", "-q", "origin", &self.main]);
+        }
         let commit = [format!("origin/{}", self.main), self.main.clone()]
             .iter()
             .find_map(|name| {

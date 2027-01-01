@@ -3,43 +3,44 @@ back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
 - "# Eval" 68 8 202 21 bg=#000000 ink=#e0e0e0
 channel-counts "3 threads" 68 29 202 12 bg=#000000 ink=#c0c0c0
 channel-shelf "" 278 2 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
-channel-list "" 0 49 390 662 bg=#000000 ink=#e0e0e0
-- "30 Nov" 176 224 38 12 bg=#000000 ink=#c0c0c0
-- "Reply" 23 285 29 12 bg=#000000 ink=#000000
-- "Coordinator" 54 248 74 20 bg=#000000 ink=#e0e0e0
-- "00:54" 136 252 31 12 bg=#000000 ink=#c0c0c0
-- "to you" 174 252 32 12 bg=#000000 ink=#e0e0e0
-- "Thread 1" 54 272 320 22 bg=#000000 ink=#e0e0e0
-mark-owner "" 86 302 16 16 bg=#404040 ink=#e0e0e0
-- "Y" 90 304 8 12 bg=#404040 ink=#e0e0e0
-- "1 reply" 108 304 34 12 bg=#000000 ink=#80c0e0
-- "Last reply 12:10" 148 304 81 12 bg=#000000 ink=#c0c0c0
-- "Reply" 23 465 29 12 bg=#000000 ink=#000000
-- "Coordinator" 54 350 74 20 bg=#000000 ink=#e0e0e0
-- "00:55" 136 354 30 12 bg=#000000 ink=#c0c0c0
-- "to you" 174 354 32 12 bg=#000000 ink=#e0e0e0
-- "Thread 2" 54 374 320 22 bg=#000000 ink=#e0e0e0
-file-801 "" 54 401 72 72 bg=#000000 ink=#e0e080 label="Image, screen-801.png"
-file-802 "" 134 401 72 72 bg=#000000 ink=#e0e080 label="Image, screen-802.png"
-file-803 "" 214 401 72 72 bg=#000000 ink=#e0e080 label="Image, screen-803.png"
-file-804 "" 294 401 72 72 bg=#000000 ink=#e0e080 label="Image, screen-804.png"
-file-805 "" 54 481 72 72 bg=#000000 ink=#e0e080 label="Image, screen-805.png"
-mark-owner "" 86 561 16 16 bg=#404040 ink=#e0e0e0
-- "Y" 90 563 8 12 bg=#404040 ink=#e0e0e0
-- "1 reply" 108 563 34 12 bg=#000000 ink=#80c0e0
-- "Last reply 12:10" 148 563 81 12 bg=#000000 ink=#c0c0c0
-- "Reply" 23 646 29 12 bg=#000000 ink=#000000
-- "Coordinator" 54 609 74 20 bg=#000000 ink=#e0e0e0
-- "00:56" 136 613 30 12 bg=#000000 ink=#c0c0c0
-- "to you" 174 613 32 12 bg=#000000 ink=#e0e0e0
-- "Thread 3" 54 633 320 22 bg=#000000 ink=#e0e0e0
-mark-owner "" 86 663 16 16 bg=#404040 ink=#e0e0e0
-- "Y" 90 665 8 12 bg=#404040 ink=#e0e0e0
-- "1 reply" 108 665 34 12 bg=#000000 ink=#80c0e0
-- "Last reply 12:10" 148 665 81 12 bg=#000000 ink=#c0c0c0
+channel-list "" 0 49 390 644 bg=#000000 ink=#e0e0e0
+- "30 Nov" 176 206 38 12 bg=#000000 ink=#c0c0c0
+- "Reply" 23 267 29 12 bg=#000000 ink=#000000
+- "Coordinator" 54 230 74 20 bg=#000000 ink=#e0e0e0
+- "00:54" 136 234 31 12 bg=#000000 ink=#c0c0c0
+- "to you" 174 234 32 12 bg=#000000 ink=#e0e0e0
+- "Thread 1" 54 254 320 22 bg=#000000 ink=#e0e0e0
+mark-owner "" 86 284 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 90 286 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 108 286 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:10" 148 286 81 12 bg=#000000 ink=#c0c0c0
+- "Reply" 23 447 29 12 bg=#000000 ink=#000000
+- "Coordinator" 54 332 74 20 bg=#000000 ink=#e0e0e0
+- "00:55" 136 336 30 12 bg=#000000 ink=#c0c0c0
+- "to you" 174 336 32 12 bg=#000000 ink=#e0e0e0
+- "Thread 2" 54 356 320 22 bg=#000000 ink=#e0e0e0
+file-801 "" 54 383 72 72 bg=#000000 ink=#e0e080 label="Image, screen-801.png"
+file-802 "" 134 383 72 72 bg=#000000 ink=#e0e080 label="Image, screen-802.png"
+file-803 "" 214 383 72 72 bg=#000000 ink=#e0e080 label="Image, screen-803.png"
+file-804 "" 294 383 72 72 bg=#000000 ink=#e0e080 label="Image, screen-804.png"
+file-805 "" 54 463 72 72 bg=#000000 ink=#e0e080 label="Image, screen-805.png"
+mark-owner "" 86 543 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 90 545 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 108 545 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:10" 148 545 81 12 bg=#000000 ink=#c0c0c0
+- "Reply" 23 628 29 12 bg=#000000 ink=#000000
+- "Coordinator" 54 591 74 20 bg=#000000 ink=#e0e0e0
+- "00:56" 136 595 30 12 bg=#000000 ink=#c0c0c0
+- "to you" 174 595 32 12 bg=#000000 ink=#e0e0e0
+- "Thread 3" 54 615 320 22 bg=#000000 ink=#e0e0e0
+mark-owner "" 86 645 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 90 647 8 12 bg=#404040 ink=#e0e0e0
+- "1 reply" 108 647 34 12 bg=#000000 ink=#80c0e0
+- "Last reply 12:10" 148 647 81 12 bg=#000000 ink=#c0c0c0
 new-replies "" 65 61 147 24 bg=#000000 ink=#e0e0e0 label="3 unread threads"
 - "3 unread threads" 94 63 106 20 bg=#000000 ink=#e0e0e0
 - "Mark all read" 232 63 81 20 bg=#000000 ink=#e0e0e0
+channel-recipient "New thread goes to flywheel" 12 697 366 12 bg=#000000 ink=#e0e0e0
 phone-shell "" 12 715 366 51 bg=#000000 ink=#e0e0e0
 attach-plus "" 16 719 44 44 bg=#202020 ink=#e0e0e0 label="Attach"
 compose-text "" 64 724 310 34 bg=#000000 ink=#c0c0c0

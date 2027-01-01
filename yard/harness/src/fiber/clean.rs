@@ -16,7 +16,13 @@ type Object = Map<String, Value>;
 
 /// What Fiber itself writes at the top of its home: its settings, hub and
 /// session state, and the two folders checked further below.
-const HOME_FILES: [&str; 4] = ["config.json", "config.json.lock", "layout", "recent.jsonl"];
+const HOME_FILES: [&str; 5] = [
+    "config.json",
+    "config.json.lock",
+    "layout",
+    "recent.jsonl",
+    "rules",
+];
 const HOME_DIRS: [&str; 9] = [
     "cache",
     "crashes",
@@ -52,6 +58,18 @@ pub(super) fn check(home: &Path, model: &str) -> Result<(), String> {
     let fiber = home.join(".fiber");
     no_skills(&home.join(".agents/skills"))?;
     only(&fiber, &HOME_FILES, &HOME_DIRS)?;
+    let rules = fiber.join("rules");
+    if kind(&rules)?.is_some() {
+        let expected = super::rules::content();
+        let size = fs::metadata(&rules)
+            .map_err(|e| unreadable(&rules, e))?
+            .len();
+        if size != expected.len() as u64
+            || fs::read(&rules).map_err(|e| unreadable(&rules, e))? != expected.as_bytes()
+        {
+            return Err(not_allowed(&rules));
+        }
+    }
     projects(&fiber.join("projects"))?;
     settings(&fiber.join("config.json"), provider)?;
     let login = extension(&fiber.join("extensions"), provider)?;
@@ -331,6 +349,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn only_yards_exact_global_rules_are_accepted() {
+        let home = Home::new("yard-rules");
+        super::super::rules::install(&home.0).unwrap();
+        assert_eq!(check(&home.0, MODEL), Ok(()));
+        let path = home.0.join(".fiber/rules");
+        let expected = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{expected}{{}}\n")).unwrap();
+        assert_eq!(home.refusal(), not_allowed(&path));
+        fs::write(&path, "changed").unwrap();
+        assert_eq!(home.refusal(), not_allowed(&path));
+        fs::write(&path, expected).unwrap();
+        home.write(".fiber/projects/p/rules", "{}");
+        assert_eq!(
+            home.refusal(),
+            not_allowed(&home.0.join(".fiber/projects/p/rules"))
+        );
     }
 
     #[test]

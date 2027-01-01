@@ -151,18 +151,25 @@ pub(crate) fn github_config(config: &Config, base_branch: &str) -> live_github::
 }
 
 /// The GitHub adapter with both App keys, opening PRs against
-/// `base_branch`. Calls are logged through a connection of their own to the
-/// same database. Its tokens are kept in `tokens`.
+/// `base_branch`. The database is opened here, so that one that cannot be
+/// opened is refused before any call, and again for each call that is logged.
+/// No connection is held between them: a pass keeps its adapter for as long as
+/// it runs, and a connection held that long costs over 1 MB (t-3302). Its
+/// tokens are kept in `tokens`.
 pub(crate) fn live_github(
     config: &Config,
     base_branch: &str,
     tokens: &TokenCache,
 ) -> Result<LiveGitHub, StoreError> {
-    let log = Store::open_configured(config, Arc::new(SystemClock))?;
+    drop(Store::open_configured(config, Arc::new(SystemClock))?);
+    let database = config.database.clone();
     Ok(LiveGitHub::new(
         github_config(config, base_branch),
         Arc::new(SystemClock),
-        Box::new(move |call, account| log.record_github_call_for_account(call, account)),
+        Box::new(move |call, account| {
+            Store::open(&database, Arc::new(SystemClock))?
+                .record_github_call_for_account(call, account)
+        }),
     )
     .with_cache(tokens.clone())
     .with_failed_test_patterns(

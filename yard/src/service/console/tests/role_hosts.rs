@@ -22,7 +22,7 @@ fn signed(world: &World, phone: &Authenticator, path: &str, body: &Value) -> (St
 }
 
 #[test]
-fn placement_is_signed_and_refuses_a_remote_machine() {
+fn placement_is_signed_and_refuses_an_unknown_machine() {
     let (world, phone) = enrolled("w-role-host");
     let path = "/api/roles/flywheel/host";
     let here = json!({"host": world.config.service.host});
@@ -39,7 +39,7 @@ fn placement_is_signed_and_refuses_a_remote_machine() {
     assert_eq!(code, "200", "{value}");
     let (code, value) = signed(&world, &phone, path, &json!({"host": "far"}));
     assert_eq!(code, "409", "{value}");
-    assert!(value.to_string().contains("remote role placement"));
+    assert!(value.to_string().contains("names no configured host"));
 }
 
 #[test]

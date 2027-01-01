@@ -566,12 +566,14 @@ impl Store {
         self.open_card_for(key, false)
     }
 
+    /// [`Store::open_card`], to anyone when `any_recipient`. Looked for among
+    /// `live_roots`, which holds every open card's root.
     pub fn open_card_for(&self, key: &str, any_recipient: bool) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
                 &format!(
-                    "SELECT r.id FROM posts r
+                    "SELECT r.id FROM live_roots l CROSS JOIN posts r ON r.id = l.root
                      WHERE r.topic IS NULL AND r.sender = 'yardd' AND (?3 OR r.addressee = ?2)
                        AND {KEYED}
                        AND NOT EXISTS (SELECT 1 FROM posts c
@@ -687,7 +689,7 @@ impl Store {
         prefix: &str,
     ) -> Result<Vec<(String, i64)>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT r.id, r.detail FROM posts r
+            "SELECT r.id, r.detail FROM live_roots l CROSS JOIN posts r ON r.id = l.root
              WHERE r.topic IS NULL AND r.sender = 'yardd' AND (?1 IS NULL OR r.addressee = ?1)
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})

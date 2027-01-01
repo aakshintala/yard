@@ -15,7 +15,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,6 +27,9 @@ use crate::config::Config;
 use crate::ports::clock::{Clock, SystemClock};
 
 mod child;
+pub(crate) mod progress;
+
+use progress::{Over, Patience};
 
 pub use child::main as child_main;
 
@@ -35,12 +38,14 @@ pub const ARG: &str = "rehearse";
 /// The first argument of the process a rehearsal starts.
 pub const CHILD_ARG: &str = "rehearse-start";
 
-/// How long a whole rehearsal may take, unpacking and clean-up included. A
-/// deploy kills one that still runs then, with all it started.
+/// How long a whole rehearsal may go without moving, unpacking and clean-up
+/// included: a process came or went, or used the processor. A deploy kills one
+/// that is still for this long, with all it started. Its ceiling on the clock
+/// is [`progress::CEILING_FACTOR`] times this.
 pub(crate) const WHOLE: Duration = Duration::from_secs(300);
 
-/// When a rehearsal ends itself: a little before [`WHOLE`], so that its own
-/// report of what took so long is still read.
+/// When a rehearsal ends itself: a little before [`WHOLE`] without moving, so
+/// that its own report of what took so long is still read.
 pub const LIMIT: Duration = WHOLE.saturating_sub(Duration::from_secs(5));
 
 /// How long a rehearsal that is over may still take to end its processes, and
@@ -102,7 +107,7 @@ pub enum Reason {
     KeptState,
     /// The server did not answer a normal read.
     Reads,
-    /// The limit passed.
+    /// The limit passed: no progress for it, or the ceiling on the clock.
     TimedOut,
     /// The rehearsal was told to stop.
     Stopped,
@@ -221,6 +226,9 @@ pub struct Rehearsal {
     pub free: fn(&Path) -> Option<u64>,
     /// Removes the rehearsal's directory; none is fine.
     pub remove: fn(&Path) -> std::io::Result<()>,
+    /// Reads the progress of one thread of this process, as
+    /// [`progress::thread`] does; a test puts its own in its place.
+    pub watch_thread: fn(i32, i32) -> Vec<(i32, u64)>,
 }
 
 /// What is known of a rehearsal while it runs.
@@ -248,6 +256,7 @@ impl Rehearsal {
             grace: GRACE,
             free: |path| crate::local_effects::free_bytes(path),
             remove,
+            watch_thread: progress::thread,
         }
     }
 
@@ -256,7 +265,7 @@ impl Rehearsal {
     pub fn run(&self, stop: &AtomicBool) -> Report {
         let began = Instant::now();
         let mut progress = Progress::default();
-        let ended = self.rehearse(began, stop, &mut progress);
+        let ended = self.rehearse(stop, &mut progress);
         let end = Instant::now();
         let after = progress.steps.iter().skip(1).map(|(_, at)| *at);
         let steps: Vec<Timing> = progress
@@ -283,13 +292,17 @@ impl Rehearsal {
 
     /// Whatever touches a disk runs on a thread of its own, so that one that
     /// stalls holds back neither the limit nor a stop.
-    fn rehearse(&self, began: Instant, stop: &AtomicBool, progress: &mut Progress) -> Ended {
-        let deadline = began + self.limit;
+    fn rehearse(&self, stop: &AtomicBool, progress: &mut Progress) -> Ended {
         let backup = Arc::new(Mutex::new(None));
         let (job, found) = (self.clone(), backup.clone());
         let late = self.remove;
+        let worker = Arc::new(AtomicI32::new(0));
+        let known = worker.clone();
         let preparing = aside(
-            move || job.prepare(&found),
+            move || {
+                known.store(progress::this_thread(), Ordering::SeqCst);
+                job.prepare(&found)
+            },
             move |ready| {
                 if let Ok(mut ready) = ready {
                     kill_group(&ready.start);
@@ -298,16 +311,22 @@ impl Rehearsal {
                 }
             },
         );
+        let mut patience = Patience::new(self.limit, Instant::now());
         let prepared = loop {
-            if let Some(reason) = cut(deadline, stop) {
-                break Err(self.cut_off(reason, "before its first step"));
-            }
             match preparing.recv_timeout(POLL) {
                 Ok(prepared) => break prepared,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     break Err(Failure::new(Reason::Setup, "the preparation broke off"));
                 }
+            }
+            if let Some(failure) = self.watch(
+                &mut patience,
+                stop,
+                worker.load(Ordering::SeqCst),
+                "before its first step",
+            ) {
+                break Err(failure);
             }
         };
         progress.backup = backup
@@ -318,9 +337,9 @@ impl Rehearsal {
             Ok(ready) => ready,
             Err(failure) => return Ended::before(failure),
         };
-        let failure = self.supervise(start, deadline, stop, progress);
+        let failure = self.supervise(start, stop, progress);
         let at = Some(Instant::now());
-        let failure = self.tidy(dir, lock, failure, deadline, stop);
+        let failure = self.tidy(dir, lock, failure, stop);
         Ended { failure, at }
     }
 
@@ -331,31 +350,38 @@ impl Rehearsal {
         dir: PathBuf,
         lock: std::fs::File,
         mut failure: Option<Failure>,
-        deadline: Instant,
         stop: &AtomicBool,
     ) -> Option<Failure> {
         let (remove, gone) = (self.remove, dir.clone());
+        let worker = Arc::new(AtomicI32::new(0));
+        let known = worker.clone();
         let removing = aside(
             move || {
+                known.store(progress::this_thread(), Ordering::SeqCst);
                 let removed = remove(&gone);
                 drop(lock);
                 removed
             },
             |_| (),
         );
+        let mut patience = Patience::new(self.limit, Instant::now());
         let mut until = failure.as_ref().map(|_| Instant::now() + self.grace);
         let removed = loop {
-            let removed = removing.recv_timeout(POLL);
-            if until.is_none()
-                && let Some(reason) = cut(deadline, stop)
-            {
-                failure = Some(self.cut_off(reason, "during the clean-up"));
-                until = Some(Instant::now() + self.grace);
-            }
-            match removed {
+            match removing.recv_timeout(POLL) {
                 Ok(removed) => break removed.map_err(|error| error.to_string()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break Err("it broke off".to_string()),
+            }
+            if until.is_none()
+                && let Some(cut) = self.watch(
+                    &mut patience,
+                    stop,
+                    worker.load(Ordering::SeqCst),
+                    "during the clean-up",
+                )
+            {
+                failure = Some(cut);
+                until = Some(Instant::now() + self.grace);
             }
             if until.is_some_and(|until| Instant::now() >= until) {
                 break Err("the disk does not answer".to_string());
@@ -379,6 +405,36 @@ impl Rehearsal {
             _ => format!("the limit of {} s passed {during}", self.limit.as_secs()),
         };
         Failure::new(reason, detail)
+    }
+
+    /// What ends a step of this rehearsal's own work on thread `tid`, if
+    /// anything: a stop, or that thread stopped moving or ran past its
+    /// ceiling.
+    fn watch(
+        &self,
+        patience: &mut Patience,
+        stop: &AtomicBool,
+        tid: i32,
+        during: &str,
+    ) -> Option<Failure> {
+        if stop.load(Ordering::SeqCst) {
+            return Some(self.cut_off(Reason::Stopped, during));
+        }
+        let pid = std::process::id() as i32;
+        let over = patience.over(Instant::now(), || (self.watch_thread)(pid, tid));
+        over.map(|over| self.stuck_off(over, during))
+    }
+
+    /// The failure of a start that stopped moving, or ran past its ceiling.
+    fn stuck_off(&self, over: Over, during: &str) -> Failure {
+        let detail = match over {
+            Over::Stalled => format!("no progress for {} s {during}", self.limit.as_secs()),
+            Over::TooLong => format!(
+                "the limit of {} s passed {during}",
+                (self.limit * progress::CEILING_FACTOR).as_secs()
+            ),
+        };
+        Failure::new(Reason::TimedOut, detail)
     }
 
     /// Everything before the start: the lock, the copy to use, the space and
@@ -451,11 +507,11 @@ impl Rehearsal {
 
     /// Read the lines of the start and end its group. When this returns,
     /// nothing of the group runs, unless the failure says so. `None` when it
-    /// passed.
+    /// passed. The start ends when it stops moving for [`Self::limit`], or runs
+    /// past its ceiling; see [`progress`].
     fn supervise(
         &self,
         mut start: Child,
-        deadline: Instant,
         stop: &AtomicBool,
         progress: &mut Progress,
     ) -> Option<Failure> {
@@ -476,10 +532,16 @@ impl Rehearsal {
             Line::Failed(failure) => answer = Some(Some(failure)),
             Line::Passed => answer = Some(None),
         };
+        let mut patience = Patience::new(self.limit, Instant::now());
+        let mut over = None;
         let cut = loop {
-            let cut = cut(deadline, stop);
-            if cut.is_some() {
-                break cut;
+            if stop.load(Ordering::SeqCst) {
+                break Some(Reason::Stopped);
+            }
+            let root = start.id() as i32;
+            over = patience.over(Instant::now(), || progress::tree(root, false));
+            if over.is_some() {
+                break Some(Reason::TimedOut);
             }
             match lines.recv_timeout(POLL) {
                 Ok(said) => {
@@ -511,6 +573,7 @@ impl Rehearsal {
             None => "before its first step".to_string(),
         };
         let failure = match (cut, answer) {
+            (Some(_), _) if over.is_some() => over.map(|over| self.stuck_off(over, &during)),
             (Some(reason), _) => Some(self.cut_off(reason, &during)),
             (None, Some(answer)) => answer,
             (None, None) => {
@@ -531,14 +594,6 @@ impl Rehearsal {
             (failure, _) => failure,
         }
     }
-}
-
-/// Why a rehearsal must end now, if it must.
-fn cut(deadline: Instant, stop: &AtomicBool) -> Option<Reason> {
-    if stop.load(Ordering::SeqCst) {
-        return Some(Reason::Stopped);
-    }
-    (Instant::now() >= deadline).then_some(Reason::TimedOut)
 }
 
 /// Run `work` on a thread of its own. When its result comes after the

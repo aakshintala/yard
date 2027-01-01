@@ -6,7 +6,7 @@
 mod moves;
 mod routing;
 pub use moves::{LaneMove, MoveWhy, PARK_MOVED, ParkMoves};
-pub use routing::{ParkRouting, RemoteRoles};
+pub use routing::ParkRouting;
 
 use crate::values::step::ParkReportHints;
 

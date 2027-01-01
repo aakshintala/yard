@@ -6,9 +6,12 @@ new-channel-name "" 16 120 358 28 bg=#e0e0e0 ink=#202020
 - "Eval" 24 126 342 16 bg=#e0e0e0 ink=#202020 label="Name"
 new-channel-scope "" 16 156 358 28 bg=#e0e0e0 ink=#202020
 - "Measuring." 24 162 342 16 bg=#e0e0e0 ink=#202020 label="Scope: one line saying what belongs in it"
-new-channel-open "" 16 196 57 24 bg=#e0e0e0 ink=#404040 label="Open"
-- "Open" 28 198 33 20 bg=#e0e0e0 ink=#404040
-new-channel-line "Not sent: slug eval is taken: a channel has it" 0 220 390 36 bg=#e0e0e0 ink=#606060
+- "Who answers here" 0 184 390 36 bg=#e0e0e0 ink=#606060
+channel-answers-picker "" 0 220 390 40 bg=#e0e0e0 ink=#202020 label="Who answers here: Nobody set"
+- "Who answers here: Nobody set" 16 230 330 20 bg=#e0e0e0 ink=#202020
+new-channel-open "" 16 272 57 24 bg=#e0e0e0 ink=#404040 label="Open"
+- "Open" 28 274 33 20 bg=#e0e0e0 ink=#404040
+new-channel-line "Not sent: slug eval is taken: a channel has it" 0 296 390 36 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

@@ -4,6 +4,7 @@
   "merged_today": 31,
   "open_tickets": 11,
   "pages": true,
+  "triage": "flywheel",
   "works": [
     {
       "slug": "eval",
@@ -159,6 +160,7 @@
   },
   "roles": {
     "surveyor": {
+      "takes_activations": true,
       "mark": {
         "glyph": "key",
         "colour": "green"
@@ -168,6 +170,7 @@
       "small": null
     },
     "flywheel": {
+      "takes_activations": true,
       "mark": {
         "glyph": "crown",
         "colour": "rose"
@@ -177,6 +180,7 @@
       "small": null
     },
     "switchyard": {
+      "takes_activations": true,
       "mark": {
         "glyph": "pill",
         "colour": "teal"
@@ -186,6 +190,7 @@
       "small": null
     },
     "coordinator": {
+      "takes_activations": true,
       "mark": {
         "glyph": "flag",
         "colour": "rose"
@@ -195,6 +200,7 @@
       "small": null
     },
     "design": {
+      "takes_activations": true,
       "mark": {
         "glyph": "arrow",
         "colour": "slate"

@@ -280,6 +280,10 @@ worker_token = "keys/lane-host.token"
 # checks without holding a lane (docs/design/worker.md section 6a). Default
 # half the host's lanes, rounded down; 0 lets none give its lane up.
 # ci_released = 3
+# Optional, for any host: the most role sessions that may run on it at once,
+# all roles together (docs/design/role-machines.md section 8). Default no cap;
+# 0 lets none start. Read, but not obeyed yet: no role is placed by it.
+# role_sessions = 4
 # Optional, for a host that runs inside yardd: test slots, where a split
 # check's check_test runs after check_build frees its build slot, and the
 # NEXTEST_TEST_THREADS each gets (docs/design/ci-throughput.md section 5).

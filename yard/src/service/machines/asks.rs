@@ -212,6 +212,14 @@ impl Asks<'_> {
 
     /// File one question, unless one about this host is open.
     fn file(&self, item: KeepItem, host: &str, body: String) -> Result<Output, CliError> {
+        let matches = match item {
+            KeepItem::Spend => RentAsk::from_body(&body).is_some_and(|ask| ask.host == host),
+            KeepItem::Deletion => DeleteAsk::from_body(&body).is_some_and(|ask| ask.host == host),
+            _ => false,
+        };
+        if !matches {
+            return refuse("machine question does not match the host asked about".into());
+        }
         let Some(chief) = self.config.chief() else {
             return refuse("no role has `chief = true`, so no role can ask the owner".into());
         };

@@ -30,6 +30,7 @@ use crate::types::TicketId;
 mod brief;
 pub(crate) mod edit;
 mod helpers;
+pub(crate) mod host_fit;
 mod moves;
 mod remote;
 mod start;
@@ -118,7 +119,7 @@ pub(crate) fn tick(
     tool_check::collect(store, config)?;
     let mut versions = tool_check::Versions::new();
     let mut started = Vec::new();
-    for row in store.startable_activations_on(Some(&config.service.host))? {
+    for row in store.startable_activations()? {
         // A previous launch in this same batch may have tripped the hold.
         if store.activations_held_on(&store.activation_placement(row.id)?.host)? {
             continue;

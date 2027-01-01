@@ -279,11 +279,12 @@ The app opens a channel as the console's New channel does, through `POST /api/wo
 - A "+" named "New channel" sits beside the Channels heading, in the Mac's left column and at the top of the phone's channel list.
   On the Mac it is drawn while the heading or a channel row is hovered or it has focus, as the console's is (console-api.md); the iPhone has no hover, so it always shows there.
   A Mac window under 900 points keeps the hover rule.
-  The sheet, a screen pushed over Home as the app's other sheets are (the ticket sheet, Settings' controls), holds Name and Scope (one line saying what belongs in it).
+  The sheet, a screen pushed over Home as the app's other sheets are (the ticket sheet, Settings' controls), holds Name, Scope (one line saying what belongs in it), and a "Who answers here" picker.
+  The picker offers configured roles by display name and "Nobody set"; the selected role is sent as `answers`.
   It holds no keeper.
 - An empty name, a name of more than one line or of more than 140 UTF-8 bytes is refused in the sheet before anything is sent ("Give it a name of one line"), and so is an empty scope, or a scope of more than one line or 140 bytes ("Say in one line what belongs in it"), with the console's words.
 - The write is a session write with no passkey.
-  It sends `name` and `scope` only, with no `keeper`.
+  It sends `name` and `scope`, and `answers` when a role is selected, with no `keeper`.
 - The app reads neither `works[].keeper` nor `works[].kind` from the nav.
   A server that still sends them, or stops, draws the same: every channel has one mark.
   The sidebar and the phone's list show the channels in the nav's order, General first, with hidden ones left out.
@@ -294,15 +295,16 @@ The app opens a channel as the console's New channel does, through `POST /api/wo
 
 ## A channel's Settings
 
-The owner changes a channel's name and purpose (its scope) in the app, through `POST /api/works/{slug}` (console-api.md, Channels, Editing and names; t-1507).
+The owner changes a channel's name, purpose (its scope), and answering role in the app, through `POST /api/works/{slug}` (console-api.md, Channels, Editing and names; t-1507).
 Both are session writes with no passkey, and neither sends a keeper.
 
 - "Settings" is in the ⋯ menu of every channel, hidden ones included, above Hide.
   General has no ⋯.
-  It opens New channel's sheet, titled "Settings" and filled with the channel's name and scope, without the line about what a channel is.
+  It opens New channel's sheet, titled "Settings" and filled with the channel's name, scope and answering role, without the line about what a channel is.
+  A removed role or one that does not take activations is identified as "Not set up"; it stays selected until changed.
   The slug never changes and the sheet does not show it.
 - "Save" is off until something changed; outer spaces are no change.
-  Only the changed fields are sent, as `name` and `scope`.
+  Only changed fields are sent, as `name`, `scope` and `answers`; choosing "Nobody set" sends null.
   A changed name or scope is checked in the sheet as New channel checks it.
 - A save closes the sheet, and the channel's top, the sidebar and Home show the new name at once.
   A save shows no line on the channel's page.
