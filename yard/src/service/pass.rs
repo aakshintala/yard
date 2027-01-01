@@ -199,7 +199,7 @@ pub fn run_pass_reaching(
         row: &row,
     };
     let read_hosts = || hosts.read();
-    let started = Arc::new(config.clone());
+    let started = crate::config::shared_copy(config);
     let now = Fresh::new(live, ports.store, started.clone());
     let fresh = || now.get();
     let retake = || crate::dispatcher::take_lane_back(ports.store, &now.get(), shared, ticket);

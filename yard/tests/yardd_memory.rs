@@ -717,14 +717,13 @@ fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
     let pid = daemon.0.id();
     let socket = root.join("yardd.sock");
     // Claimed by lane-host's dispatcher, so it runs a pass over each.
-    rusqlite::Connection::open(root.join("yard.db"))
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO claims (ticket_id, holder, claimed_at, expires_at)
+    let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    db.execute_batch(
+        "INSERT INTO claims (ticket_id, holder, claimed_at, expires_at)
              SELECT id, 'run@lane-host', created_at, 9999999999999
              FROM tickets WHERE id > 1478;",
-        )
-        .unwrap();
+    )
+    .unwrap();
     let passes = || {
         std::fs::read_dir(format!("/proc/{pid}/task"))
             .unwrap()
@@ -736,6 +735,15 @@ fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
     let deadline = Instant::now() + Duration::from_secs(60);
     while passes() < 22 {
         assert!(Instant::now() < deadline, "only {} passes", passes());
+        // A tick that read these tickets before they were claimed then
+        // writes that they wait for a lane, which the live host's cap of 0
+        // never gives. Yard's own claims cannot race a tick so.
+        db.execute(
+            "DELETE FROM ticket_waits WHERE ticket > 1478 AND ended_at IS NULL
+             AND reason = 'lane_cap'",
+            [],
+        )
+        .unwrap();
         std::thread::sleep(Duration::from_millis(100));
     }
     allocator_sample(&listen, "before-held");
