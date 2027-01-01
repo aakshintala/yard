@@ -30,7 +30,7 @@ mod rollback;
 mod run;
 mod start;
 mod verification;
-pub(crate) use helpers::Helpers;
+pub(crate) use helpers::{Helpers, HostUpdate};
 #[cfg(test)]
 pub(crate) use rehearsal::State as RehearsalState;
 pub(crate) use rollback::{Rollback, rollback};

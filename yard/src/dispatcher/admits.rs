@@ -109,12 +109,18 @@ pub fn admission(
             repo: ticket.repo,
         }));
     }
+    // A new ticket for a sleeping host: every other gate is asked first, so
+    // it wakes no machine for work that may not start.
+    let asleep = asked.is_some()
+        && pinned(&events, config).is_none()
+        && super::sleeping::rented(config, &host)
+        && !connected(config, shared, &host);
     let judged = (!local).then_some(host.as_str());
     if let Some(refused) = refused(
         &shared.lock(),
         config,
         shared,
-        judged,
+        judged.filter(|_| !asleep),
         Some(&ticket.repo),
         id,
     ) {
@@ -132,7 +138,11 @@ pub fn admission(
     // A ticket this host already holds drains across the host turning
     // `only_marked`, unless a mark changed since its claim (D-162-2).
     let draining = store.held_by(&holder(&host))?.contains(&id) && store.drains(id)?;
-    if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host, draining) {
+    // Placement judged a sleeping host by what its worker last reported.
+    if !closing
+        && !asleep
+        && let Some(bar) = mark_bars(config, shared, &ticket, &host, draining)
+    {
         return Ok(Err(Refusal::Marked { host, bar }));
     }
     // A pending close wins over a park: the pass runs the close and starts
@@ -257,12 +267,15 @@ pub fn admission(
                 }));
             }
         }
-        if !closing && shared.slots(&host).unread() {
+        if !closing && !asleep && shared.slots(&host).unread() {
             return Ok(Err(Refusal::Unread(host)));
         }
         // A host past a guard takes no new ticket; its running work goes on.
         // A ticket placed there is held by the guard's wait condition.
-        if !closing && let Some((limit, why)) = shared.slots(&host).past_a_limit() {
+        if !closing
+            && !asleep
+            && let Some((limit, why)) = shared.slots(&host).past_a_limit()
+        {
             let placed_here = pinned(&events, config).as_deref() == Some(host.as_str());
             shared
                 .slots(&host)
@@ -280,6 +293,9 @@ pub fn admission(
     // too (order.md section 3, Work in progress limits new starts).
     if !closing && let Some(why) = wip::held(store, config, shared, &ticket)? {
         return Ok(Err(why));
+    }
+    if asleep {
+        return Ok(Err(Refusal::Disconnected(host)));
     }
     // A row that does not parse is an error for the ticket, not a skipped
     // row: the brake must not read a partial record (t-1090).

@@ -18,8 +18,8 @@ const DELETE: &str = "delete";
 const LEAVING: [&str; 4] = [TICKETS, TOKEN, NETWORK, DELETE];
 
 /// What the pass may have open about a machine, by the key [`Pass::tell`] takes.
-const TOLD: [&str; 8] = [
-    "start", "stop", "unasked", "disk", "price", "service", NETWORK, DELETE,
+const TOLD: [&str; 10] = [
+    "start", "stop", "unasked", "disk", "price", "service", "limit", "cost", NETWORK, DELETE,
 ];
 
 impl Pass<'_> {

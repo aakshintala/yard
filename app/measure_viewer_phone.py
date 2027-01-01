@@ -6,6 +6,8 @@ import subprocess
 
 from measure_viewer_mac import PREFIX, figure, report, report_scroll
 
+PHONE_SIGNAL = "ui_frame_poll"
+
 
 def memory(output):
     """Exactly one positive integer byte count is a measurement."""
@@ -76,15 +78,16 @@ def main():
             or not args.size_method or not args.size_method.strip()):
         parser.error("give both positive download sizes and the method, or none")
     print("Page viewer release measurement; iPhone", args.device)
-    print("Separate processes; RSS at 15 seconds. Draw and scroll use submission-side callbacks, not scanout.")
+    print("Separate processes; RSS at 15 seconds. First draw ends at on_ready; scroll measures "
+          "time from frame to frame on the UI thread, not what reached the screen.")
     for start, name in enumerate(("report.json", "spending.json")):
         _, output = run_case(args.device, args.bundle, name, 1, start)
-        report(f"First draw {name}", figure(output, "first_draw"), 100.0)
+        report(f"First draw {name}", figure(output, "first_draw", PHONE_SIGNAL), 100.0, PHONE_SIGNAL)
     empty, empty_output = run_case(args.device, args.bundle, "zero pages", 0)
     ten, ten_output = run_case(args.device, args.bundle, "ten pages", 10)
-    scroll = figure(ten_output, "scroll")
-    report_scroll(scroll)
-    if (empty is not None and ten is not None and figure(empty_output, "first_draw") is not None
+    scroll = figure(ten_output, "scroll", PHONE_SIGNAL)
+    report_scroll(scroll, PHONE_SIGNAL)
+    if (empty is not None and ten is not None and figure(empty_output, "first_draw", PHONE_SIGNAL) is not None
             and scroll is not None and not scroll["disturbed"]):
         delta = ten - empty
         print(f"Ten minus zero RSS: {delta} bytes; 30 MB (decimal) target: "

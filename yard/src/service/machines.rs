@@ -3,13 +3,15 @@
 //! Edit it for: deciding whether an operation fits within an existing yes.
 //! This module does not grant approval or perform operations: callers must
 //! verify the owner's answer to the particular question before saving a yes.
-//! The commands that ask are in `machines/asks.rs`; the pass that keeps each
+//! The commands that ask are in `machines/asks.rs`; what a machine costs and how
+//! long its money lasts is in `machines/cost.rs`; the pass that keeps each
 //! machine as yard wants it, and deletes it after its yes, is in
 //! `machines/pass.rs`, run by `machines/watcher.rs`
 //! through `machines/bounded.rs`, which ends a call to a service that hangs.
 
 pub(crate) mod asks;
 mod bounded;
+pub(crate) mod cost;
 pub(crate) mod pass;
 pub mod setup;
 pub(crate) mod watcher;

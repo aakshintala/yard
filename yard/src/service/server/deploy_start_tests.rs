@@ -20,6 +20,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod asleep;
 mod rollback;
 
 /// Main's newest commit, whose CI has not finished.

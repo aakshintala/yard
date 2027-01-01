@@ -879,7 +879,7 @@ pub(crate) fn execute_store_on(
             )
         }
         Command::Unpark(UnparkArgs { model: Some(_), .. }) => {
-            unpark_to_model(command, store, config, guard)
+            unpark_to_model(command, store, config, stdin, guard)
         }
         Command::Unpark(UnparkArgs { .. }) => {
             unpark_command(command, store, config, stdin, (guard, on_base))

@@ -360,3 +360,14 @@ A role's session that runs under `yardd`'s own uid is `admin` to `yardd`, and `a
 On such an install, a role given the grant in config (`may = ["workflows"]`) takes `workflow_edit` parks and makes the pushes above by hand with its own GitHub credential, as identities.md section 5 gives (D-WFP-1).
 With no role given it, every `workflow_edit` park goes to the owner, and those pushes are the owner's.
 Once each role runs under its own user, `gh-token --workflows` serves the grant and the hand route ends.
+
+### 3c. A ruled move to another model
+
+`yard unpark <ticket> --model <model>` on a park that models.md, section 3, lists takes a ruling too, with `--ruling` or `--ruling-file`.
+A role moves a stopped ticket to a stronger model and gives its guidance in one command.
+The move is one unpark and one `unparked` event: it pins the model at the parked step, and it records the ruling as a role decision, so the next job's brief carries the ruling as it does from an unpark with no model.
+The entry is checked before anything is written.
+A model on no list of the parked step is refused with `the list rule`, naming the entries the list holds.
+A model of an author's family, where the family rule bars it, is refused with `the family rule`, naming the entries that would work or saying that none can run.
+A refused move writes neither the pin nor the ruling.
+A move with no ruling is as before.

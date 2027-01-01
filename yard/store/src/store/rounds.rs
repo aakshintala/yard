@@ -179,38 +179,43 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut all = Vec::with_capacity(tickets.len());
         for ticket in tickets {
-            let mut parks: Vec<Park> = Vec::new();
-            let mut after = i64::MIN;
-            loop {
-                let page = self.named_page(
-                    TicketId(ticket),
-                    &["parked", "unparked", "close.requested", "after_merge.done"],
-                    after,
-                    128,
-                )?;
-                let Some(last) = page.last() else {
-                    break;
-                };
-                after = last.seq;
-                for event in page {
-                    let open = parks.last_mut().filter(|park| park.end.is_none());
-                    if event.name == "parked" {
-                        if open.is_none() {
-                            let reason = event.payload["reason"].as_str().unwrap_or_default();
-                            parks.push(Park {
-                                reason: reason.to_string(),
-                                start: event.at.0,
-                                end: None,
-                            });
-                        }
-                    } else if let Some(park) = open {
-                        park.end = Some(event.at.0);
-                    }
-                }
-            }
-            all.push(parks);
+            all.push(self.park_stretches(TicketId(ticket))?);
         }
         Ok(all)
+    }
+
+    /// Every park of `ticket`, oldest first.
+    pub(super) fn park_stretches(&self, ticket: TicketId) -> Result<Vec<Park>, StoreError> {
+        let mut parks: Vec<Park> = Vec::new();
+        let mut after = i64::MIN;
+        loop {
+            let page = self.named_page(
+                ticket,
+                &["parked", "unparked", "close.requested", "after_merge.done"],
+                after,
+                128,
+            )?;
+            let Some(last) = page.last() else {
+                break;
+            };
+            after = last.seq;
+            for event in page {
+                let open = parks.last_mut().filter(|park| park.end.is_none());
+                if event.name == "parked" {
+                    if open.is_none() {
+                        let reason = event.payload["reason"].as_str().unwrap_or_default();
+                        parks.push(Park {
+                            reason: reason.to_string(),
+                            start: event.at.0,
+                            end: None,
+                        });
+                    }
+                } else if let Some(park) = open {
+                    park.end = Some(event.at.0);
+                }
+            }
+        }
+        Ok(parks)
     }
 
     /// `unassisted` of `GET /api/rounds` (parks.md section 5, D-158-1): of

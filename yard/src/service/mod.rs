@@ -64,7 +64,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::github::{BaseCi, Check};
 use crate::ports::job_runner::JobRunner;
 use crate::ports::job_runner::remote::Workers;
-use crate::store::{EventRow, Store, StoreError};
+use crate::store::{EventRow, LastClosed, Store, StoreError};
 use crate::types::TicketId;
 
 use gate::{BuildSlots, Starts};
@@ -182,6 +182,9 @@ pub struct Shared {
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
+    /// Whether a deploy treats rented hosts apart: `machines::asks::READY`,
+    /// which a test turns off to see what an installed yard does.
+    renting: std::sync::atomic::AtomicBool,
     /// What the console tells the notification sender: which device's
     /// console is in view, and the tests asked for.
     pub(crate) push: Arc<crate::push::Hub>,
@@ -194,6 +197,12 @@ pub struct Shared {
     pub(crate) wake: Arc<dispatcher::Wake>,
     /// Raised by a config reload, so the skills pack is read at once.
     pub(crate) skills_wake: Arc<dispatcher::Wake>,
+    /// The rented hosts that take no new work though their worker may be
+    /// connected: they sleep or are going to, or are being set up.
+    resting: Mutex<BTreeSet<String>>,
+    /// The hours of a host a repo's new ticket is taken to need, and the
+    /// closed tickets that say so.
+    host_hours: Mutex<std::collections::BTreeMap<String, (LastClosed, f64)>>,
     /// How long the dispatcher's tick has run and its step, for
     /// `yard status` to say when it is stuck.
     pub(crate) tick: dispatcher::TickProgress,
@@ -504,6 +513,36 @@ impl State {
 }
 
 impl Shared {
+    /// Note whether a rented host rests.
+    pub(crate) fn rest(&self, host: &str, rests: bool) {
+        let mut resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        match rests {
+            true => resting.insert(host.to_string()),
+            false => resting.remove(host),
+        };
+    }
+
+    /// The hours of a host a new ticket of `repo` is taken to need, counted
+    /// again once another of its tickets has closed.
+    pub(crate) fn host_hours(&self, store: &Store, repo: &str) -> Result<f64, StoreError> {
+        let closed = store.last_closed(repo)?;
+        let mut kept = self.host_hours.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, hours)) = kept.get(repo)
+            && *of == closed
+        {
+            return Ok(*hours);
+        }
+        let hours = store.host_hours(&closed)?;
+        kept.insert(repo.to_string(), (closed, hours));
+        Ok(hours)
+    }
+
+    /// Whether a rented host rests.
+    pub(crate) fn rests(&self, host: &str) -> bool {
+        let resting = self.resting.lock().unwrap_or_else(|e| e.into_inner());
+        resting.contains(host)
+    }
+
     /// Add the requests counted since the last call to today's tallies; what
     /// cannot be written is kept for the next one.
     pub(crate) fn save_request_tallies(&self, store: &Store) -> Result<(), StoreError> {
@@ -615,10 +654,13 @@ impl Shared {
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
+            renting: std::sync::atomic::AtomicBool::new(machines::asks::READY),
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: Arc::new(dispatcher::Wake::default()),
             skills_wake: Arc::default(),
+            resting: Mutex::default(),
+            host_hours: Mutex::default(),
             tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
@@ -684,6 +726,16 @@ impl Shared {
     pub(crate) fn read_local_gauges(&self) {
         self.read_local_gauges
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn renting(&self) -> bool {
+        self.renting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_renting(&self) {
+        self.renting
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn reads_local_gauges(&self) -> bool {
