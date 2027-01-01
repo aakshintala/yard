@@ -596,10 +596,19 @@ impl Conductor<'_> {
             ),
             None => format!("the {kind} job failed"),
         };
+        let mut seen = context.unwrap_or(seen);
+        if let Some(error) = result
+            .usage
+            .failure
+            .as_deref()
+            .and_then(|failure| failure.strip_prefix("helper connection: "))
+        {
+            seen.push_str(&format!(": {error}"));
+        }
         Ok(Halt::Park(ParkReport {
             step,
             reason: ParkReason::JobFailed,
-            seen: context.unwrap_or(seen),
+            seen,
             logs,
         }))
     }

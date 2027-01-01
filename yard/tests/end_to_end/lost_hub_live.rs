@@ -145,6 +145,16 @@ fn a_review_that_exits_0_with_empty_text_as_the_hub_goes_is_read_failed_and_retr
     assert_eq!(state, JobState::Failed, "{errors}");
     assert_eq!(result.output, JobOutput::None);
     assert!(!result.cut);
+    assert!(
+        result
+            .usage
+            .failure
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cannot connect to hub socket"),
+        "failure: {:?}",
+        result.usage.failure
+    );
 
     // The conductor, given that reading, retries the review once.
     let world = World::new();
