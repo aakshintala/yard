@@ -2542,6 +2542,35 @@ fn answer_works_after_each_triage_operation() {
     }
 }
 
+#[test]
+fn denied_override_requires_a_verified_refused_call() {
+    use crate::ports::job_runner::{Blocked, BlockedKind};
+    use crate::store::DecisionKind;
+
+    let world = World::new("unverified-denial");
+    world.new_ticket("Work", &[]);
+    let summary = "[edit script]";
+    world.jobs.script(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Denied,
+            text: "guard refused an edit".into(),
+            command: Some(summary.into()),
+            cwd: Some(".".into()),
+            refused: Some("refused".into()),
+            reading: None,
+        }),
+    );
+    let park = drive(&world);
+    assert_eq!(park.value["report"]["reason"], "denied");
+    let decision = world.store.record_decision(
+        TicketId(1), DecisionKind::Team, summary, None, Some("surveyor"), Some("flywheel"),
+    ).unwrap().name();
+    let result = world.yard(&["unpark", "t-1", "--by", "flywheel", "--override", "--decision", &decision]);
+    assert!(result.is_err(), "unverified summary was accepted as a command");
+}
+
 /// Identities 18 end to end: a build refused a push parks `denied`; an
 /// override under a ratified decision sends the next build the command
 /// to run once; refused again, the park says so and only `--ran` is
