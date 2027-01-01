@@ -574,8 +574,14 @@ pub(super) fn activation_command(
             let row = store.stop_activation(*id)?;
             // Where it was started, whatever its thread's placement says now.
             let host = match store.role_route(*id)? {
-                Some(route) => route.placement.host,
-                None => store.activation_placement(*id)?.host,
+                Some(route) => Some(route.placement.host),
+                None => store.placed(*id)?.map(|placed| placed.host),
+            };
+            let Some(host) = host else {
+                return Output::new(
+                    store.activation_read(&row)?,
+                    format!("A-{id} stopped; it had no machine yet"),
+                );
             };
             let host = shown_host(&host);
             let text = match row.state {

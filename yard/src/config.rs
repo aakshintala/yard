@@ -30,6 +30,7 @@ pub(crate) mod rentals;
 mod repo;
 mod repos_d;
 mod role;
+mod role_hosts;
 pub(crate) mod role_tools;
 pub(crate) mod route_check;
 pub(crate) mod routes;

@@ -426,7 +426,9 @@ fn the_menu_lists_each_roles_machine() {
             json!({"role": role, "default_host": "box", "saved_override": own,
                 "selected_host": own.unwrap_or("box"), "generation": null, "sessions": []})
         };
-        thread["role_machines"] = json!([role("flywheel", None), role("surveyor", Some("mac"))]);
+        thread["role_machines"] = json!([role("flywheel", None), role("surveyor", Some("mac")),
+            {"role": "design", "default_host": null, "hosts": ["box", "mac"],
+                "saved_override": null, "selected_host": null, "sessions": []}]);
         fake.serve(THREAD, thread.to_string());
         let mut rt = on_thread(&fake, size);
         menu(&mut rt);
@@ -436,6 +438,7 @@ fn the_menu_lists_each_roles_machine() {
         }
         says(&rt, "Flywheel: box");
         says(&rt, "Surveyor: mac");
+        says(&rt, "Design: not placed yet");
         press(&mut rt, "placement-role-surveyor");
         fake.answer_writes(409, r#"{"error":"confirm","detail":["why"]}"#);
         press(&mut rt, "placement-to-box");

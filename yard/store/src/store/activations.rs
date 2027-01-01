@@ -519,6 +519,17 @@ impl Store {
     /// topic, one the owner's post started, never holds a stand-up turn: the
     /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        self.startable_besides(&BTreeSet::new())
+    }
+
+    /// [`Store::startable_activations`] when those of `waiting` found no
+    /// machine that can take them (role-machines.md section 1): they take no
+    /// parallel, ticket or session capacity from work that has one. Only
+    /// later work on the same subject stays behind them, in order.
+    pub fn startable_besides(
+        &self,
+        waiting: &BTreeSet<i64>,
+    ) -> Result<Vec<Activation>, StoreError> {
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -537,8 +548,13 @@ impl Store {
         let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
-            if row.state == ActivationState::Queued
-                && self.activations_held_on(&self.activation_placement(row.id)?.host)?
+            // `None` also for new work that no machine was chosen for yet.
+            let placed = match row.state {
+                ActivationState::Queued => self.placed(row.id)?,
+                _ => None,
+            };
+            if let Some(placed) = &placed
+                && self.activations_held_on(&placed.host)?
             {
                 continue;
             }
@@ -578,17 +594,23 @@ impl Store {
             // A row for a machine the role may not use goes to the engine, which
             // holds it with the reason; it takes no parallel, ticket or session
             // capacity from one that can start.
-            if row.state == ActivationState::Queued && !self.routing.role_host.is_empty() {
-                let host = self.activation_placement(row.id)?.host;
-                if self.placement_host_allowed(&row.role, &host).is_err() {
-                    startable.push(row);
-                    continue;
-                }
+            if let Some(placed) = &placed
+                && !self.routing.role_host.is_empty()
+                && self
+                    .placement_host_allowed(&row.role, &placed.host)
+                    .is_err()
+            {
+                startable.push(row);
+                continue;
             }
             let on = row.subject()?;
             let ordinary = row.standup.is_none() && self.standup_root_of(on)?.is_some();
             let turn = row.standup.is_some() && on.kind == SubjectKind::Topic;
             let subject = (row.role.clone(), row.subject.clone(), ordinary);
+            if waiting.contains(&row.id) {
+                busy_subjects.insert(subject);
+                continue;
+            }
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
             let session = row.session_id;
             let free = |busy_subjects: &BTreeSet<_>,

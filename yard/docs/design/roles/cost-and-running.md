@@ -222,7 +222,7 @@ A note from a live session has no activation and is not in the count.
   `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step.
   `launch`, `find`, `result` and `cancel` are unchanged.
 - **Decided, not built (t-2809):** a role may run on any configured machine with a worker and an approved role-account runner.
-  `[roles.<name>] host` defaults to `[service] host`; an owner/admin may choose a placement per role and thread.
+  `[roles.<name>] host` defaults to `[service] host`; an owner/admin may choose a placement per role and thread, or give the role a list, `hosts`, from which yardd places new work.
   Existing placements stay local until explicitly changed.
   [Role machines](../role-machines.md) owns the placement, remote lifecycle, relay identity, accounts, failure, move, preflight, capacity and display rules, and ends with the ordered build tickets.
   It supersedes the local-only rules below for newly enabled remote placements, not for today's local path.

@@ -9,7 +9,7 @@ use crate::config::{Config, Enforce};
 use crate::ports::PortError;
 use crate::ports::job_runner::role::RemoteRole;
 use crate::ports::job_runner::{JobRunner, LaneToken};
-use crate::store::{Activation, Helper, RoleMapping, RoleRoute, Store, StoreError};
+use crate::store::{Activation, Helper, Placement, RoleMapping, RoleRoute, Store, StoreError};
 use crate::types::Timestamp;
 use crate::values::relay::RelayRoute;
 
@@ -123,10 +123,48 @@ pub(super) fn helper_token(
     Ok(Some(LaneToken(token)))
 }
 
+/// What sets a [`candidate_key`]'s host apart from the job's own key.
+const ON: &str = "-on-";
+
+/// The key the runner is asked by whether `host` could take the unplaced job
+/// `key`: it names the host, since no placement does yet. The host is in hex,
+/// as a key holds only letters, digits, `-` and `_`. No job runs under it.
+pub(super) fn candidate_key(key: &str, host: &str) -> String {
+    let hex: String = host.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("{key}{ON}{hex}")
+}
+
+/// The key a [`candidate_key`]'s question carries to the other machine, which
+/// binds the first route it sees under a key and takes only an activation's
+/// or a helper's. The job's own may yet be bound by a launch of another
+/// generation, so this one has the mapping's digest for a time: no job's
+/// key, and a new one when the mapping changes.
+fn asking_key(row: &Activation, mapping_revision: &str) -> String {
+    let digest = crate::service::owner::sha256_hex(mapping_revision.as_bytes());
+    let digits = digest
+        .chars()
+        .take(15)
+        .filter_map(|digit| digit.to_digit(16));
+    let at = digits.fold(0u64, |at, digit| at * 16 + u64::from(digit));
+    format!("t-0-activation-{at}-{}", row.id)
+}
+
+/// The job's key and the host a [`candidate_key`] names.
+fn candidate(key: &str) -> Option<(&str, String)> {
+    let (job, hex) = key.rsplit_once(ON)?;
+    let bytes: Option<Vec<u8>> = hex
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    Some((job, String::from_utf8(bytes?).ok()?))
+}
+
 /// Where the job keyed `key` runs when that is another machine: by its
 /// activation's saved route, whatever the config says since, or before one
 /// is saved by the mapping for the placement's host. A job placed elsewhere
-/// with no mapping is an error, so it never runs here instead.
+/// with no mapping is an error, so it never runs here instead. A
+/// [`candidate_key`] is answered as if its job were placed on its host.
 pub(crate) fn remote_role(
     store: &Store,
     config: &Config,
@@ -137,13 +175,26 @@ pub(crate) fn remote_role(
         message,
     };
     let read = |error: StoreError| failed(error.to_string());
-    let Some(row) = store.routed_activation(key).map_err(read)? else {
+    let asked = candidate(key);
+    let job = asked.as_ref().map_or(key, |(job, _)| *job);
+    let Some(row) = store.routed_activation(job).map_err(read)? else {
         return Ok(None);
     };
-    let route = match store.role_route(row.id).map_err(read)? {
+    let candidate = asked.is_some();
+    let saved = match &asked {
+        Some(_) => None,
+        None => store.role_route(row.id).map_err(read)?,
+    };
+    let route = match saved {
         Some(saved) => saved,
         None => {
-            let placement = store.activation_placement(row.id).map_err(read)?;
+            let placement = match asked {
+                Some((_, host)) => Placement {
+                    host,
+                    generation: 1,
+                },
+                None => store.activation_placement(row.id).map_err(read)?,
+            };
             if placement.host == config.service.host {
                 return Ok(None);
             }
@@ -167,7 +218,11 @@ pub(crate) fn remote_role(
         .and_then(|mapping| mapping.remote)
         .map(|remote| remote.policy_digest)
         .unwrap_or_default();
-    Ok(relay_of(&row, key, route).map(|route| RemoteRole {
+    let key = match candidate {
+        true => asking_key(&row, &route.mapping_revision),
+        false => key.to_string(),
+    };
+    Ok(relay_of(&row, &key, route).map(|route| RemoteRole {
         route,
         policy_digest,
     }))

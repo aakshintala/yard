@@ -54,6 +54,9 @@ yardd records the result for that host, account, policy digest, tool and version
 An attempt has a name that changes only when a result is recorded, so a lost link or a restart finds the same run and starts no second one.
 Fake-runner tests cover the holds, retries and alerts, and runner tests cover the single run across a restart and the time limit.
 
+Ticket t-3482 lets the administrator give a role a list of machines, and yardd places the role's new work on one of them (section 1, "A list of machines").
+Its tests use fake machines and a fake link; a run over real machines is outstanding.
+
 Ticket t-3254 finishes ticket 4: it joins the parts above into the ordinary start path.
 `[roles.<name>.machines.<host>]` holds the role's account on each other host.
 The service supplies the router's remote routes from saved routes, or before one is saved from that mapping, for new starts and for jobs found after a restart.
@@ -79,19 +82,45 @@ The app's views (t-3060) and its controls for a default, an override and a move 
 ## 1. Placement
 
 Both a role default and a thread override are supported.
-Proposed config key `[roles.<name>] host` names a configured worker host; absent means `[service] host`, as today.
+Config key `[roles.<name>] host` names a configured host; absent means `[service] host`.
+`[roles.<name>] hosts` gives a list instead, below.
 A thread placement is keyed by `(role, subject kind, subject id)`, so two roles in one topic can run on different machines.
 A Direct thread uses its root, not the entire Direct conversation.
-Non-thread activations use the role default.
+Non-thread activations use the role default, or a machine of its list.
 A placement is resolved and persisted before launch; queued work keeps that placement across a reload.
 Changing the default affects only subjects with no saved placement, never a running or returning thread.
 
 Only the owner or admin sets a default, sets an override or moves a subject.
 A role may request a move on the board but cannot move itself.
 Choosing a host does not grant filesystem or login access: it must already have an approved role-account mapping and pass preflight.
-No fallback host is chosen, even when the default is unavailable.
+A role without a list gets no fallback host, even when its default is unavailable.
 A configured remote placement without a role's own account or with identity enforcement off is refused.
 The old local shared-user path remains for existing roles only, not as a remote fallback.
+
+### A list of machines
+
+`[roles.<name>] hosts = ["a", "b"]` names the machines a role's new work may run on, first choice first.
+`[roles.<name>] needs = ["macos"]` names the system a machine of the list must report: `linux` or `macos`.
+Workers report no architecture, so `needs` cannot ask for one.
+Only the administrator sets either, in the config.
+
+- **Load.** Each listed host must have what a placement there needs, as `host` must.
+  Load also refuses `host` beside `hosts`, an empty list, a host named twice or not configured, `needs` without `hosts`, two different systems, and a list holding the service's own host when that does not meet `needs`.
+  What another machine runs is known only once its worker reports it, so that is checked when work is placed.
+- **New work** is a thread's first run, or a run that belongs to no thread.
+  It is queued with no machine and gets one when it starts: the first listed host that meets `needs` and can take a role session (section 8).
+  The choice is saved with the work before the launch, and for a thread it becomes the thread's placement.
+- **Waiting.** When no listed host fits, the work waits and its reason names each host and why, such as `waits for a machine: mac: it is not connected; box: low memory`.
+  Every tick asks again, and it never runs on a host outside the list.
+  Waiting work takes none of the role's limits, so it does not keep other threads from starting.
+- **Affinity.** A thread stays on its machine, also when that is full or no longer in the list: only `yard role move` moves it.
+  A full machine steers only new work elsewhere.
+  Work already placed that cannot start, for example because its relay does not open, waits for its own machine.
+- **By hand.** `yard role host --subject` and `yard role move` choose only among the listed hosts.
+  `yard role host <role> <host>` is refused, and says to edit the list.
+- **Taking the list away.** Work still waiting then goes to the role's default host.
+
+Choosing when the work starts, not when it is queued, means a machine that fills or drops out meanwhile costs nothing.
 
 ## 2. Start, stop, find and resume
 
@@ -239,7 +268,7 @@ Each role's own sign-in on each machine was the owner's work, role by role: five
 As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete-files]` takes the setup away again.
 
 - Without `--confirm` it makes every check, prints what it would do and changes nothing.
-- It refuses, naming each, while yard's store has on that machine a queued or running session of the role, a helper, a placed thread, an unfinished move or a lost job not accounted for, or when the machine is the role's default.
+- It refuses, naming each, while yard's store has on that machine a queued or running session of the role, a helper, a placed thread, an unfinished move or a lost job not accounted for, or when the machine is the role's default or in its `hosts` list.
   It asks `yard role show <role> --host <host>` on yardd's machine; no clear answer is a refusal too.
 - An account `add` did not make is refused, as `add` refuses to adopt one.
 - The mapping leaves yard's configuration first, so yardd stops using the account before its runner stops.
@@ -342,7 +371,8 @@ Role launches obey that host's memory admission checks and per-host startup hold
 `[hosts.<name>] role_sessions` is an optional cap on the role sessions running on a host at once, all roles together; unset means no cap.
 A host can take a new role session when it is connected, has no startup hold, is not past its memory limit or its cap, and is ready for the role's tool.
 Ticket t-3481 builds that assessment, which gives every reason a host is refused; `docs/contracts/roles.md`, "Whether a machine can take a role session", has the rules.
-No placement or start uses it or the cap yet: the next slices of t-3459 pick a machine by it.
+New work of a role with a list is placed by it (section 1).
+The cap does not hold back a thread that already has its machine, nor a role without a list.
 
 ## 9. What the person sees and changes
 
@@ -358,14 +388,14 @@ Human role, session and status commands print words, not machine JSON: sessions 
 
 | Surface | Required information/control |
 |---|---|
-| Role list/detail, role settings | Default machine, effective placements and active machines; owner/admin may change default |
+| Role list/detail, role settings | Default machine, or the list with no default named for a role that has one, effective placements and active machines; owner/admin may change default |
 | Topic, Direct thread, channel thread detail | This role's selected machine, actual session machine/status; choose override or move with the section 6 confirmation |
 | Activation list/detail, session list/detail and logs | Immutable machine/account label, generation and unreachable/stop-pending state; historical rows keep their original machine |
 | System machines and running members | Roles and helpers alongside lanes, last seen, readiness, build usage and per-host holds |
 | Activity, needs-you and delivery errors | Machine and role on launch failure, unavailable login, pending message, stop and move; one actionable hold alert, not a polling post |
 | `yard role list/show`, `yard activation list/show`, `yard session list/show`, `yard job list/show` | Human and JSON forms show selected versus actual machine; helpers show their own host |
 | `yard status`, `yard doctor` | Per-host connectivity, account mapping, harness readiness and holds; doctor may target `--role` and `--host` |
-| Placement commands | `yard role host <role> <host>` changes default; `yard role move` changes an existing subject; `yard role host <role> --subject <kind>:<id> <host>` sets placement only before that subject first launches |
+| Placement commands | `yard role host <role> <host>` changes default, and is refused for a role with a list; `yard role move` changes an existing subject; `yard role host <role> --subject <kind>:<id> <host>` sets placement only before that subject first launches |
 | Start/stop/resume | `yard activation start` uses saved placement or default and prints it; stop prints the immutable route; `yard activation resume --host <host>` clears that host's startup hold only |
 
 The app's Mac and iPhone views and CLI must agree on these states.

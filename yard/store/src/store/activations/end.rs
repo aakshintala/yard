@@ -458,8 +458,8 @@ impl Store {
                 Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
             },
         };
-        if current {
-            self.activation_host_ended_on(&self.activation_placement(id)?.host, reason, ended)?;
+        if current && let Some(placed) = self.placed(id)? {
+            self.activation_host_ended_on(&placed.host, reason, ended)?;
         }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
@@ -835,7 +835,12 @@ impl Store {
         writes: Option<&[String]>,
     ) -> Result<(), StoreError> {
         let id = row.id;
-        let host = self.activation_placement(id)?.host;
+        // One that failed before it got a machine is told of by its role's
+        // first choice, as it would have been placed.
+        let host = match self.placed(id)? {
+            Some(placed) => placed.host,
+            None => self.role_default_host(&row.role)?,
+        };
         if self.activations_held_on(&host)? {
             return Ok(());
         }

@@ -67,7 +67,11 @@ pub(super) fn reconcile(store: &Store, config: &Config, started: &[i64]) -> Resu
         if row.state != ActivationState::Queued {
             continue;
         }
-        let host = store.activation_placement(row.id)?.host;
+        // New work that waits for a machine of its role's list is held on none.
+        let Some(placed) = store.placed(row.id)? else {
+            continue;
+        };
+        let host = placed.host;
         if host == config.service.host {
             continue;
         }

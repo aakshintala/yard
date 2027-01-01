@@ -282,7 +282,8 @@ worker_token = "keys/lane-host.token"
 # ci_released = 3
 # Optional, for any host: the most role sessions that may run on it at once,
 # all roles together (docs/design/role-machines.md section 8). Default no cap;
-# 0 lets none start. Read, but not obeyed yet: no role is placed by it.
+# 0 lets none start. It steers the new work of a role with a `hosts` list;
+# a thread that already has its machine starts there all the same.
 # role_sessions = 4
 # Optional, for a host that runs inside yardd: test slots, where a split
 # check's check_test runs after check_build frees its build slot, and the
@@ -729,10 +730,16 @@ sweep_minutes = 15
 # That runner's socket. Default /run/<account>/runner.sock; refused without
 # account.
 # runner = "/run/yard-role-coordinator/runner.sock"
+# The hosts its new work may be placed on, in place of `host`: yardd takes the
+# first that can take it, and a thread stays where it started
+# (docs/design/role-machines.md, section 1). Default none: `host`, or the
+# service's own.
+# hosts = ["mac", "lane-host"]
+# The system a host of that list must report: "linux" or "macos". Default any.
+# needs = ["macos"]
 # The role's account on another host, as a table after every other key here:
 # what deploy/provision-role.py set up there (docs/design/role-machines.md,
-# section 2). All four are required. Placing a role on another host is still
-# refused, so this has no effect yet.
+# section 2). All four are required.
 # [machines.<host>]
 # account = "yard-role-coordinator"
 # uid = 12001

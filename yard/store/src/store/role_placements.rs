@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
 use crate::values::authority::Actor;
+use crate::values::host_names::shown_host;
 
 /// A selected machine, not evidence that a process runs there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -76,6 +77,12 @@ pub(super) fn authorized(actor: &Actor) -> Result<(), StoreError> {
             "only the owner or admin may change role placement".into(),
         )),
     }
+}
+
+/// A list of machines as a refusal names them.
+fn shown_list(hosts: &[String]) -> String {
+    let shown: Vec<_> = hosts.iter().map(|host| shown_host(host)).collect();
+    shown.join(", ")
 }
 
 impl Store {
@@ -147,11 +154,40 @@ impl Store {
         Err(StoreError::Activation(why))
     }
 
+    /// The machines of `role`'s list, first choice first; `None` for a role
+    /// that has no list.
+    fn host_list(&self, role: &str) -> Option<&[String]> {
+        self.routing.role_lists.get(role).map(Vec::as_slice)
+    }
+
+    /// Refuse a machine someone chose by hand for `role`: one it may not be
+    /// placed on, or outside its list.
+    pub(super) fn host_choosable(&self, role: &str, host: &str) -> Result<(), StoreError> {
+        self.placement_host_allowed(role, host)?;
+        match self.host_list(role) {
+            Some(list) if !list.iter().any(|listed| listed == host) => {
+                Err(StoreError::Activation(format!(
+                    "{} is not in the hosts list of role {role} ({})",
+                    shown_host(host),
+                    shown_list(list)
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// `yard role host`: the machine for subjects with no saved placement.
     /// No role grant bypasses what a machine needs.
     pub fn set_role_host(&self, actor: &Actor, role: &str, host: &str) -> Result<(), StoreError> {
         authorized(actor)?;
         self.known_role(role)?;
+        if let Some(list) = self.host_list(role) {
+            return Err(StoreError::Activation(format!(
+                "role {role} takes its machines from its hosts list ({}): edit `hosts` in its \
+                 config, or choose one thread's with --subject",
+                shown_list(list)
+            )));
+        }
         self.placement_host_allowed(role, host)?;
         self.conn.execute(
             "INSERT INTO role_defaults (role, host) VALUES (?1, ?2)
@@ -185,7 +221,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         authorized(actor)?;
         self.known_role(role)?;
-        self.placement_host_allowed(role, host)?;
+        self.host_choosable(role, host)?;
         let subject = self.placement_subject(subject)?.ok_or_else(|| {
             StoreError::Activation("only threads have placement overrides".into())
         })?;
@@ -207,7 +243,12 @@ impl Store {
         })
     }
 
+    /// Where `role`'s new work goes by default. Of a role with a list this is
+    /// only its first choice: the engine picks the machine of each work.
     pub fn role_default_host(&self, role: &str) -> Result<String, StoreError> {
+        if let Some(first) = self.host_list(role).and_then(<[String]>::first) {
+            return Ok(first.clone());
+        }
         Ok(self.conn.query_row(
             "SELECT COALESCE((SELECT host FROM role_defaults WHERE role = ?1),
                             (SELECT host FROM activation_host))",
@@ -216,36 +257,82 @@ impl Store {
         )?)
     }
 
-    /// Called in the transaction which queues the activation.
+    /// Whether new work of `role` has no machine free of a startup hold.
+    pub(super) fn every_host_held(&self, role: &str) -> Result<bool, StoreError> {
+        let Some(list) = self.host_list(role) else {
+            return self.activations_held_on(&self.role_default_host(role)?);
+        };
+        for host in list {
+            if !self.activations_held_on(host)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Called in the transaction which queues the activation. New work of a
+    /// role with a list is left with no placement: the engine gives it one
+    /// when a machine of the list can take it ([`Store::place_waiting`]).
     pub(super) fn place_activation(
         &self,
         id: i64,
         role: &str,
         subject: Subject,
     ) -> Result<(), StoreError> {
-        let host = self.role_default_host(role)?;
-        let placement = if let Some(subject) = self.placement_subject(subject)? {
-            self.conn.execute(
-                "INSERT OR IGNORE INTO role_placements (role, subject, host, generation)
-                 VALUES (?1, ?2, ?3, 1)",
-                params![role, subject, host],
-            )?;
-            self.conn.query_row(
-                "SELECT host, generation FROM role_placements WHERE role = ?1 AND subject = ?2",
-                params![role, subject],
-                |row| {
-                    Ok(Placement {
-                        host: row.get(0)?,
-                        generation: row.get(1)?,
-                    })
-                },
-            )?
-        } else {
-            Placement {
-                host,
-                generation: 1,
+        let subject = self.placement_subject(subject)?;
+        if self.host_list(role).is_some() {
+            return match self.saved_placement(role, subject.as_deref())? {
+                Some(saved) => self.save_placement(id, &saved),
+                None => Ok(()),
+            };
+        }
+        self.place_on(id, role, subject.as_deref(), &self.role_default_host(role)?)
+            .map(drop)
+    }
+
+    /// The machine the thread `subject` already has; `None` for none, and for
+    /// work of no thread.
+    fn saved_placement(
+        &self,
+        role: &str,
+        subject: Option<&str>,
+    ) -> Result<Option<Placement>, StoreError> {
+        match subject {
+            Some(subject) => self.thread_placement(role, subject),
+            None => Ok(None),
+        }
+    }
+
+    /// Place a queued activation on its thread's machine, or on `host` when
+    /// it has none, which is then the thread's.
+    fn place_on(
+        &self,
+        id: i64,
+        role: &str,
+        subject: Option<&str>,
+        host: &str,
+    ) -> Result<Placement, StoreError> {
+        let placement = match self.saved_placement(role, subject)? {
+            Some(saved) => saved,
+            None => {
+                if let Some(subject) = subject {
+                    self.conn.execute(
+                        "INSERT INTO role_placements (role, subject, host, generation)
+                         VALUES (?1, ?2, ?3, 1)",
+                        params![role, subject, host],
+                    )?;
+                }
+                Placement {
+                    host: host.to_string(),
+                    generation: 1,
+                }
             }
         };
+        self.save_placement(id, &placement)?;
+        Ok(placement)
+    }
+
+    fn save_placement(&self, id: i64, placement: &Placement) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT INTO activation_placements (activation, host, generation) VALUES (?1, ?2, ?3)",
             params![id, placement.host, placement.generation],
@@ -253,24 +340,82 @@ impl Store {
         Ok(())
     }
 
+    /// The queued activations with no machine yet, oldest first.
+    pub fn unplaced_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        let ids = self
+            .conn
+            .prepare(
+                "SELECT id FROM activations WHERE state = 'queued'
+                 AND NOT EXISTS (SELECT 1 FROM activation_placements WHERE activation = id)
+                 ORDER BY queued_at, id",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        ids.into_iter().map(|id| self.activation(id)).collect()
+    }
+
+    /// Give an unplaced activation the machine its thread got since it was
+    /// queued, or its role's default when the role has no list any more.
+    /// `false` when it still has to wait for one of the list.
+    pub fn settle_placement(&self, row: &Activation) -> Result<bool, StoreError> {
+        let subject = self.placement_subject(row.subject()?)?;
+        self.joined(|| {
+            if self.host_list(&row.role).is_some()
+                && self
+                    .saved_placement(&row.role, subject.as_deref())?
+                    .is_none()
+            {
+                return Ok(false);
+            }
+            let host = self.role_default_host(&row.role)?;
+            self.place_on(row.id, &row.role, subject.as_deref(), &host)?;
+            Ok(true)
+        })
+    }
+
+    /// Place an unplaced activation on `host`, a machine of its role's list
+    /// the engine found able to take it. Its thread's own machine wins when
+    /// one was saved meanwhile. Returns where it was placed.
+    pub fn place_waiting(&self, row: &Activation, host: &str) -> Result<Placement, StoreError> {
+        let subject = self.placement_subject(row.subject()?)?;
+        self.joined(|| {
+            self.host_choosable(&row.role, host)?;
+            self.place_on(row.id, &row.role, subject.as_deref(), host)
+        })
+    }
+
+    /// Where an activation is placed; `None` for new work that still waits
+    /// for a machine of its role's list, and has run nowhere.
+    pub fn placed(&self, id: i64) -> Result<Option<Placement>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT host, generation FROM activation_placements WHERE activation = ?1",
+                [id],
+                |row| {
+                    Ok(Placement {
+                        host: row.get(0)?,
+                        generation: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// [`Store::placed`] of an activation that must have a machine.
     pub fn activation_placement(&self, id: i64) -> Result<Placement, StoreError> {
-        Ok(self.conn.query_row(
-            "SELECT host, generation FROM activation_placements WHERE activation = ?1",
-            [id],
-            |row| {
-                Ok(Placement {
-                    host: row.get(0)?,
-                    generation: row.get(1)?,
-                })
-            },
-        )?)
+        self.placed(id)?
+            .ok_or_else(|| StoreError::Activation(format!("A-{id} waits for a machine")))
     }
 
     /// A late result belongs to its historical activation, never to a newer
     /// placement of the same role/thread. Non-thread snapshots do not move.
     pub fn activation_placement_current(&self, id: i64) -> Result<bool, StoreError> {
         let row = self.activation(id)?;
-        let saved = self.activation_placement(id)?;
+        // One that got no machine ran nowhere, so nothing took its place.
+        let Some(saved) = self.placed(id)? else {
+            return Ok(true);
+        };
         if let Some(route) = self.role_route(id)?
             && route.placement != saved
         {

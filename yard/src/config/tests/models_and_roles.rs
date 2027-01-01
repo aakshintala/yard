@@ -988,6 +988,52 @@ fn config_accepts_local_defaults_and_refuses_unknown_or_remote_hosts() {
     assert!(unknown.to_string().contains("names no configured host"));
 }
 
+/// role-machines.md section 1: a list yard could not choose from is refused
+/// at load, which says what to change.
+#[test]
+fn a_roles_host_list_and_needs_are_checked_at_load() {
+    let base = crate::config::testing::only("yard.db", "flywheel");
+    let load = |keys: &str| {
+        let text = format!("{base}\n[roles.flywheel]\n{keys}\n");
+        Config::parse(&text, Path::new("")).map_err(|error| error.to_string())
+    };
+    let (own, other) = match crate::config::own_os() {
+        "mac" => ("macos", "linux"),
+        _ => ("linux", "macos"),
+    };
+    let listed = load(&format!("hosts = [\"lane-host\"]\nneeds = [{own:?}]")).unwrap();
+    let routing = listed.park_routing();
+    assert_eq!(routing.role_lists["flywheel"], ["lane-host"]);
+    for (keys, why) in [
+        ("hosts = []", "hosts is empty"),
+        (
+            "host = \"lane-host\"\nhosts = [\"lane-host\"]",
+            "sets both host and hosts",
+        ),
+        (
+            "hosts = [\"lane-host\", \"lane-host\"]",
+            "names \"lane-host\" twice",
+        ),
+        (
+            "hosts = [\"lane-host\", \"unknown\"]",
+            "hosts \"unknown\" names no configured host",
+        ),
+        ("needs = [\"linux\"]", "needs is set without hosts"),
+        (
+            "hosts = [\"lane-host\"]\nneeds = [\"linux\", \"macos\"]",
+            "needs names two systems",
+        ),
+        ("hosts = [\"lane-host\"]\nneeds = [\"arm64\"]", "arm64"),
+        (
+            &format!("hosts = [\"lane-host\"]\nneeds = [{other:?}]"),
+            "and the role needs",
+        ),
+    ] {
+        let refused = load(keys).unwrap_err();
+        assert!(refused.contains(why), "{keys}: {refused}");
+    }
+}
+
 /// role-machines.md section 1: another machine is taken for a role only with
 /// the role's mapping for it, enforcement on and tools that pass on their
 /// job's environment. Each refusal says why, at load and at placement.
@@ -1038,13 +1084,15 @@ fn a_role_is_placed_on_another_machine_only_with_what_that_needs() {
     let config = parse(&mapping, Enforce::On, true);
     assert_eq!(config.remote_role_refusal("flywheel", "remote"), None);
     // Config load refuses a configured host the same way.
-    let text = format!("{base}{role}");
-    let text = text.replacen("[hosts.remote]", "host = \"remote\"\n\n[hosts.remote]", 1);
-    let error = crate::config::testing::parse(&text, &dir).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("[roles.flywheel] role flywheel has no account mapping"),
-        "{error}"
-    );
+    for key in ["host = \"remote\"", "hosts = [\"lane-host\", \"remote\"]"] {
+        let text = format!("{base}{role}");
+        let text = text.replacen("[hosts.remote]", &format!("{key}\n\n[hosts.remote]"), 1);
+        let error = crate::config::testing::parse(&text, &dir).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("[roles.flywheel] role flywheel has no account mapping"),
+            "{error}"
+        );
+    }
 }

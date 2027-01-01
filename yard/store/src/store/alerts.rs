@@ -437,7 +437,7 @@ impl Store {
     /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
     pub fn can_start(&self, role: &str) -> Result<bool, StoreError> {
-        if !self.runner_up.get() || self.activations_held_on(&self.role_default_host(role)?)? {
+        if !self.runner_up.get() || self.every_host_held(role)? {
             return Ok(false);
         }
         let prefix = super::activations::failed_prefix(role);

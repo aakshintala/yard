@@ -150,6 +150,22 @@ fn a_thread_tells_the_selected_machine_from_the_actual_one_and_never_calls_a_wai
     compare(&mut rt, "thread-machines-phone");
 }
 
+/// A thread of a role with a list names the machine it is kept on and the list, and no default.
+#[test]
+fn a_thread_of_a_role_with_a_list_shows_the_list_and_no_default() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    thread["role_machines"] = json!([{"role": "flywheel", "default_host": null,
+        "hosts": ["box", "mac"], "saved_override": "mac", "selected_host": "mac",
+        "generation": 1, "sessions": []}]);
+    fake.serve("/api/topics/10", thread.to_string());
+    let words = texts(&opened(&fake, PHONE, 10)).join("\n");
+    let line = "Selected machine for Flywheel: mac, kept for this thread \
+                (new work: first free of box, mac)";
+    assert!(words.contains(line), "{words}");
+}
+
 #[test]
 fn normal_machine_routes_leave_no_foot_on_phone_or_mac() {
     for saved in [Value::Null, json!("box")] {
