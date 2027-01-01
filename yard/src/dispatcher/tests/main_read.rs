@@ -35,7 +35,7 @@ impl LiveMain {
             reviewer: app,
         };
         let clock = Arc::new(crate::ports::clock::SystemClock);
-        LiveGitHub::new(config, clock, Box::new(|_| Ok(())))
+        LiveGitHub::new(config, clock, Box::new(|_, _| Ok(())))
     }
 }
 

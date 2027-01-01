@@ -6,16 +6,19 @@
   This agrees with System's host lane-wait count and is distinct from `lanes.waiting`, which counts held lanes with no running job (worker.md sections 6a and 6b).
   It also has `machine_waiting`, the tickets its rented machine keeps waiting, each `{ticket, reason, cause}` (worker.md section 6b).
 
-- `yard status`, its JSON and `GET /api/status` include `github`, one entry per App (`agents`, `reviewer`): `{app, allowance, routes}`.
-  `allowance` is `{remaining, limit, reset}` (reset in Unix seconds), from the newest complete installation-token `core` answer, or null once its reset has passed or before any such answer.
-  `routes` lists `{app, method, route, count}` for the last hour, counted in SQL, largest first (ties by app, method, route); retries count, `gh-token` handouts do not.
-  Text names each App's current allowance and reset, or says no current allowance, followed by its route counts.
-- Each dispatcher tick alerts every name of `[alerts] github` (default the chief) when a current installation `core` allowance has `remaining * 5 < limit`.
+- `yard status`, its JSON and `GET /api/status` include `github`, one entry per App (`agents`, `reviewer`) and owner account: `{app, account, allowance, routes}`.
+  `account` is the part before `/` of the repo a call was for.
+  An App has an entry for each account with a call in the last hour or a current allowance; an App with neither has one entry, with `account` null.
+  `allowance` is `{remaining, limit, reset}` (reset in Unix seconds), from the account's newest complete installation-token `core` answer, or null once its reset has passed or before any such answer.
+  `routes` lists that account's `{app, account, method, route, count, caller}` for the last hour, counted in SQL, largest first (ties by app, account, method, route, caller); retries count, `gh-token` handouts do not.
+  Text names each App and account's current allowance and reset, or says no current allowance, followed by its route counts.
+  `github_unrecorded` lists `{app, account, reset, unrecorded}`, one per App, account and reset window (order.md, "Steady GitHub request budget").
+- Each dispatcher tick alerts every name of `[alerts] github` (default the chief) when an account's current installation `core` allowance has `remaining * 5 < limit`.
   This warning holds no tickets and changes no request cadence.
-  `alert_once` persists one alert per App/window and recipient across restarts.
-  The window uses the earliest logged row by id for that App with installation `core` authentication and a reset within 600 seconds of the current reset, not a rounded reset.
-  The key holds the App and that reset's date and time; the body holds the key, remaining and limit, the reset in the owner's zone and the three largest routes of the last hour.
-  Other resources, App-signed calls and old null-header rows affect neither the allowance nor its warning.
+  `alert_once` persists one alert per App, account and window, and recipient, across restarts.
+  The window uses the earliest logged row by id for that App and account with installation `core` authentication and a reset within 600 seconds of the current reset, not a rounded reset.
+  The key holds the App, the account and that reset's date and time; the body holds the key, remaining and limit, the reset in the owner's zone and that account's three largest routes of the last hour.
+  Other resources, App-signed calls, old null-header rows and rows with no account affect neither the allowance nor its warning.
 
 - The lane cap counts a ticket from the time this host holds its claim, whether it is running or waiting (#20), but for one waiting at its merge on a merge hold or an overlapping ticket and one waiting on GitHub's checks without a lane.
   The first is a ticket with no job running and its work saved whose wait is `merge` with cause `merge_hold` or `overlap`: it gives its lane up whatever `ci_released` says and is otherwise counted as the second is; when the hold clears or the overlap ends, its row's cause becomes `hold_over` and it needs a free lane, ahead of the tickets not yet started (`docs/design/worker.md`, section 6a).

@@ -928,9 +928,9 @@ impl Server {
                 file.as_deref(),
                 &self.shared.tokens,
             ),
-            Command::Gh(_) => {
+            Command::Gh(args) => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-                status::gh_record(&store, caller, &request.stdin)
+                status::gh_record(&store, caller, &args.repo, &request.stdin)
             }
             Command::Run(_) => self.run_command(&request.command),
             Command::Adopt(args) => adopted(

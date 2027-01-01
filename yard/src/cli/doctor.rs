@@ -532,7 +532,7 @@ fn installation_permissions(
     let github = crate::ports::github::live::LiveGitHub::new(
         crate::cli::github_config(config, ""),
         std::sync::Arc::new(crate::ports::clock::SystemClock),
-        Box::new(|_| Ok(())),
+        Box::new(|_, _| Ok(())),
     );
     github
         .installation_permissions(repo)

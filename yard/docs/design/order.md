@@ -346,11 +346,12 @@ A report that fails leaves `gh`'s result alone, and that run reports no later re
 A `gh` run another way leaves no row; a `yard gh` killed part way keeps the rows already reported.
 `yardd` stamps a row when the report arrives, which is about when `gh` sends the request.
 
-`yard status` gives, for each app's core reset window that is open or ended within the hour, the allowance no row accounts for: the fall from the highest to the lowest `remaining` among its rows, less the non-304 rows after the highest.
+`yard status` gives, for each app and owner account's core reset window that is open or ended within the hour, the allowance no row accounts for: the fall from the highest to the lowest `remaining` among its rows, less the non-304 rows after the highest.
 Only yard's own rows carry `remaining`.
-A row with no figure (a `gh` row, no answer, or no rate headers) may have been charged, so one between a window's first and last rows lowers its count; where two counters overlap it lowers both, so the count is a floor.
+A row with no figure (a `gh` row, no answer, or no rate headers) may have been charged, so one between a window's first and last rows lowers its count; where two of an account's counters overlap it lowers both, so the count is a floor.
 Windows with different reset times are never added or compared.
-It cannot see use before a window's first row or after its last, and one app's installations are not told apart, so two with the same reset second would mix.
+It cannot see use before a window's first row or after its last.
+Accounts are told apart, so two that reset at the same second do not mix; a row with no account counts for none.
 A role reads a session's requests with:
 
 ```sql

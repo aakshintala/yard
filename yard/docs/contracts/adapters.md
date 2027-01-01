@@ -47,6 +47,8 @@
   Every request, retries included, goes to the `github_calls` log, tagged with the ticket it was made for (#13).
   Migration `202612261201_github_rate_limit` adds nullable `rate_limit`, `rate_reset` (Unix seconds), `rate_resource` from `x-ratelimit-limit`, `x-ratelimit-reset`, `x-ratelimit-resource`, and `installation_token` (true for installation-token requests, false for App-signed calls, null on old rows and handouts).
   Missing headers stay null; `remaining` continues to keep `x-ratelimit-remaining`.
+  Migration `202612312232_github_call_account` adds nullable `account` to `github_calls`; rows recorded before the migration keep a null account.
+  Calls for a repository, including App-signed requests, `yard gh` and `gh-token` handouts, record its owner as the account; calls for no repository keep null.
 - Git: one writer per clone.
   Prune, fetch, worktree add, push and worktree removal, which write the clone's shared refs or worktree list, each take an exclusive lock on a file under `<clones>/.yard-locks/`, and block rather than fail; a commit or a merge in a lane's worktree writes only that lane's branch and takes no lock (#32).
   The repo must be exactly `owner/name`, so it cannot place a worktree outside the roots (#11).

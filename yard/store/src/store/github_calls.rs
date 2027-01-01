@@ -39,6 +39,8 @@ pub struct GithubCall {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GithubAllowance {
     pub app: String,
+    /// The owner account the allowance belongs to.
+    pub account: String,
     pub remaining: i64,
     pub limit: i64,
     /// Unix seconds, as GitHub reports it.
@@ -50,6 +52,8 @@ pub struct GithubAllowance {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GithubGap {
     pub app: String,
+    /// The owner account the window belongs to.
+    pub account: String,
     /// Unix seconds, as GitHub reports it.
     pub reset: i64,
     pub unrecorded: i64,
@@ -67,6 +71,8 @@ pub struct GithubUsageCount {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GithubRouteCount {
     pub app: String,
+    /// The owner of the repository for which the call was made, if known.
+    pub account: Option<String>,
     pub method: String,
     pub route: String,
     pub count: i64,
@@ -84,74 +90,75 @@ impl GithubRouteCount {
 }
 
 impl Store {
-    /// Current installation core allowances; expired observations are not current.
+    /// Current installation core allowances, one per App and owner account;
+    /// expired observations are not current. A window lasts an hour, so an
+    /// answer older than that is never current and is not read. A row with no
+    /// account counts for none.
     pub fn github_allowances(&self) -> Result<Vec<GithubAllowance>, StoreError> {
         let mut statement = self.conn.prepare(
-            "WITH RECURSIVE apps(app) AS (
-               SELECT MIN(app) FROM github_calls WHERE rate_resource = 'core'
-                AND installation_token = 1 AND remaining IS NOT NULL
-                AND rate_limit IS NOT NULL AND rate_reset IS NOT NULL
-               UNION ALL
-               SELECT (SELECT MIN(app) FROM github_calls WHERE app > apps.app
-                AND rate_resource = 'core' AND installation_token = 1
-                AND remaining IS NOT NULL AND rate_limit IS NOT NULL
-                AND rate_reset IS NOT NULL) FROM apps WHERE app IS NOT NULL
-             )
-             SELECT g.app, g.remaining, g.rate_limit, g.rate_reset,
+            "SELECT g.app, g.account, g.remaining, g.rate_limit, g.rate_reset,
              (SELECT h.rate_reset FROM github_calls h WHERE h.app = g.app
+              AND h.account = g.account
               AND h.rate_resource = 'core' AND h.installation_token = 1
               AND h.rate_reset BETWEEN g.rate_reset - 600 AND g.rate_reset + 600
               ORDER BY h.id LIMIT 1)
-             FROM apps JOIN github_calls g ON g.id =
-              (SELECT MAX(id) FROM github_calls WHERE app = apps.app
-               AND rate_resource = 'core' AND installation_token = 1
-               AND remaining IS NOT NULL AND rate_limit IS NOT NULL
-               AND rate_reset IS NOT NULL)
-             WHERE g.rate_reset > ?1 ORDER BY g.app",
+             FROM (SELECT MAX(id) AS id FROM github_calls INDEXED BY github_calls_at
+              WHERE at >= ?1 AND account IS NOT NULL
+              AND rate_resource = 'core' AND installation_token = 1
+              AND remaining IS NOT NULL AND rate_limit IS NOT NULL
+              AND rate_reset IS NOT NULL GROUP BY app, account) newest
+             JOIN github_calls g ON g.id = newest.id
+             WHERE g.rate_reset > ?2 ORDER BY g.app, g.account",
         )?;
-        let rows = statement.query_map([self.now().0 / 1000], |row| {
+        let now = self.now().0;
+        let rows = statement.query_map([now - 3_600_000, now / 1000], |row| {
             Ok(GithubAllowance {
                 app: row.get(0)?,
-                remaining: row.get(1)?,
-                limit: row.get(2)?,
-                reset: row.get(3)?,
-                window: row.get(4)?,
+                account: row.get(1)?,
+                remaining: row.get(2)?,
+                limit: row.get(3)?,
+                reset: row.get(4)?,
+                window: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Per core reset window that ended less than an hour ago or is still
-    /// open: the fall from the highest to the lowest `remaining` in its
-    /// rows, less the charged rows after the highest. A row with no figure
-    /// (no answer, or no rate headers) counts against the windows whose
-    /// first and last rows it falls between, as it may have been charged.
-    /// Windows are never merged, so two counters never mix.
+    /// Per App, owner account and core reset window that ended less than an
+    /// hour ago or is still open: the fall from the highest to the lowest
+    /// `remaining` in its rows, less the charged rows after the highest. A row
+    /// with no figure (no answer, or no rate headers) counts against the
+    /// account's windows whose first and last rows it falls between, as it may
+    /// have been charged. Windows are never merged, so two counters never mix.
+    /// A row with no account counts for none.
     pub fn github_gaps(&self) -> Result<Vec<GithubGap>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT app, rate_reset, MAX(0, fall - (SELECT COUNT(*) FROM github_calls u
-              WHERE u.app = w.app AND u.installation_token = 1 AND u.method != 'gh-token'
+            "SELECT app, account, rate_reset, MAX(0, fall - (SELECT COUNT(*) FROM github_calls u
+              WHERE u.app = w.app AND u.account = w.account
+              AND u.installation_token = 1 AND u.method != 'gh-token'
               AND (u.remaining IS NULL OR u.rate_reset IS NULL)
               AND (u.status IS NULL OR u.status != 304)
               AND (u.rate_resource IS NULL OR u.rate_resource = 'core')
               AND u.route NOT IN ('/graphql', '/rate_limit') AND u.route NOT LIKE '/search%'
               AND u.at BETWEEN w.first AND w.last))
-             FROM (SELECT app, rate_limit, rate_reset, MIN(at) AS first, MAX(at) AS last,
+             FROM (SELECT app, account, rate_limit, rate_reset, MIN(at) AS first, MAX(at) AS last,
               MAX(remaining) - MIN(remaining)
               - (SUM(status != 304) - MAX(status != 304 AND remaining = top)) AS fall
-             FROM (SELECT app, rate_limit, rate_reset, remaining, status, at,
-              MAX(remaining) OVER (PARTITION BY app, rate_limit, rate_reset) AS top
-              FROM github_calls WHERE at >= ?1 AND rate_reset > ?2
+             FROM (SELECT app, account, rate_limit, rate_reset, remaining, status, at,
+              MAX(remaining) OVER (PARTITION BY app, account, rate_limit, rate_reset) AS top
+              FROM github_calls WHERE at >= ?1 AND rate_reset > ?2 AND account IS NOT NULL
               AND rate_resource = 'core' AND installation_token = 1
               AND remaining IS NOT NULL AND status IS NOT NULL)
-             GROUP BY app, rate_limit, rate_reset) w ORDER BY app, rate_reset",
+             GROUP BY app, account, rate_limit, rate_reset) w
+             ORDER BY app, account, rate_reset",
         )?;
         let now = self.now().0;
         let rows = statement.query_map([now - 7_200_000, now / 1000 - 3600], |row| {
             Ok(GithubGap {
                 app: row.get(0)?,
-                reset: row.get(1)?,
-                unrecorded: row.get(2)?,
+                account: row.get(1)?,
+                reset: row.get(2)?,
+                unrecorded: row.get(3)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -192,10 +199,10 @@ impl Store {
     /// Requests in the last hour, including retries but not token handouts.
     pub fn github_route_counts(&self) -> Result<Vec<GithubRouteCount>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT app, method, route, COUNT(*) AS calls, caller FROM github_calls
+            "SELECT app, method, route, COUNT(*) AS calls, caller, account FROM github_calls
              WHERE at >= ?1 AND method != 'gh-token'
-             GROUP BY app, method, route, caller
-             ORDER BY calls DESC, app, method, route, caller",
+             GROUP BY app, account, method, route, caller
+             ORDER BY calls DESC, app, account, method, route, caller",
         )?;
         let rows = statement.query_map([self.now().0 - 3_600_000], |row| {
             Ok(GithubRouteCount {
@@ -204,15 +211,25 @@ impl Store {
                 route: row.get(2)?,
                 count: row.get(3)?,
                 caller: row.get(4)?,
+                account: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn record_github_call(&self, call: &GithubCall) -> Result<(), StoreError> {
+        self.record_github_call_for_account(call, None)
+    }
+
+    /// Record a call for the owner account of its repository, when known.
+    pub fn record_github_call_for_account(
+        &self,
+        call: &GithubCall,
+        account: Option<&str>,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token, caller)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO github_calls (at, app, method, route, status, remaining, ticket, actor, outcome, rate_limit, rate_reset, rate_resource, installation_token, caller, account)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 self.now().0,
                 call.app,
@@ -228,6 +245,7 @@ impl Store {
                 call.rate_resource,
                 call.installation_token,
                 call.caller,
+                account,
             ],
         )?;
         Ok(())
@@ -320,6 +338,54 @@ mod tests {
     }
 
     #[test]
+    fn calls_can_keep_their_account_without_changing_legacy_rows() {
+        let (store, _) = crate::store::testing::store();
+        let request = call("/a", Some(200));
+        store.record_github_call(&request).unwrap();
+        store
+            .record_github_call_for_account(&request, Some("first"))
+            .unwrap();
+        store
+            .record_github_call_for_account(&request, Some("second"))
+            .unwrap();
+        let mut statement = store
+            .conn
+            .prepare("SELECT account FROM github_calls ORDER BY id")
+            .unwrap();
+        let accounts: Vec<Option<String>> = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            accounts,
+            [None, Some("first".into()), Some("second".into())]
+        );
+    }
+
+    #[test]
+    fn account_migration_preserves_old_calls_without_guessing_their_owner() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE github_calls (id INTEGER PRIMARY KEY, app TEXT, remaining INTEGER);
+             INSERT INTO github_calls VALUES (1, 'agents', 42);",
+        )
+        .unwrap();
+        conn.execute_batch(include_str!(
+            "migrations/202612312232_github_call_account.sql"
+        ))
+        .unwrap();
+        let row: (String, i64, Option<String>) = conn
+            .query_row(
+                "SELECT app, remaining, account FROM github_calls",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, ("agents".into(), 42, None));
+    }
+
+    #[test]
     fn usage_reads_cost_no_more_with_old_history() {
         fn work(old: usize) -> (usize, usize) {
             let (mut store, clock) = store();
@@ -329,12 +395,16 @@ mod tests {
             answer.rate_resource = Some("core".into());
             answer.installation_token = Some(true);
             for _ in 0..old {
-                store.record_github_call(&answer).unwrap();
+                store
+                    .record_github_call_for_account(&answer, Some("first"))
+                    .unwrap();
             }
             clock.advance(Duration::from_secs(4000));
             answer.rate_reset = Some(8000);
             for _ in 0..100 {
-                store.record_github_call(&answer).unwrap();
+                store
+                    .record_github_call_for_account(&answer, Some("first"))
+                    .unwrap();
             }
             let measured = crate::store::testing::count_work(&mut store);
             assert_eq!(store.github_allowances().unwrap().len(), 1);
@@ -446,17 +516,28 @@ mod tests {
         answer.rate_reset = Some(3600);
         answer.rate_resource = Some("core".into());
         answer.installation_token = Some(true);
-        store.record_github_call(&answer).unwrap();
+        store
+            .record_github_call_for_account(&answer, Some("first"))
+            .unwrap();
         answer.remaining = Some(1);
         answer.rate_resource = Some("graphql".into());
-        store.record_github_call(&answer).unwrap();
+        store
+            .record_github_call_for_account(&answer, Some("first"))
+            .unwrap();
         answer.rate_resource = Some("core".into());
         answer.installation_token = Some(false);
-        store.record_github_call(&answer).unwrap();
         store
-            .record_github_call(&call("/legacy", Some(200)))
+            .record_github_call_for_account(&answer, Some("first"))
             .unwrap();
-        assert_eq!(store.github_allowances().unwrap()[0].remaining, 4999);
+        store
+            .record_github_call_for_account(&call("/legacy", Some(200)), Some("first"))
+            .unwrap();
+        // A complete row from before accounts were kept.
+        answer.installation_token = Some(true);
+        store.record_github_call(&answer).unwrap();
+        let allowances = store.github_allowances().unwrap();
+        assert_eq!(allowances.len(), 1);
+        assert_eq!(allowances[0].remaining, 4999);
         clock.advance(Duration::from_secs(3599));
         assert!(store.github_allowances().unwrap().is_empty());
     }
@@ -481,23 +562,61 @@ mod tests {
             row.rate_reset = Some(reset);
             row.rate_resource = Some("core".into());
             row.installation_token = Some(true);
-            store.record_github_call(&row).unwrap();
+            store
+                .record_github_call_for_account(&row, Some("first"))
+                .unwrap();
         }
         // After window 3601's last row, so it lowers only window 3600.
         clock.advance(Duration::from_secs(1));
         let mut timed_out = call("/a", None);
         timed_out.remaining = None;
         timed_out.installation_token = Some(true);
-        store.record_github_call(&timed_out).unwrap();
+        store
+            .record_github_call_for_account(&timed_out, Some("first"))
+            .unwrap();
         let mut last = call("/a", Some(304));
         last.remaining = Some(94);
         last.rate_reset = Some(3600);
         last.rate_resource = Some("core".into());
         last.installation_token = Some(true);
-        store.record_github_call(&last).unwrap();
+        store
+            .record_github_call_for_account(&last, Some("first"))
+            .unwrap();
         let gaps = store.github_gaps().unwrap();
         let found: Vec<_> = gaps.iter().map(|g| (g.reset, g.unrecorded)).collect();
         assert_eq!(found, [(3600, 2), (3601, 0)]);
+    }
+
+    #[test]
+    fn accounts_that_reset_at_the_same_second_do_not_mix_in_gaps() {
+        let (store, clock) = store();
+        let record = |account: Option<&str>, remaining: Option<i64>| {
+            let mut row = call("/a", remaining.map(|_| 200));
+            row.remaining = remaining;
+            row.rate_limit = remaining.map(|_| 5000);
+            row.rate_reset = remaining.map(|_| 3600);
+            row.rate_resource = Some("core".into());
+            row.installation_token = Some(true);
+            store.record_github_call_for_account(&row, account).unwrap();
+            clock.advance(Duration::from_secs(1));
+        };
+        // `first` falls by 5 with one row after its highest: 4 are nobody's.
+        // `second` falls by 3 with one row and one unanswered call: 1 is.
+        // The rows with no account would widen and lower both.
+        record(None, Some(4000));
+        record(Some("first"), Some(100));
+        record(Some("second"), Some(4900));
+        record(Some("second"), None);
+        record(None, None);
+        record(Some("first"), Some(95));
+        record(Some("second"), Some(4897));
+        record(None, Some(1));
+        let gaps = store.github_gaps().unwrap();
+        let found: Vec<_> = gaps
+            .iter()
+            .map(|g| (g.account.as_str(), g.reset, g.unrecorded))
+            .collect();
+        assert_eq!(found, [("first", 3600, 4), ("second", 3600, 1)]);
     }
 
     #[test]

@@ -77,8 +77,8 @@ fn wrong_permissions(asked: &Value, body: &str) -> Option<String> {
 
 /// Only installation core responses describe the installation's allowance.
 pub(super) enum RequestAuth<'a> {
-    Installation(&'a str),
-    App(&'a str),
+    Installation(&'a str, &'a str),
+    App(&'a str, Option<&'a str>),
 }
 
 impl LiveGitHub {
@@ -108,7 +108,7 @@ impl LiveGitHub {
         let token = self.token(app, repo)?;
         let answer = self.send(
             app,
-            RequestAuth::Installation(&token),
+            RequestAuth::Installation(&token, repo),
             method,
             route,
             path,
@@ -126,7 +126,7 @@ impl LiveGitHub {
         let token = self.token(app, repo)?;
         self.send(
             app,
-            RequestAuth::Installation(&token),
+            RequestAuth::Installation(&token, repo),
             method,
             route,
             path,
@@ -139,6 +139,7 @@ impl LiveGitHub {
     pub(super) fn send_as_app(
         &self,
         app: App,
+        repo: Option<&str>,
         method: &'static str,
         route: &'static str,
         path: &str,
@@ -150,11 +151,25 @@ impl LiveGitHub {
             .as_ref()
             .map_err(|why| failed(format!("the key for App {}: {why}", config.app_id)))?;
         let sign = || auth::jwt(app.name(), config.app_id, key_path, self.clock.as_ref());
-        let answer = self.send(app, RequestAuth::App(&sign()?), method, route, path, body)?;
+        let answer = self.send(
+            app,
+            RequestAuth::App(&sign()?, repo),
+            method,
+            route,
+            path,
+            body,
+        )?;
         if answer.status != 401 {
             return Ok(answer);
         }
-        self.send(app, RequestAuth::App(&sign()?), method, route, path, body)
+        self.send(
+            app,
+            RequestAuth::App(&sign()?, repo),
+            method,
+            route,
+            path,
+            body,
+        )
     }
 
     /// The installation token for `app` on `repo`: the cached one until it is
@@ -295,6 +310,7 @@ impl LiveGitHub {
         let answer = self
             .send_as_app(
                 app,
+                Some(repo),
                 "GET",
                 "/repos/{owner}/{repo}/installation",
                 &format!("/repos/{repo}/installation"),
@@ -333,6 +349,7 @@ impl LiveGitHub {
         let answer = self
             .send_as_app(
                 app,
+                Some(repo),
                 "POST",
                 TOKEN_ROUTE,
                 &format!("/app/installations/{installation_id}/access_tokens"),
@@ -355,9 +372,15 @@ impl LiveGitHub {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Answer, PortError> {
-        let (bearer, installation_token) = match auth {
-            RequestAuth::Installation(token) => (token, true),
-            RequestAuth::App(token) => (token, false),
+        let (bearer, installation_token, account) = match auth {
+            RequestAuth::Installation(token, repo) => {
+                (token, true, repo.split_once('/').map(|(owner, _)| owner))
+            }
+            RequestAuth::App(token, repo) => (
+                token,
+                false,
+                repo.and_then(|repo| repo.split_once('/').map(|(owner, _)| owner)),
+            ),
         };
         let url = format!("{}{path}", self.config.api.trim_end_matches('/'));
         let mut attempt = 0;
@@ -392,21 +415,24 @@ impl LiveGitHub {
                 }
                 _ => None,
             };
-            self.log_call(GithubCall {
-                caller: reader().map(str::to_string),
-                app: app.name().to_string(),
-                method: method.to_string(),
-                route: route.to_string(),
-                status: sent.status,
-                remaining: sent.remaining,
-                rate_limit: sent.rate_limit,
-                rate_reset: sent.rate_reset,
-                rate_resource: sent.rate_resource,
-                installation_token: Some(installation_token),
-                ticket: self.ticket.get(),
-                actor: self.actor.clone(),
-                outcome,
-            });
+            self.log_call(
+                GithubCall {
+                    caller: reader().map(str::to_string),
+                    app: app.name().to_string(),
+                    method: method.to_string(),
+                    route: route.to_string(),
+                    status: sent.status,
+                    remaining: sent.remaining,
+                    rate_limit: sent.rate_limit,
+                    rate_reset: sent.rate_reset,
+                    rate_resource: sent.rate_resource,
+                    installation_token: Some(installation_token),
+                    ticket: self.ticket.get(),
+                    actor: self.actor.clone(),
+                    outcome,
+                },
+                account,
+            );
             let merges = route == MERGE_ROUTE;
             let (answer, wait) = match sent.result {
                 // The request went and its answer did not come: GitHub may
@@ -458,8 +484,8 @@ impl LiveGitHub {
     }
 
     /// Write one call-log row. A failure is reported once and the call goes on.
-    pub(super) fn log_call(&self, call: GithubCall) {
-        if let Err(error) = (self.log)(&call) {
+    pub(super) fn log_call(&self, call: GithubCall, account: Option<&str>) {
+        if let Err(error) = (self.log)(&call, account) {
             *self.log_error.borrow_mut() = Some(error.to_string());
             if !self.log_failed.replace(true) {
                 (self.warn)(&format!(
