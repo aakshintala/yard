@@ -440,6 +440,7 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     );
 }
 
+#[cfg(target_os = "linux")] // Progress is read from /proc (rehearse/progress.rs).
 #[test]
 fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
     let yard = Yard::new("rehearse-late-start", 1, |text| text);

@@ -83,6 +83,7 @@ fn each_answer_of_the_command_is_read_and_said_in_one_line() {
 }
 
 /// A slowly scheduled rehearsal continues to make progress beyond the deadline.
+#[cfg(target_os = "linux")] // Progress is read from /proc (rehearse/progress.rs).
 #[test]
 fn a_slow_but_moving_rehearsal_passes() {
     let dir = TempDir::new("rehearsal", "slow-moving");
@@ -101,6 +102,7 @@ fn a_slow_but_moving_rehearsal_passes() {
 
 /// Moving is not enough on its own: one that keeps moving still ends, at the
 /// longer limit on the clock, so a loop that never finishes is not left to run.
+#[cfg(target_os = "linux")] // Progress is read from /proc (rehearse/progress.rs).
 #[test]
 fn a_rehearsal_that_keeps_moving_ends_at_the_ceiling() {
     let dir = TempDir::new("rehearsal", "ceiling");
