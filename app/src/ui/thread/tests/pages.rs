@@ -117,7 +117,13 @@ fn a_page_opens_full_screen_and_asking_about_a_part_only_drafts() {
     click(&mut rt, "page-full-16");
     frames(&mut rt);
     assert_eq!(rect(&rt, "page-whole"), [0.0, 0.0, TALL.0, TALL.1]);
-    compare(&mut rt, "posted-page-full");
+    // Rasterization of obscured text differs between Linux and the Mac.
+    let drawing = if cfg!(target_os = "linux") {
+        "posted-page-full-linux"
+    } else {
+        "posted-page-full"
+    };
+    compare(&mut rt, drawing);
     click(&mut rt, "page-close");
     frames(&mut rt);
     assert!(!has(&rt, "page-whole") && has(&rt, "page-16"));
