@@ -1356,9 +1356,12 @@ pub const SLOT_KEPT_BRIEF: &str = "slot-kept.md";
 const NO_RESULT: &str = "no_result";
 /// How the `no_result` retry of an author's job is asked to end, after
 /// "Carry on from there".
-const NO_RESULT_ENDING: &str = ". Run the tests in the foreground and wait for them to exit: \
-do not leave them running in the background. Only after they have exited, end with `yard job \
-end done`, `question` or `blocked` and its form";
+const NO_RESULT_ENDING: &str = ". If the tests already passed on the work as it stands, do not \
+run them again: record the result. Otherwise run the tests in the foreground and wait for them \
+to exit: do not leave them running in the background. Only after they have exited, end with \
+`yard job end done`, `question` or `blocked` and its form. `yard job end` takes the job's key \
+from `YARD_JOB` when `--job` is left out; a session without that variable is given the key in \
+its ending section";
 /// The retry rule for a model job cut short: its process or host went with
 /// no end recorded. It shares [`NO_RESULT`]'s one retry per kind and commit.
 const CUT: &str = "cut";
