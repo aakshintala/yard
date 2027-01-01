@@ -70,7 +70,7 @@ A role never edits its own charter: the file is not writable by the role's user 
 
 It may not answer topics, decide, unpark, settle or close tickets.
 The one decision post it may make is a proposed charter edit (a diff, its `---` and `+++` lines naming that charter file, that parses and applies to that charter as it stands; any other body is a general decision and refused), which changes nothing until another role ratifies it.
-Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above, a topic opened only to `owner` (a `question` or `post`, not a standalone report or alert), a lesson retire only with evidence, and a decision post to the other roles whose body is a charter diff.
+Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above (and the two reads, `yard query` and `yard search`), a topic opened only to `owner` (a `question` or `post`, not a standalone report or alert), a lesson retire only with evidence, and a decision post to the other roles whose body is a charter diff.
 Before that, the preamble says so and the report lists every write.
 
 ### The stand-up
