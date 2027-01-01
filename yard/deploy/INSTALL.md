@@ -945,6 +945,10 @@ Before you start:
   Its `[hosts.<host>]` table may set `lanes = 0` and `builds = 0` if it runs no tickets.
   `yardd` needs `[service] worker_listen` for that worker to connect to.
 - `--service-user` below is the user that worker runs as, `yard-worker` in section 9.
+- The role needs `activation_check` under `[role.target]` in its runner's `.toml` on the second machine.
+  Provisioning writes `[]` there unless `--activation-check` is given (below), and the role is held until the command is set.
+- `yardd` needs a `.activations` folder beside the role's charter file that its user can write.
+  `roles.d` is already `yard`'s; for a charter in a folder `yard` cannot write, such as `/etc/yard`, make it: `sudo install -d -o yard -g yard -m 0750 <charter folder>/.activations`.
 
 Existing local roles and the shared account keep their setup.
 Do not copy conversations, homes or logins to the new machine.

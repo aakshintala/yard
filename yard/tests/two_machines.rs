@@ -109,10 +109,15 @@ impl Run {
         self.yard(&["read", "--topic", &root.to_string(), "--json"])
     }
 
-    /// Post `request` to `role`; returns the post.
+    /// Post `request` to `role` from the other test role, as `yardd` takes
+    /// no post from the owner on its socket; returns the post.
     fn post(&self, role: &str, reply_to: Option<i64>, request: &str) -> i64 {
         let text = format!("A test of this machine. {request}");
-        let mut args = vec!["post", "--from", "owner", "--to", role];
+        let from = match role == self.get("ROLE") {
+            true => self.get("LOCAL_ROLE"),
+            false => self.get("ROLE"),
+        };
+        let mut args = vec!["post", "--from", from, "--ask", role];
         args.extend(["--kind", "post", "--text", &text]);
         let reply_to = reply_to.map(|id| id.to_string());
         if let Some(id) = &reply_to {
