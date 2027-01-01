@@ -1465,13 +1465,19 @@ For one role on Linux whose account and runner exist (above), with `[identity] e
 
    `fiber update` puts `docs` back, and running the installer again puts back the extensions too: repeat the removal after either.
 
-3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls. Then set the reviewer to `codex/gpt-6.1-terra` and read it back:
+3. Sign in. It prints a code to enter in a browser, and may ask which model reviews calls. Then set the reviewer to `codex/gpt-6.1-terra`, set its notes to the text below with the role's own repository for `<owner/repo>`, and read both back:
 
    ```sh
    fiber login codex --device
    fiber config set reviewer.model codex/gpt-6.1-terra
    fiber config get reviewer.model
+   fiber config set reviewer.context "This account belongs to Yard's role for <owner/repo>. That GitHub repository is the role's own. Comments there on its pull requests and issues are routine, and may describe that repository's own code, diffs and CI results. Secrets, credentials, personal data and anything from another repository must never be posted."
+   fiber config get reviewer.context
    ```
+
+   The text is the owner's approval of 12-31 (P-24210), for every role on Fiber, word for word, with `<owner/repo>` replaced by the one repository the role owns.
+   It covers one repository, the role's own: a role with several, or other wording, needs the owner's yes first.
+   The trial of this text is in `docs/design/eval.md`, "Fiber 1.2.0 third trial"; `docs/design/harness/tools.md`, "A role on Fiber", says why the role's notes hold it.
 
 4. The hub, as a service of that account:
 
