@@ -1,4 +1,4 @@
-//! Bars pressed to hold a value: how a press is made and read out, what the page shows for it
+//! Bars, slices and rows pressed to hold a value: how a press is made and read out, what the page shows for it
 //! and what it leaves alone, and how long it takes.
 
 use serde_json::{Value, json};
@@ -45,6 +45,11 @@ fn models(id: &str) -> Value {
         {"id": "usd", "title": "Spend", "kind": "number", "format": "money"}]})
 }
 
+fn donut() -> Value {
+    json!({"type": "donut_chart", "id": "share", "of": "runs", "by": "model", "sum": "usd",
+        "format": "money"})
+}
+
 fn held(rt: &Runtime<Shown>, value: &str) -> bool {
     hold_chips(&rt.elements()).iter().any(|v| v == value)
 }
@@ -84,17 +89,17 @@ fn shot(rt: &mut Runtime<Shown>, name: &str) {
 }
 
 #[test]
-fn every_kind_of_bar_is_a_button_for_pointer_and_keyboard() {
+fn every_kind_of_mark_is_a_button_for_pointer_and_keyboard() {
     let many: Vec<String> = (0..40).map(|i| format!("day {i}")).collect();
     let mut dense = vec![("Thu", "opus", 34.0)];
     dense.extend(many.iter().map(|day| (day.as_str(), "grok", 12345.0)));
-    let stacked = json!({"split": "model"});
+    let stacked = days(json!({"split": "model"}));
     let thu = "Thu: opus $30.00, grok $0.00, sol $4.00";
-    for (kind, rows, extra, size, mark, name, sum, least) in [
+    for (kind, rows, part, size, mark, name, sum, least) in [
         (
             "single",
             &ROWS[..],
-            json!({}),
+            days(json!({})),
             MAC,
             "mark.1",
             "Thu: $34.00",
@@ -104,7 +109,7 @@ fn every_kind_of_bar_is_a_button_for_pointer_and_keyboard() {
         (
             "flat",
             &ROWS,
-            json!({}),
+            days(json!({})),
             PHONE,
             "mark.1",
             "Thu: $34.00",
@@ -114,7 +119,7 @@ fn every_kind_of_bar_is_a_button_for_pointer_and_keyboard() {
         (
             "dense",
             &dense,
-            json!({}),
+            days(json!({})),
             MAC,
             "mark.0",
             "Thu: $34",
@@ -151,14 +156,64 @@ fn every_kind_of_bar_is_a_button_for_pointer_and_keyboard() {
             "$7.00",
             28.0,
         ),
+        (
+            "slice",
+            &ROWS,
+            donut(),
+            MAC,
+            "mark.1",
+            "grok: $7.00 (16.67%)",
+            "$7.00",
+            28.0,
+        ),
+        (
+            "slice's legend line",
+            &ROWS,
+            donut(),
+            MAC,
+            "entry.1",
+            "grok: $7.00 (16.67%)",
+            "$7.00",
+            28.0,
+        ),
+        (
+            "slice's legend line on a phone",
+            &ROWS,
+            donut(),
+            PHONE,
+            "entry.1",
+            "grok: $7.00 (16.67%)",
+            "$7.00",
+            44.0,
+        ),
+        (
+            "row",
+            &ROWS,
+            models("m"),
+            MAC,
+            "row.1",
+            "grok: Spend $7.00",
+            "$7.00",
+            28.0,
+        ),
+        (
+            "row on a phone",
+            &ROWS,
+            models("m"),
+            PHONE,
+            "row.1",
+            "grok: Spend $7.00",
+            "$7.00",
+            44.0,
+        ),
     ] {
-        let parts = json!([days(extra), {"type": "stats", "items": [spent("runs")]}]);
+        let parts = json!([part, {"type": "stats", "items": [spent("runs")]}]);
         let mut rt = drawn(&page(rows, parts), size, false);
         let mark = format!("page.0.{mark}");
         let before = keyed(&rt, &mark).unwrap().rect;
         assert!(before[3] >= least, "{kind}: {before:?}");
         assert!(
-            !has(&rt, sum) || kind == "single" || kind == "flat",
+            !has(&rt, sum) || ["single", "flat", "row", "row on a phone"].contains(&kind),
             "{kind}"
         );
         assert_eq!(pressed(&rt, name), Some(false), "{kind}");
@@ -190,21 +245,51 @@ fn every_kind_of_bar_is_a_button_for_pointer_and_keyboard() {
     }
 }
 
+/// The slices' boxes lie over each other: opus takes the ring from the top round to the left.
+#[test]
+fn a_pointer_holds_the_slice_under_it_and_nothing_beside_the_ring() {
+    let mut rt = drawn(&page(&ROWS, json!([donut()])), MAC, false);
+    // Opus is the largest, so its box is the whole chart.
+    let [x, y, w, h] = keyed(&rt, "page.0.mark.0").unwrap().rect;
+    for (across, down, value) in [
+        (0.5, 0.5, None),
+        (0.03, 0.03, None),
+        (0.88, 0.5, Some("opus")),
+        (0.2, 0.3, Some("grok")),
+        (0.5, 0.88, Some("opus")),
+        (0.42, 0.13, Some("sol")),
+    ] {
+        let (x, y) = (x + w * across, y + h * down);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        let chips = hold_chips(&rt.elements());
+        let expected: Vec<&str> = value.into_iter().collect();
+        assert_eq!(chips, expected, "at {across}, {down}");
+    }
+}
+
 #[test]
 fn holds_combine_move_and_clear_and_new_figures_keep_those_still_in_the_rows() {
     let all = json!({"type": "table", "id": "all", "of": "runs", "filter": false, "columns": [
         {"id": "usd", "title": "Every run", "kind": "number", "format": "money"}]});
     let out = json!({"type": "bar_chart", "id": "out", "of": "runs", "by": "day", "sum": "usd",
         "filter": false});
+    let (mut kept_donut, mut kept_rows) = (donut(), models("kept"));
+    kept_donut["filter"] = json!(false);
+    kept_rows["filter"] = json!(false);
     let parts = json!([
         days(json!({"split": "model"})),
         {"type": "stats", "items": [spent("runs"), spent("other")]},
-        models("models"), all, out
+        models("models"), all, out, kept_donut, kept_rows
     ]);
     let mut rt = drawn(&page(&ROWS, parts.clone()), MAC, false);
-    assert!(has(&rt, "Press a bar to filter"));
+    assert!(has(&rt, "Press a bar or a row to filter"));
     assert!(has(&rt, "$42.00") && has(&rt, "$77.00"));
     assert!(keyed(&rt, "page.4.mark.0").is_none(), "opted out");
+    assert!(keyed(&rt, "page.5.entry.0").is_none(), "opted out");
+    assert_eq!(pressed(&rt, "opus: Spend $31.00"), Some(false));
     let line = keyed(&rt, "page.holds").unwrap().rect;
 
     tap(&mut rt, "page.0.mark.1");
@@ -225,11 +310,11 @@ fn holds_combine_move_and_clear_and_new_figures_keep_those_still_in_the_rows() {
     assert!(has(&rt, "$2.00"));
 
     tap(&mut rt, "page.hold.0");
-    assert!(has(&rt, "Press a bar to filter") && has(&rt, "$11.00"));
+    assert!(has(&rt, "Press a bar or a row to filter") && has(&rt, "$11.00"));
     tap(&mut rt, "page.0.mark.0");
     tap(&mut rt, "page.0.entry.0");
     tap(&mut rt, "page.show-all");
-    assert!(has(&rt, "Press a bar to filter") && has(&rt, "$11.00"));
+    assert!(has(&rt, "Press a bar or a row to filter") && has(&rt, "$11.00"));
 }
 
 #[test]
@@ -268,6 +353,8 @@ fn a_press_keeps_a_tables_search_and_sort_and_every_panels_place() {
             last("sol").unwrap().rect[1] < last("opus").unwrap().rect[1]
         };
         assert_eq!(cheapest_first(&rt), mac);
+        let nothing_held = has(&rt, "Press a bar or a row to filter");
+        assert!(nothing_held, "a table's own controls hold nothing");
         let before = places(&rt);
         tap(&mut rt, "page.0.mark.1");
         let table = keyed(&rt, "page.2.table").map(|e| e.rect);
@@ -281,6 +368,15 @@ fn a_press_keeps_a_tables_search_and_sort_and_every_panels_place() {
         );
         assert_eq!(cheapest_first(&rt), mac, "the sort is kept");
         assert_eq!(overflowing(&rt), Vec::<String>::new());
+        if mac {
+            assert_eq!(places(&rt), before);
+        }
+        // A row holds its value beside the day, and its own table's search stays.
+        tap(&mut rt, "page.2.row.0");
+        assert!(held(&rt, "Thu") && held(&rt, "opus"), "{name}");
+        assert_eq!(pressed(&rt, "opus: Spend $30.00"), Some(true), "{name}");
+        assert!(keyed(&rt, "page.2.row.1").is_none(), "the search is kept");
+        assert_eq!(cheapest_first(&rt), mac, "the sort is kept");
         if mac {
             assert_eq!(places(&rt), before);
         }
@@ -328,7 +424,7 @@ fn a_held_day_and_model_are_named_over_the_page_and_beside_each_panels_title() {
         };
         // Beside the donut's title and both tables'; the day itself is a mark of the bars.
         let marks = named(&rt, "Thu 24");
-        tap(&mut rt, "page.1.entry.0");
+        tap(&mut rt, "page.2.entry.1");
         assert_eq!(
             named(&rt, "Thu 24, opus"),
             1,

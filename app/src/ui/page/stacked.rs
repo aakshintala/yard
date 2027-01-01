@@ -97,7 +97,7 @@ pub(super) fn draw<S: 'static>(
                     .w_full()
                     .min_h(target())
                     .center_y();
-                (entries.press)(entry, &s.name, format!("{}: {total}", s.name))
+                entries.press(entry, &s.name, format!("{}: {total}", s.name))
             }
             None => entry,
         });
@@ -166,7 +166,7 @@ pub(super) fn draw<S: 'static>(
         let bar = match &marks {
             Some((bars, _)) => {
                 let bar = bar.key(format!("{at}.mark.{i}")).min_h(target());
-                (bars.press)(bar, label, said(series, i))
+                bars.press(bar, label, said(series, i))
             }
             None => bar.label(said(series, i)).role("img"),
         };

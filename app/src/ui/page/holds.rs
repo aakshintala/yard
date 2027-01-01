@@ -1,11 +1,11 @@
 //! What the reader holds on a page whose parts share rows: the columns held to one value, the
 //! figures each part shows for them, the line above the parts that clears them, and the marks
-//! that are pressed to hold one (`yard/docs/design/pages.md`, "Pressing a bar to filter").
+//! that are pressed to hold one (`yard/docs/design/pages.md`, "Pressing a bar, a slice or a row to filter").
 //! Edit it for how a press filters; how rows are grouped is in `client/page/shared.rs`.
 
 use std::rc::Rc;
 
-use rune::{El, col, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Draw, PageView, walk, weak, wrapped};
@@ -25,29 +25,47 @@ pub(super) fn target() -> f32 {
     }
 }
 
-/// Makes a mark's element, standing for a value and read out as its words, a button.
-type Press<'a> = Box<dyn Fn(El, &str, String) -> El + 'a>;
+/// The value a pointer picks at a point of a mark's element, or None for none.
+type Pick = Box<dyn Fn(f32, f32) -> Option<String>>;
+
+/// Makes a mark's element, standing for a value and read out as its words, a button. A pointer
+/// holds what the pick says, when there is one, and a key or a screen reader the mark's value.
+type Press = Box<dyn Fn(El, &str, String, Option<Pick>) -> El>;
 
 /// Told which mark of a chart the pointer is over.
 pub(super) type Hover<S> = Rc<dyn Fn(&mut S, Option<usize>)>;
 
 /// The marks of a chart that stand for the values of one column.
-pub(super) struct Marks<'a> {
+pub(super) struct Marks {
     /// The value its column is held to.
-    pub held: Option<&'a str>,
-    pub press: Press<'a>,
+    pub held: Option<String>,
+    press: Press,
 }
 
-impl Marks<'_> {
+impl Marks {
     /// Whether another value than `name` is held.
     pub(super) fn dims(&self, name: &str) -> bool {
-        self.held.is_some_and(|held| held != name)
+        self.held.as_deref().is_some_and(|held| held != name)
+    }
+
+    /// `el` as the button of `value`, read out as `said`.
+    pub(super) fn press(&self, el: El, value: &str, said: String) -> El {
+        (self.press)(el, value, said, None)
+    }
+
+    /// The same for a mark that is not a rectangle, whose element may lie over others.
+    pub(super) fn press_at(&self, el: El, value: &str, said: String, pick: Pick) -> El {
+        (self.press)(el, value, said, Some(pick))
     }
 }
 
-/// A bar whose bars can be pressed; of other bar charts nothing can.
+/// Whether the bars, slices or rows of a part can be pressed.
 pub(super) fn pressable(part: &Part) -> bool {
-    matches!(part, Part::BarChart { .. }) && filters(part)
+    let marked = matches!(
+        part,
+        Part::BarChart { .. } | Part::DonutChart { .. } | Part::Table { by: Some(_), .. }
+    );
+    marked && filters(part)
 }
 
 fn any(parts: &[Part], is: fn(&Part) -> bool) -> bool {
@@ -111,14 +129,15 @@ where
         part: &Part,
         of: &Option<String>,
         column: &Option<String>,
-    ) -> Option<Marks<'_>> {
+    ) -> Option<Marks> {
         if !pressable(part) {
             return None;
         }
-        let held = self.held(part, of, column);
+        let held = self.held(part, of, column).map(str::to_owned);
         let (of, column) = (of.clone()?, column.clone()?);
         let get_mut = self.get_mut;
-        let press: Press = Box::new(move |el, value, said| {
+        let now = held.clone();
+        let press: Press = Box::new(move |el, value, said, pick| {
             let hold = Hold {
                 of: of.clone(),
                 column: column.clone(),
@@ -126,10 +145,19 @@ where
             };
             el.role("button")
                 .label(said)
-                .checked(held == Some(value))
+                .checked(now.as_deref() == Some(value))
                 .focusable(true)
                 .press_on_return()
-                .on_press(move |s: &mut S| get_mut(s).press(hold.clone()))
+                .on_press(move |s: &mut S, tx: &mut Tx| {
+                    let mut hold = hold.clone();
+                    if let (Some(pick), Some(point)) = (&pick, tx.press_point()) {
+                        let Some(value) = pick(point.x, point.y) else {
+                            return;
+                        };
+                        hold.value = value;
+                    }
+                    get_mut(s).press(hold);
+                })
         });
         Some(Marks { held, press })
     }
@@ -214,7 +242,7 @@ where
             .gap(8.0)
             .center_y();
         if view.holds.is_empty() {
-            return line.child(weak("Press a bar to filter", k));
+            return line.child(weak("Press a bar or a row to filter", k));
         }
         let mut chips = row().gap(8.0).center_y();
         for (i, hold) in view.holds.iter().enumerate() {

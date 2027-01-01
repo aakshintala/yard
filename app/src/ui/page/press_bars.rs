@@ -20,7 +20,7 @@ pub(super) struct Chart<'a, S> {
     pub width: f32,
     pub at: &'a str,
     pub k: &'a Kit,
-    pub marks: Marks<'a>,
+    pub marks: Marks,
     pub hovered: Option<usize>,
     pub on_hover: Hover<S>,
 }
@@ -118,7 +118,7 @@ impl<S: 'static> Chart<'_, S> {
     fn mark(&self, i: usize, slot: El) -> (El, rune::Color) {
         let bar = &self.bars[i];
         let over = self.hovered.filter(|&i| i < self.bars.len());
-        let lit = self.marks.held == Some(bar.name.as_str()) || over == Some(i);
+        let lit = self.marks.held.as_deref() == Some(bar.name.as_str()) || over == Some(i);
         let dims = !lit && (self.marks.held.is_some() || over.is_some());
         let ink = self.k.c.icon_accent;
         let hover = self.on_hover.clone();
@@ -126,7 +126,7 @@ impl<S: 'static> Chart<'_, S> {
             .key(format!("{}.mark.{i}", self.at))
             .on_hover(move |s: &mut S| hover(s, Some(i)));
         let said = format!("{}: {}", bar.name, self.figure(bar.value));
-        let slot = (self.marks.press)(slot, &bar.name, said);
+        let slot = self.marks.press(slot, &bar.name, said);
         (slot, if dims { dimmed(ink) } else { ink })
     }
 
