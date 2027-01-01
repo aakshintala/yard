@@ -354,8 +354,9 @@ fn wide(
             };
             draw(st, s, k, i > 0, &own)
         }
-        (Some(s @ Screen::Settings(_)), Some(i)) => {
-            // "Theme" picks its control by the card it is drawn in; no side card shows beside it.
+        (Some(s @ (Screen::Settings(_) | Screen::SkillSelections(_))), Some(i)) => {
+            // "Theme" and a skill's choices pick their control by the card they are drawn in; no
+            // side card shows beside it.
             let own = Device {
                 pane: [width - left - CARD_GAP, device.pane[1]],
                 ..main_device

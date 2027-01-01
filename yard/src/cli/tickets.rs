@@ -410,7 +410,13 @@ pub(super) fn ticket_command(
             hold(
                 store, config, *ticket, until, *sighting, issue, external, *clear, why,
             )?;
-            show(store, *ticket)
+            let output = show(store, *ticket)?;
+            Ok(held_until_reply(
+                store,
+                *ticket,
+                until.filter(|_| !*clear),
+                output,
+            ))
         }
         TicketCommand::Capture(TicketCaptureArgs {
             ticket,
@@ -921,7 +927,7 @@ fn not_a_day(ticket: TicketId, until: &str) -> String {
             TicketId(on),
             TicketId(on)
         ),
-        None => format!("\"{until}\" is not a day: write YYYY-MM-DD"),
+        None => format!("\"{until}\" is not a day: write YYYY-MM-DD, for example 2027-01-07"),
     }
 }
 
@@ -1008,26 +1014,49 @@ pub(super) fn hold(
     clear: bool,
     why: Option<&str>,
 ) -> Result<(), CliError> {
-    if clear && why.is_some() {
-        return Err(CliError::Usage(
-            "--why goes with a hold being set, not with --clear".to_string(),
-        ));
-    }
+    // Checked before any read or write, so a refused reason writes nothing.
+    Store::check_why(ticket, why)?;
     let holds = named_holds(store, config, ticket, until, sighting, issues, clear)?;
     if clear {
         let external = external
             .iter()
             .map(|url| external::parse(url))
             .collect::<Result<Vec<_>, _>>()?;
-        if holds.is_empty() && external.is_empty() {
-            store.clear_hold(ticket, None)?;
-        }
-        for hold in &holds {
-            store.clear_hold(ticket, Some(hold))?;
-        }
-        for hold in &external {
-            store.clear_external_hold(ticket, &hold.repo, hold.number)?;
-        }
+        // One transaction: the clear and its reason land together or not at
+        // all. The holds recorded are the ones the store removed.
+        store.atomically(|| -> Result<(), CliError> {
+            let mut cleared: Vec<String> = Vec::new();
+            if holds.is_empty() && external.is_empty() {
+                // Read before the clear removes them.
+                cleared.extend(
+                    store
+                        .external_holds(ticket)?
+                        .iter()
+                        .map(|hold| format!("--external {}", hold.name)),
+                );
+                cleared.extend(
+                    store
+                        .clear_hold(ticket, None)?
+                        .iter()
+                        .map(|hold| hold_name(store, hold)),
+                );
+            }
+            for hold in &holds {
+                cleared.extend(
+                    store
+                        .clear_hold(ticket, Some(hold))?
+                        .iter()
+                        .map(|hold| hold_name(store, hold)),
+                );
+            }
+            for hold in &external {
+                if store.clear_external_hold(ticket, &hold.repo, hold.number)? {
+                    cleared.push(format!("--external {}#{}", hold.repo, hold.number));
+                }
+            }
+            store.note_hold_cleared(ticket, &cleared, why)?;
+            Ok(())
+        })?;
         return Ok(());
     }
     if holds.is_empty() {
@@ -1078,6 +1107,35 @@ fn merge_held_output(store: &Store, ticket: TicketId, by: &str) -> Result<Output
         ));
     }
     Ok(output)
+}
+
+/// The reply to a hold set on a named day: its date hold ends at that day's
+/// midnight, and the reply writes that time out in full, where `show` writes
+/// only the date. `until` is the day as typed, when a date hold was set.
+pub(super) fn held_until_reply(
+    store: &Store,
+    ticket: TicketId,
+    until: Option<&str>,
+    mut output: Output,
+) -> Output {
+    if let Some(day) = until.and_then(|day| store.day_named(day)) {
+        output.text = format!(
+            "{ticket} held until {}\n{}",
+            store.full_end(day.start),
+            output.text
+        );
+    }
+    output
+}
+
+/// A hold as the flag that names it, for the record of a clear: `--until
+/// 2027-01-07`, `--sighting`, `--issue 41`.
+fn hold_name(store: &Store, hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("--until {}", store.date_of(*until)),
+        Hold::Sighting => "--sighting".to_string(),
+        Hold::Issue { issue } => format!("--issue {}", issue.0),
+    }
 }
 
 /// A hold as `yard ticket show` prints it.

@@ -13,5 +13,22 @@
       "description": "Find a bug's cause before changing code.",
       "bytes": 2875
     }
+  ],
+  "roles": [
+    {
+      "name": "chief",
+      "display_name": "Chief",
+      "skills": {"code-review": "useful", "retired": "always"}
+    }
+  ],
+  "pipelines": [
+    {
+      "name": "default",
+      "repos": ["example/app", "example/service"],
+      "nodes": [
+        {"name": "build", "label": "build", "skills": {"diagnose": "useful"}},
+        {"name": "review", "label": "code review", "skills": {"code-review": "always"}}
+      ]
+    }
   ]
 }

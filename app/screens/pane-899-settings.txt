@@ -22,23 +22,24 @@ settings-picture "" 16 298 867 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "5 settings" 788 394 51 12 bg=#e0e0e0 ink=#606060
 - "Limits and timeouts" 32 431 743 20 bg=#e0e0e0 ink=#202020
 - "16 settings" 783 435 56 12 bg=#e0e0e0 ink=#606060
-- "Files" 32 472 678 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 4.7 GB used" 718 476 121 12 bg=#e0e0e0 ink=#606060
-- "The record" 0 502 899 42 bg=#e0e0e0 ink=#202020
-- "Answers recorded for you" 32 554 792 20 bg=#e0e0e0 ink=#202020
-- "4" 832 558 7 12 bg=#e0e0e0 ink=#606060
-- "Backups" 32 595 712 20 bg=#e0e0e0 ink=#202020
-- "Last 2 Dec 14:00" 752 599 87 12 bg=#e0e0e0 ink=#606060
-- "Your devices" 0 625 899 42 bg=#e0e0e0 ink=#202020
-- "laptop" 32 677 739 20 bg=#e0e0e0 ink=#202020
-- "Never used" 779 681 60 12 bg=#e0e0e0 ink=#606060
-- "phone" 32 718 684 20 under the bar
-- "Last used 2 Dec 13:43" 724 722 115 12 bg=#e0e0e0 ink=#e0e0e0
-- "Add a device" 32 759 807 20 under the bar
-- "Stopping things" 0 789 899 42 under the bar
-- "Restart a role" 32 841 807 20 empty
-- "Stop a lane" 32 882 807 20 empty
-- "Restart the workers" 32 923 807 20 empty
+- "Skills" 32 472 807 20 bg=#e0e0e0 ink=#202020
+- "Files" 32 513 678 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 718 517 121 12 bg=#e0e0e0 ink=#606060
+- "The record" 0 543 899 42 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 32 595 792 20 bg=#e0e0e0 ink=#202020
+- "4" 832 599 7 12 bg=#e0e0e0 ink=#606060
+- "Backups" 32 636 712 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 752 640 87 12 bg=#e0e0e0 ink=#606060
+- "Your devices" 0 666 899 42 bg=#e0e0e0 ink=#202020
+- "laptop" 32 718 739 20 under the bar
+- "Never used" 779 722 60 12 bg=#e0e0e0 ink=#e0e0e0
+- "phone" 32 759 684 20 under the bar
+- "Last used 2 Dec 13:43" 724 763 115 12 under the bar
+- "Add a device" 32 800 807 20 empty
+- "Stopping things" 0 830 899 42 empty
+- "Restart a role" 32 882 807 20 empty
+- "Stop a lane" 32 923 807 20 empty
+- "Restart the workers" 32 964 807 20 empty
 settings-foot "" 0 694 899 40 bg=#e0e0e0 ink=#202020
 settings-version "" 16 702 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 28 704 61 20 bg=#e0e0e0 ink=#202020

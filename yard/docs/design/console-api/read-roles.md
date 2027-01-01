@@ -21,6 +21,14 @@ Fixture: `fixtures/skills.json`.
 | `skills[].description` | string | Its description | the pack's index |
 | `skills[].bytes` | int | The size of its `SKILL.md` | the pack's index |
 
+### GET /api/skills/{name}/text
+
+Returns `name` and `text`, what the skill's `SKILL.md` says at the version last read, without its front matter.
+It is read only: no endpoint changes a skill's text.
+A name not in the collection, or no collection, returns 404; a collection that cannot be read returns 500.
+
+Fixture: `fixtures/skill_text.json`.
+
 ### GET /api/roles
 
 Built by t-3059: [role-machines.md](../role-machines.md), section 9's placement reads separate selected and actual machines, including unreachable, waiting-for-machine and stop-pending states.

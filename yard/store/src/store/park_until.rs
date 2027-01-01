@@ -206,7 +206,8 @@ impl Store {
         let forms = |error| match error {
             StoreError::BadTrigger(_) => refused(format!(
                 "it is not a one-shot trigger; the forms are: {TRIGGER_FORMS}, \
-                 question:<id>:answered, ticket:<id>:unparked, alert:<id>:resolved"
+                 question:<id>:answered, ticket:<id>:unparked, alert:<id>:resolved; \
+                 for example at:2027-01-07T09:00"
             )),
             error => error,
         };
