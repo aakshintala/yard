@@ -647,7 +647,12 @@ Yard can rent a machine from boat.dev and use it as a lane host (`docs/design/ma
 It puts the machine to sleep when no ticket needs it and wakes it for the next one.
 Follow this subsection top to bottom; sections 1 to 8 come first, because `yardd` runs on a machine of your own.
 None of the steps above is needed for the rented host: yard does them itself.
-Nobody has yet followed these steps with a real account; they were tested against stand-ins for both services.
+The boat.dev lane-host trial (t-3201) used a real account: setup took 28 minutes from the owner's yes to ready, with three commands and four sign-ins by the owner and two keys needed once.
+The first ticket took 28 minutes without anyone stepping in; three tickets were built and merged.
+Work started about 30 seconds after a short sleep and 1.5 to 2.5 minutes after a full stop; two full stops passed after the disk-settlement fix, and a deploy missed during sleep was applied on wake.
+Yard counted $0.25, not compared with boat.dev's figure.
+The owner kept the lane host and asked again to keep it on 2027-01-24, so its deletion was not tried; reaching the monthly limit was not tried either.
+Other questions the trial did not answer are marked not tried in `docs/design/machines.md`, sections 6 and 9.
 
 Know these things before you start:
 
@@ -839,6 +844,7 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    Choose `Yes, rent it`.
    Yard then makes the machine and sets it up; `yardcmd host list` shows the machine's state.
    Setup takes a while, mostly to clone your repos and run your script.
+   Before installing the binary, yard fixes ownership and permissions on the installer-checked folders under `/usr/local`, without changing their contents; a link at one of those paths stops setup.
    A step that fails three times stops the machine, and yard tells you the step and puts its last 20 error lines, redacted and limited in length, under Show the detail.
    Put that right and run `yardcmd host rent rented-1` again: it goes on where it stopped and asks nothing new.
 
@@ -854,7 +860,7 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    `yardcmd host list` then says `connected`, and the host takes tickets from then on, and none before.
 
 10. From day to day you do nothing. Yard puts the machine to sleep after `idle_minutes` with nothing to do, wakes it for a ticket, stops it before the month's cost passes the limit, and leaves a sleeping machine out of a deploy and updates it when it wakes.
-    In the boat.dev trial, a start from a full stop took 80 to 150 seconds, while a stop of under about ten minutes resumed from memory in about 30 seconds.
+    The runner follows the lane user's systemd user service, which yard starts and checks again on wake, so the user's services can come back before work starts.
     After a full stop, files appear on a temporary disk while the real disk downloads, then the real disk replaces it.
     Yard makes the lane user's service and runner wait for that swap, up to 480 seconds, before starting: a socket, or anything else tied to a file opened before the swap, must be opened afterwards, or it remains tied to the retired disk.
     To do it by hand:
