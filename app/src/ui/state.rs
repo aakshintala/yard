@@ -38,6 +38,8 @@ pub struct State {
     pub(super) attempt: u64,
     /// Bumped by every read of Settings; only the newest lands.
     pub(super) settings_read: u64,
+    /// The newest read of the skills; an older one that lands later changes nothing.
+    pub(super) skills_read: u64,
     /// The newest read of Settings that has landed; lets a test wait for one.
     #[cfg(test)]
     pub(crate) settings_landed: u64,
@@ -300,6 +302,7 @@ impl State {
             hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
+            skills_read: 0,
             #[cfg(test)]
             settings_landed: 0,
             #[cfg(test)]

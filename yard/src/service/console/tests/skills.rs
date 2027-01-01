@@ -4,6 +4,64 @@ use super::passkey::{enrolled, enrolled_in, request, sign};
 use super::writes::post_json;
 use super::*;
 
+/// Gives `config` a collection of one skill, `method`, in a repository read
+/// as yardd keeps it.
+pub(super) fn keep_pack(config: &mut crate::config::Config) {
+    config.skills = Some(crate::config::Skills {
+        repo: "example/pack".into(),
+    });
+    let dir = config.jobs.state.join("skills/example/pack");
+    let bare = dir.join("pack.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    let git = |args: &[&str]| {
+        let output = crate::testing::command(crate::testing::git())
+            .arg("-C")
+            .arg(&bare)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q", "--bare"]);
+    let text = dir.join("text");
+    std::fs::write(
+        &text,
+        "---\nname: method\ndescription: A method\n---\n\n# Method\n\nFirst, look.\n",
+    )
+    .unwrap();
+    let blob = git(&["hash-object", "-w", text.to_str().unwrap()]);
+    let file = json!({"path": "SKILL.md", "mode": "100644", "size": 64, "blob": blob});
+    let skill = json!({"name": "method", "description": "A method", "size": 64, "files": [file]});
+    std::fs::write(
+        dir.join("pack.json"),
+        json!({
+            "index": {"version": "abc123", "skills": [skill], "problems": []},
+            "read_at": 1234,
+            "failing": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_skills_text_reads_without_its_front_matter_and_an_unknown_one_is_not_found() {
+    let world = world("skill-text", Duration::from_secs(5));
+    let path = "/api/skills/method/text";
+    assert_eq!(status(&owner_get(&world, path)), "404");
+    let mut config = world.config.clone();
+    keep_pack(&mut config);
+    world.live.replace(config, world.live.file());
+    let response = owner_get(&world, path);
+    assert_eq!(status(&response), "200");
+    assert_eq!(
+        serde_json::from_str::<Value>(body(&response)).unwrap(),
+        json!({"name": "method", "text": "# Method\n\nFirst, look.\n"})
+    );
+    assert_eq!(status(&owner_get(&world, "/api/skills/other/text")), "404");
+}
+
 #[test]
 fn skills_lists_the_last_read_pack_and_reports_when_unconfigured() {
     let world = world("skills-read", Duration::from_secs(5));

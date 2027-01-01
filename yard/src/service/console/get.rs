@@ -32,6 +32,7 @@ routes! {
     Tickets => "/api/tickets",
     Roles => "/api/roles",
     Skills => "/api/skills",
+    SkillText => "/api/skills/{name}/text",
     Rounds => "/api/rounds",
     Reports => "/api/reports",
     Standing => "/api/reports/standing",
@@ -194,6 +195,21 @@ impl Console {
                 self.read("/api/skills", |store| {
                     settings::skills_read(&config, store).map(Some)
                 })
+            }
+            Route::SkillText => {
+                let name = path
+                    .strip_prefix("/api/skills/")
+                    .and_then(|rest| rest.strip_suffix("/text"))
+                    .and_then(files::percent_decode);
+                let config = self.config.get();
+                match name.map(|name| settings::skill_text(&config, &name)) {
+                    Some(Ok(Some(value))) => Answer::json(200, &value),
+                    None | Some(Ok(None)) => Answer::error(404, true),
+                    Some(Err(error)) => {
+                        eprintln!("yardd: console /api/skills/{{name}}/text: {error}");
+                        Answer::error(500, true)
+                    }
+                }
             }
             Route::Rounds => {
                 let query = target.split('#').next().unwrap_or("");

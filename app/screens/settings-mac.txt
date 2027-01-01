@@ -64,23 +64,24 @@ settings-picture "" 372 311 648 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "5 settings" 925 407 51 12 bg=#e0e0e0 ink=#606060
 - "Limits and timeouts" 388 444 524 20 bg=#e0e0e0 ink=#202020
 - "16 settings" 920 448 56 12 bg=#e0e0e0 ink=#606060
-- "Files" 388 485 459 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 4.7 GB used" 855 489 121 12 bg=#e0e0e0 ink=#606060
-- "The record" 356 515 680 42 bg=#e0e0e0 ink=#202020
-- "Answers recorded for you" 388 567 573 20 bg=#e0e0e0 ink=#202020
-- "4" 969 571 7 12 bg=#e0e0e0 ink=#606060
-- "Backups" 388 608 493 20 bg=#e0e0e0 ink=#202020
-- "Last 2 Dec 14:00" 889 612 87 12 bg=#e0e0e0 ink=#606060
-- "Your devices" 356 638 680 42 bg=#e0e0e0 ink=#202020
-- "laptop" 388 690 520 20 bg=#e0e0e0 ink=#202020
-- "Never used" 916 694 60 12 bg=#e0e0e0 ink=#202020
-- "phone" 388 731 465 20 empty
-- "Last used 2 Dec 13:43" 861 735 115 12 empty
-- "Add a device" 388 772 588 20 empty
-- "Stopping things" 356 802 680 42 empty
-- "Restart a role" 388 854 588 20 empty
-- "Stop a lane" 388 895 588 20 empty
-- "Restart the workers" 388 936 588 20 empty
+- "Skills" 388 485 588 20 bg=#e0e0e0 ink=#202020
+- "Files" 388 526 459 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 855 530 121 12 bg=#e0e0e0 ink=#606060
+- "The record" 356 556 680 42 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 388 608 573 20 bg=#e0e0e0 ink=#202020
+- "4" 969 612 7 12 bg=#e0e0e0 ink=#606060
+- "Backups" 388 649 493 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 889 653 87 12 bg=#e0e0e0 ink=#606060
+- "Your devices" 356 679 680 42 bg=#e0e0e0 ink=#202020
+- "laptop" 388 731 520 20 empty
+- "Never used" 916 735 60 12 empty
+- "phone" 388 772 465 20 empty
+- "Last used 2 Dec 13:43" 861 776 115 12 empty
+- "Add a device" 388 813 588 20 empty
+- "Stopping things" 356 843 680 42 empty
+- "Restart a role" 388 895 588 20 empty
+- "Stop a lane" 388 936 588 20 empty
+- "Restart the workers" 388 977 588 20 empty
 settings-foot "" 356 672 680 40 bg=#e0e0e0 ink=#202020
 settings-version "" 372 680 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 384 682 61 20 bg=#e0e0e0 ink=#202020

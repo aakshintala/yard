@@ -79,6 +79,21 @@ pub(super) fn kept(config: &Config) -> Vec<Value> {
     ]
 }
 
+/// `GET /api/skills/{name}/text`: what the skill says below its front matter,
+/// at the version last read; `None` when the collection has no such skill.
+/// `[skills]` is a kept setting, so the file's config names the collection.
+pub(super) fn skill_text(config: &Config, name: &str) -> Result<Option<Value>, String> {
+    let Some(pack) = crate::skills::Pack::of(config) else {
+        return Ok(None);
+    };
+    let index = pack.state().index.unwrap_or_default();
+    let Some(skill) = index.skill(name) else {
+        return Ok(None);
+    };
+    let text = pack.said(skill)?;
+    Ok(Some(json!({"name": skill.name, "text": text})))
+}
+
 /// `GET /api/skills`: the collection and the selections in force.
 pub(super) fn skills_read(file: &Config, store: &Store) -> Result<Value, StoreError> {
     use crate::values::pipeline::{NodeType, SkillUse};
