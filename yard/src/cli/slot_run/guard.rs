@@ -68,14 +68,14 @@ pub(crate) fn guard_with(
                 if let Some(over) = over.take() {
                     over();
                 }
-                break Ended::Exited(child.wait()?.code().unwrap_or(1));
+                break exited(child.wait()?);
             }
             Ok(false) => {}
             // The look failed: the leader's exit is seen by reaping it, which
             // can come before `over` (a window of microseconds, t-848).
             Err(_) => {
                 if let Some(status) = child.try_wait()? {
-                    break Ended::Exited(status.code().unwrap_or(1));
+                    break exited(status);
                 }
             }
         }
@@ -93,6 +93,11 @@ pub(crate) fn guard_with(
     end_group(group, child);
     free(Some(ended));
     Ok(ended)
+}
+
+/// How a command that was not stopped by the guard ended.
+fn exited(status: std::process::ExitStatus) -> Ended {
+    status.code().map_or(Ended::Signalled, Ended::Exited)
 }
 
 /// Whether child `pid` has exited and is not yet reaped: it is looked at
@@ -403,7 +408,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     let _ = mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
                 }
             },
-            built: &|| record_built(target.borrow().as_ref()),
+            built: &|code| record_built(target.borrow().as_ref(), code),
             free: &|| {
                 // Before the slot is freed: another build may take its copy.
                 // The slot's lock is held for it: the slot's expiry waits.
@@ -517,7 +522,7 @@ pub(super) struct Steps<'a> {
     pub(super) ended: &'a dyn Fn(),
     /// The command exited 0: the slot's build directory records the tree
     /// it built (D-1171-1), before the slot is freed.
-    pub(super) built: &'a dyn Fn(),
+    pub(super) built: &'a dyn Fn(i32),
     pub(super) free: &'a dyn Fn(),
     /// The preparation's limit has passed: asked after the environment is
     /// made, before the command starts.
@@ -591,8 +596,8 @@ pub(super) fn run_guarded(
         steps.started,
         steps.ended,
         |ended| {
-            if ended == Some(Ended::Exited(0)) {
-                (steps.built)();
+            if let Some(Ended::Exited(code)) = ended {
+                (steps.built)(code);
             }
             (steps.free)()
         },

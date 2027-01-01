@@ -577,8 +577,16 @@ fn run_into(args: &Args, check: bool, target_dir: Option<String>) -> io::Result<
             overall,
         );
     }
-    if let (Some(target), Some(cwd), Ok("0")) = (&target, &args.cwd, result.as_deref())
-        && let Err(error) = super::build_tree::built(cwd, target)
+    // A timeout or a signal is no exit code: it records nothing.
+    let code = match result.as_deref() {
+        Ok("0") => Some(0),
+        Ok(said) => said
+            .strip_prefix("exit ")
+            .and_then(|code| code.parse().ok()),
+        Err(_) => None,
+    };
+    if let (Some(target), Some(cwd), Some(code)) = (&target, &args.cwd, code)
+        && let Err(error) = super::build_tree::ended(cwd, target, code)
     {
         let note = format!("\nyard: could not record the tree built: {error}\n");
         let _ = append(&args.dir.join("stdout"), &note);
@@ -1318,52 +1326,43 @@ pub(crate) mod tests {
         run_into(&args, true, Some(target.display().to_string())).unwrap()
     }
 
-    /// A check records the tree it began with, and only when the command
-    /// passed; a failed check leaves the crates to be cleaned (D-1171-1).
-    #[test]
-    fn a_check_records_the_tree_it_began_with_only_after_a_pass() {
-        let root = crate::testing::TempDir::new("supervise", "tree-record");
-        let (tree, target) = (root.join("tree"), root.join("target"));
-        fs::create_dir_all(&tree).unwrap();
-        fs::write(tree.join("f.txt"), "a\n").unwrap();
-        let init = crate::testing::command(crate::testing::git())
-            .args(["init", "-q"])
-            .current_dir(&tree)
-            .status()
-            .unwrap();
-        assert!(init.success());
-        let record = target.join(super::super::build_tree::RECORD);
-        let check = |name: &str, script: &str| check_in(&root.join(name), &tree, &target, script);
-        assert_eq!(check("pass", "true"), "0");
-        assert!(record.exists(), "a pass records its tree");
-        let first = fs::read_to_string(&record).unwrap();
-        assert_ne!(check("fail", "exit 3"), "0");
-        assert!(!record.exists(), "a failed check leaves no record");
-        assert_eq!(check("pass-again", "true"), "0");
-        assert_eq!(fs::read_to_string(&record).unwrap(), first);
-        // A command that edits the sources still records the tree it began
-        // with, so the next check at that head cleans nothing (D-1171-2).
-        assert_eq!(check("edits", "echo c >> f.txt"), "0");
-        assert!(record.exists());
-        assert_eq!(fs::read_to_string(&record).unwrap(), first);
-    }
-
+    /// A check records the tree it began with after a pass, and after an
+    /// ordinary failure that left the files as they were (D-1171-1, t-3506).
     #[test]
     fn failed_check_keeps_same_tree_warm() {
         let root = crate::testing::TempDir::new("supervise", "failed-tree-warm");
         let (tree, target) = (root.join("tree"), root.join("target"));
         fs::create_dir_all(&tree).unwrap();
         fs::write(tree.join("f.txt"), "a\n").unwrap();
-        assert!(crate::testing::command(crate::testing::git())
-            .args(["init", "-q"])
-            .current_dir(&tree)
-            .status()
-            .unwrap()
-            .success());
-        assert_eq!(check_in(&root.join("pass"), &tree, &target, "true"), "0");
-        assert_eq!(check_in(&root.join("fail"), &tree, &target, "exit 3"), "exit 3");
-        assert!(target.join(super::super::build_tree::RECORD).exists(),
-            "an ordinary failed command should leave the same tree reusable");
+        assert!(
+            crate::testing::command(crate::testing::git())
+                .args(["init", "-q"])
+                .current_dir(&tree)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let record = target.join(super::super::build_tree::RECORD);
+        let check = |name: &str, script: &str| check_in(&root.join(name), &tree, &target, script);
+        assert_eq!(check("pass", "true"), "0");
+        let first = fs::read_to_string(&record).unwrap();
+        assert_eq!(check("fail", "exit 3"), "exit 3");
+        assert_eq!(
+            fs::read_to_string(&record).unwrap(),
+            first,
+            "an ordinary failed command should leave the same tree reusable"
+        );
+        // A signal, its own or a child's as a shell reports it, records none.
+        assert_eq!(check("killed", "kill -9 $$"), "signal");
+        assert!(!record.exists(), "a killed command leaves no record");
+        assert_eq!(check("child-killed", "exit 137"), "exit 137");
+        assert!(!record.exists(), "a killed child leaves no record");
+        // A passing command that edits the sources still records the tree it
+        // began with (D-1171-2); a failing one records none.
+        assert_eq!(check("edits", "echo c >> f.txt"), "0");
+        assert!(record.exists());
+        assert_eq!(check("fail-edits", "echo d >> f.txt; exit 3"), "exit 3");
+        assert!(!record.exists(), "edited while failing: no record");
     }
 
     /// Two checkouts whose one workspace crate differs, the second's source
