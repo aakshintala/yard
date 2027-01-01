@@ -46,5 +46,8 @@ back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Something that ends, such as a design being built. It holds threads." 300 92 792 36 bg=#e0e0e0 ink=#606060
 new-channel-name "" 316 136 760 28 bg=#e0e0e0 ink=#e0e0e0
 new-channel-scope "" 316 172 760 28 bg=#e0e0e0 ink=#e0e0e0
-new-channel-open "" 316 212 57 24 bg=#e0e0e0 ink=#202020 label="Open"
-- "Open" 328 214 33 20 bg=#e0e0e0 ink=#202020
+- "Who answers here" 300 200 792 36 bg=#e0e0e0 ink=#606060
+channel-answers-picker "" 300 236 792 40 bg=#e0e0e0 ink=#202020 label="Who answers here: Nobody set"
+- "Who answers here: Nobody set" 316 246 732 20 bg=#e0e0e0 ink=#202020
+new-channel-open "" 316 288 57 24 bg=#e0e0e0 ink=#202020 label="Open"
+- "Open" 328 290 33 20 bg=#e0e0e0 ink=#202020

@@ -23,6 +23,9 @@ pub(crate) struct Nav {
     #[serde(default)]
     pub(crate) pages: bool,
     pub(crate) works: Vec<Work>,
+    /// Older services do not report routing information.
+    #[serde(default)]
+    pub(crate) triage: Option<String>,
     pub(crate) general: Counts,
     pub(crate) direct: Vec<Direct>,
     pub(crate) system: System,
@@ -121,6 +124,9 @@ pub(crate) struct Work {
     /// What belongs in it, in one line.
     #[serde(default)]
     pub(crate) scope: String,
+    /// The stored answering role, including one no longer configured.
+    #[serde(default)]
+    pub(crate) answers: Option<String>,
     pub(crate) open: u32,
     pub(crate) needs_you: u32,
     #[serde(default)]
@@ -197,6 +203,9 @@ pub(crate) struct Mark {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Role {
+    /// Whether this role can receive an untagged channel thread.
+    #[serde(default)]
+    pub(crate) takes_activations: Option<bool>,
     /// The display name, when the role has set one (console-api.md, Display names).
     #[serde(default)]
     pub(crate) name: Option<String>,
