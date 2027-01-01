@@ -758,6 +758,16 @@ The owner permits building without waiting for the ten-day test and assumes a ma
 10. Which plan is needed for a deadline over 2 hours, and which key scopes do the calls of section 1 need, `cost` included?
 11. Is the disk still there on day 13, and does a short wake restart the 14 days?
 
+Yard has also run an end-to-end lane-host trial on boat.dev (t-3201).
+From the owner's yes to a ready host took 28 minutes, with three commands and four sign-ins by the owner and two keys needed once.
+The first ticket took 28 minutes without anyone stepping in, and three tickets were built and merged.
+After a short sleep work started in about 30 seconds; after a full stop it started in 1.5 to 2.5 minutes, with two full stops passing after the disk-settlement fix.
+A deploy missed while asleep was applied on wake.
+Yard counted $0.25; that figure was not compared with boat.dev's figure.
+The owner is keeping this lane host, so deleting it was not tried; the owner will be asked again on 2027-01-24.
+Reaching the monthly limit was not tried.
+The other untried questions are named below and in section 9; the earlier service experiments are distinct from this lane-host trial.
+
 Trial findings (2026-12-24 to 2026-12-25):
 
 1. Yes: a real network interface, and plain TCP worked.
@@ -766,22 +776,25 @@ Trial findings (2026-12-24 to 2026-12-25):
    Rejoin after 10 days is assumed, not yet tested.
 3. Only the one allowed test port answered; blocked ports tried on three devices stayed blocked.
    A blocked port may say “no route” or time out where a closed one says “refused”.
+   Both allowed ports together and a clash with boat.dev's own network were not tried.
 4. Yes for users, homes, file modes, a worktree, a small build cache and an enabled unit.
+   Whether an exact stop keeps a large build cache whole was not tried.
 5. A secret sent as standard input showed nowhere, with recording on or off; the text of a command is kept when recording is on.
 6. A stop took 23 seconds with little data and 14 minutes 15 seconds with 30 GB; starts took 10 to 18 seconds.
    The first full read of 250,000 small files (3.9 GB) took 191 seconds.
+   Whether a large build cache slows a stop or start was not tried.
 7. A repeated start answers 200 with the same id.
    A repeated stop answers 202 with the same operation while stopping and 200 once stopped.
    A repeated delete answers 202 with the same operation while deleting, then GET answers 404.
-   Delete after completion is open.
+   Delete after completion was not tried.
 8. Yes: work ends at the deadline with a command running and a connection open.
    “Stopped” showed 3 minutes 6 seconds later, once the 30 GB disk was saved; that time was not billed.
 9. The price reads as 0.036 on the trial plan.
    A `small` machine up for 3609 seconds was billed 1801 seconds, $0.01801.
    Usage is live, readable after stop and deletion, and saving the disk is not billed.
-   Paid-plan pricing and start charges remain open.
-10. Open: the trial allows at most two hours.
-11. Open: not yet tested.
+   Paid-plan pricing, whether a scoped key gives the price on every plan and whether start charges are included were not tried.
+10. The trial allows at most two hours; a longer-deadline plan and each call's key scopes were not established or tried.
+11. Not tried: disk retention on day 13 and whether a short wake restarts the 14 days.
 
 ## 7. The tickets
 
@@ -791,7 +804,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 
 | # | Ticket and status | Needs | Files |
 |---|---|---|---|
-| 1 | **Partly built:** the trial and findings are recorded in section 6; the unanswered portions still need a trial | The owner's account | `docs/design/machines.md` |
+| 1 | **Partly built:** the trial and findings are recorded in section 6; the portions marked not tried still need checking before the affected work is relied on | The owner's account | `docs/design/machines.md` |
 | 2 | **Built:** the rental and private-network ports, their fakes and shared redaction exist; boat.dev's lane-host adapter is built in ticket 11 | 1 | `src/ports/mod.rs`, `src/ports/rental/`, `src/ports/network/`, `src/ports/redact.rs`, `docs/contracts.md` |
 | 3 | **Built:** `[rentals]`, `[network]`, `rented` host settings and validation | 1 | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/config/rentals.rs`, `yard.example.toml`, `docs/contracts.md` |
 | 4 | **Built:** rented-host machine records, operations, runs and cost storage | 2 | New `src/store/machines.rs` and a new migration in `src/store/migrations/`; `src/store/mod.rs`, `src/store/host_workers.rs` |
@@ -803,7 +816,7 @@ Each remaining ticket carries its own tests; 2 to 9 use the fakes and need no ac
 | 10 | **Built:** Tailscale adapter for keys, lookup and tag-checked removal | 2, 3 | `src/ports/network/tailscale.rs`; `src/service/mod.rs` |
 | 11 | **Built:** the boat.dev adapter supports the rental port, including confirmed deletion, and its local-server tests cover pricing and lost answers | 2, 3 | `src/ports/rental/boat.rs`, `src/service/mod.rs` |
 | 12 | **Built:** show rented-host state, cost, limit and disk retention in the System API and app; explain rental waits | 7 | `docs/design/console-api.md`, `src/service/console/system.rs`, `app/src/ui/system_machines.rs` |
-| 13 | **Not done:** with a real account, rent one for a ticket from claim to merge, sleep, wake, reach a limit and delete; the guide, doctor's checks and one test of all of it with the fakes are built (`src/cli/doctor/rented.rs`, `src/service/machines/setting_up_tests.rs`) | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
+| 13 | **Partly tried:** three real tickets were built and merged, sleep and wake worked, and a missed deploy was applied on wake; reaching the limit and deleting the lane host were not tried. The guide, doctor's checks and one test of all of it with the fakes are built (`src/cli/doctor/rented.rs`, `src/service/machines/setting_up_tests.rs`) | 6 to 11 | `deploy/INSTALL.md`, `docs/design/machines.md` |
 
 Adding another service later is ticket 11 again, plus its row in section 6.
 Its guide and the tests every adapter must pass are release.md section 6.
@@ -834,17 +847,17 @@ Its guide and the tests every adapter must pass are release.md section 6.
 
 ## 9. Open
 
-- UNVERIFIED: that boat.dev gives a scoped key the price on every plan, and whether its cost figure includes start charges (section 6, question 9).
-- UNVERIFIED: whether the tailnet clashes with boat.dev's own network, and whether an exact stop keeps a large build cache whole (section 6, questions 3 and 4).
-- UNVERIFIED: the plan needed for a deadline over two hours and the scopes needed by each call (section 6, question 10).
-- UNVERIFIED: disk retention on day 13 and whether a short wake restarts the 14 days (section 6, question 11).
-- OPEN: whether a second person on the same yard could rent.
+- UNVERIFIED, not tried: that boat.dev gives a scoped key the price on every plan, and whether its cost figure includes start charges (section 6, question 9).
+- UNVERIFIED, not tried: whether the tailnet clashes with boat.dev's own network, and whether an exact stop keeps a large build cache whole (section 6, questions 3 and 4).
+- UNVERIFIED, not tried: the plan needed for a deadline over two hours and the scopes needed by each call (section 6, question 10).
+- UNVERIFIED, not tried: disk retention on day 13 and whether a short wake restarts the 14 days (section 6, question 11).
+- OPEN, not tried: whether a second person on the same yard could rent.
   This design has one person, who owns the account, the network and the yes.
-- UNVERIFIED: tailnet join and rejoin on Sprites, and boat.dev rejoin after 10 days (section 6).
+- UNVERIFIED, not tried: tailnet join and rejoin on Sprites, and boat.dev rejoin after 10 days (section 6).
   The boat.dev trial did join and rejoin after 71 minutes.
-- UNVERIFIED: that an OAuth client limited to one tag can remove only devices with that tag.
+- UNVERIFIED, not tried: that an OAuth client limited to one tag can remove only devices with that tag.
   If it can remove others, the question must say so.
-- UNVERIFIED: that a lane of each configured repo builds on the Linux machines these services rent.
+- UNVERIFIED, not tried: that a lane of each configured repo builds on the Linux machines these services rent.
   A ticket that needs a Mac still needs one.
 
 ## Where this shows elsewhere
