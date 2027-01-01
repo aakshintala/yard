@@ -167,6 +167,8 @@ Treat output as sensitive, and do not mistake secret removal for prompt-injectio
 ### How it reaches the store
 
 For a job whose folder in yardd's state holds a `runner` mark, yardd reads batches with `Message::Events` from that marked runner, starting at the store's next event number, and stores them with `log_append`.
+For a remote mark, the saved route sends the result and event calls through that host's worker to the provisioned account runner, with the same route and account checks as the run.
+A disconnected worker leaves the log incomplete without a repeated read error; the sweep resumes from the stored event number when it reconnects.
 Socket calls run on a background sweep, never on the dispatcher's tick, including the runner's 60-second timeout.
 This reads running jobs and old ended jobs alike, so marks left before an upgrade recover missed runs without an import command.
 Yardd opens no file in the role's home.

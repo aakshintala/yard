@@ -148,24 +148,46 @@ impl RoleAccount {
         dir: &Path,
         key: &str,
         from: u64,
+        workers: Option<&Workers>,
     ) -> Result<(crate::worker::protocol::EventLines, bool), (bool, String)> {
         let job_error = |error: PortError| (false, error.to_string());
         check_key(key).map_err(job_error)?;
         let mark = read_mark(&dir.join(MARK))
             .map_err(job_error)?
             .ok_or_else(|| job_error(failed("the job has no runner mark".to_string())))?;
-        if mark.remote.is_some() {
-            return Err(job_error(failed(
-                "remote runner session logs require a worker route".to_string(),
-            )));
-        }
-        let runner = mark.to;
-        let value = |call| match runner
-            .ask_classified(call)
-            .map_err(|(unreachable, error)| (unreachable, error.to_string()))?
-        {
-            Message::Reply { ok, .. } => Ok(ok),
-            other => Err(job_error(failed(format!("unexpected reply: {other:?}")))),
+        let value = |call| {
+            let answer = if let Some(remote) = &mark.remote {
+                crate::worker::protocol::lifecycle::role_call(&remote.route, &call)
+                    .map_err(|error| job_error(failed(error)))?;
+                let connection = workers
+                    .and_then(|workers| workers.get(&remote.route.host))
+                    .ok_or_else(|| {
+                        (
+                            true,
+                            format!("worker {} is disconnected", remote.route.host),
+                        )
+                    })?;
+                connection
+                    .call(|id| Message::RoleCall {
+                        id,
+                        route: Box::new(remote.route.clone()),
+                        call: Box::new(call.with_id(id)),
+                    })
+                    .map_err(|error| {
+                        (
+                            matches!(error, PortError::HostDown { .. }),
+                            error.to_string(),
+                        )
+                    })?
+            } else {
+                mark.to
+                    .ask_classified(call)
+                    .map_err(|(unreachable, error)| (unreachable, error.to_string()))?
+            };
+            match answer {
+                Message::Reply { ok, .. } => Ok(ok),
+                other => Err(job_error(failed(format!("unexpected reply: {other:?}")))),
+            }
         };
         // Observe the end before reading EOF. Otherwise a job could append
         // its last lines and end between the read and the end check, and we
