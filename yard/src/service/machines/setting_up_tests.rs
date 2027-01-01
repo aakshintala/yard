@@ -1,0 +1,348 @@
+//! A rented machine from the command that asks for it to the one that deletes
+//! it, and what the pass does when its setup does not go straight through
+//! (machines.md sections 2 to 4).
+
+use std::sync::Mutex;
+
+use super::*;
+use crate::ports::rental::Failure;
+use crate::service::machines::asks::Asks;
+use crate::service::machines::setup::join_tests::Machine as Simulated;
+use crate::service::{actor, deploy};
+use crate::store::{NewPost, OWNER, PostKind};
+
+const DEVICE: &str = "yard-rented-1";
+
+/// Everything a person prepares, and no machine yet.
+struct Renting {
+    world: World,
+    /// What the setup scripts would have done on the machine.
+    on: Arc<Mutex<Simulated>>,
+    dir: crate::testing::TempDir,
+}
+
+impl Renting {
+    fn new(name: &str) -> Renting {
+        let dir = crate::testing::TempDir::new("machines", name);
+        let mut config = config_in(&dir, &format!("{RENTAL}{}", rented_host(HOST)));
+        config.client.url = Some("https://yard.example.com".into());
+        let store = open(&dir, &config);
+        let mut world = World::on(store, config);
+        world.fake.up_at_once();
+        world.price(0.036);
+        world.setup = Some(SettingUp {
+            commit: Some("0123456789abcdef0123456789abcdef01234567"),
+            email: Box::new(|| Some("yard@example.com".into())),
+            token: Box::new(|_, _| Ok("ghs_notarealtoken".into())),
+            slot: Box::new(|_, _, _| Ok(())),
+        });
+        let on = Arc::new(Mutex::new(Simulated {
+            probe: "connected connected timed-out".into(),
+            signed_in: true,
+            ..Simulated::default()
+        }));
+        let renting = Renting { world, on, dir };
+        renting.on_join(|| ());
+        renting
+    }
+
+    /// The machine joins the private network when its setup step says so, and
+    /// `then` runs before that step's answer comes back.
+    fn on_join(&self, then: impl Fn() + Send + 'static) {
+        let (on, network) = (self.on.clone(), self.world.network.clone());
+        self.world.fake.answer_runs(move |sent| {
+            let joins = |on: &Simulated| on.acted.get("network").copied();
+            let mut on = on.lock().unwrap();
+            let before = joins(&on);
+            let answer = on.answer(sent);
+            if joins(&on) != before {
+                network.insert(Device {
+                    id: "d-1".into(),
+                    name: DEVICE.into(),
+                });
+                then();
+            }
+            answer
+        });
+    }
+
+    fn host(&self, args: &[&str]) -> String {
+        let args = ["yard", "host"].iter().chain(args);
+        let crate::cli::Command::Host { command } =
+            crate::cli::Cli::try_parse_from(args).unwrap().command
+        else {
+            unreachable!()
+        };
+        let asks = Asks {
+            store: &self.world.store,
+            config: &self.world.config,
+            rental: &|_| Some(self.world.fake.clone()),
+            worktree: &|_| Ok(None),
+            now: self.world.now(),
+        };
+        asks.run(&command).unwrap().text
+    }
+
+    fn says(&self, item: KeepItem, words: &str) {
+        let asked = self.world.store.open_machine_ask(item, HOST).unwrap();
+        let post = NewPost {
+            sender: OWNER.into(),
+            addressee: None,
+            kind: PostKind::Answer,
+            ticket: None,
+            reply_to: Some(asked.expect("a question is open")),
+            body: words.into(),
+        };
+        self.world.store.new_post(&post).unwrap();
+    }
+
+    /// Asked for and agreed to.
+    fn rent(&self) {
+        self.host(&["rent", HOST]);
+        assert!(
+            self.world
+                .store
+                .live_rented_machine(HOST)
+                .unwrap()
+                .is_none()
+        );
+        self.says(KeepItem::Spend, "A. Yes, rent it");
+    }
+
+    /// Look until the machine is set up.
+    fn set_up(&self) {
+        for _ in 0..20 {
+            self.world.after(MINUTE);
+            if self.world.row().service_id.is_some() && self.world.row().setup_step.is_none() {
+                return;
+            }
+        }
+        panic!("still at {:?}: {}", self.world.row(), self.card());
+    }
+
+    /// The service's id for the machine.
+    fn id(&self) -> String {
+        self.world.row().service_id.unwrap()
+    }
+
+    /// The machine has stopped, and its worker's connection ended.
+    fn stopped(&self, worker: &Arc<Connection>) {
+        self.world.shared.workers.remove(worker);
+        self.world.fake.set_state(&self.id(), State::Stopped);
+        self.world.after(MINUTE);
+    }
+
+    fn acted(&self, step: &str) -> u32 {
+        let on = self.on.lock().unwrap();
+        on.acted.get(step).copied().unwrap_or(0)
+    }
+
+    fn looked_at(&self, step: &str) -> usize {
+        let step = format!("Setup step `{step}`");
+        let sent = self.world.fake.commands();
+        sent.iter().filter(|s| s.command.contains(&step)).count()
+    }
+
+    fn card(&self) -> String {
+        testing::connection(&self.world.store)
+            .query_row(
+                "SELECT coalesce(group_concat(card), '') FROM role_alerts",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn on_network(&self) -> bool {
+        !self.world.network.find(DEVICE).unwrap().is_empty()
+    }
+}
+
+fn open(dir: &std::path::Path, config: &Config) -> Store {
+    Store::open(
+        &dir.join("yard.db"),
+        Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(START),
+        )),
+    )
+    .unwrap()
+    .with_routing(config.park_routing())
+}
+
+/// The whole life of a machine, each part driven as in the real service: the
+/// person's commands and answers, and looks at the machine.
+#[test]
+fn a_machine_is_rented_set_up_used_slept_woken_limited_and_deleted() {
+    let mut renting = Renting::new("life");
+
+    // Rent: nothing is made before the yes, and one machine after it.
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    assert_eq!(renting.world.wants().0, UP);
+    assert_eq!(renting.world.alerts(), [] as [String; 0]);
+    for step in ["users", "binary", "network", "token", "services", "clones"] {
+        assert_eq!(renting.acted(step), 1, "{step}");
+    }
+    assert!(renting.on_network());
+    let token = renting.on.lock().unwrap().worker_token.clone();
+    let holds = |token: &str| {
+        let caller = actor::resolve_bearer(&renting.world.store, token, "test");
+        caller.unwrap().is_some()
+    };
+    assert!(holds(&token));
+
+    // A ticket keeps it up; when it is done, the machine sleeps.
+    let world = &renting.world;
+    world.ends_jobs.store(true, Ordering::SeqCst);
+    let ticket = world.job();
+    world.run(HOUR);
+    assert_eq!((world.wants().0.as_str(), world.sent("stop")), (UP, 0));
+    let key = world.store.jobs(ticket).unwrap().remove(0).key;
+    let ended = (None, Default::default());
+    world.store.end_job_unfenced(&key, "done", ended).unwrap();
+    world.store.close_ticket(ticket).unwrap();
+    world.run(30 * MINUTE);
+    assert_eq!(
+        world.wants(),
+        (ASLEEP.into(), "idle: no ticket for 20 minutes".into())
+    );
+    assert_eq!(world.sent("stop"), 1);
+    renting.stopped(&worker);
+
+    // A deploy leaves it out and wakes nothing.
+    let asleep = deploy::asleep(&world.config, &world.store).unwrap();
+    assert_eq!(asleep, [HOST]);
+    let deploy = world
+        .store
+        .begin_deploy(&"b".repeat(40), &[])
+        .unwrap()
+        .unwrap();
+    world.store.leave_out_asleep(deploy.id, &asleep).unwrap();
+    world.run(HOUR);
+    world.store.end_deploy(deploy.id, "done").unwrap();
+    assert_eq!((world.wants().0.as_str(), world.sent("start")), (ASLEEP, 0));
+
+    // A ticket on its disk wakes it, and what a sleep can undo is looked at
+    // again and, being whole, not done again.
+    let looked = renting.looked_at("network");
+    let ticket = world.asks();
+    world.after(MINUTE);
+    assert_eq!(world.wants(), (UP.into(), format!("{ticket} needs it")));
+    assert_eq!(world.sent("start"), 1);
+    world.after(MINUTE);
+    assert!(renting.looked_at("network") > looked);
+    let worker = renting.world.connect();
+    let world = &renting.world;
+    world.after(MINUTE);
+    assert_eq!((renting.acted("network"), renting.acted("token")), (1, 1));
+    assert!(world.alerts().is_empty(), "{}", renting.card());
+
+    // The month's money ends: its job is stopped, and then the machine.
+    let mut agreed = world.row();
+    (agreed.hourly_price, agreed.monthly_limit) = (1.0, 6.0);
+    world.store.update_machine_yes(&agreed).unwrap();
+    world.price(1.0);
+    world.job();
+    world.run(7 * HOUR);
+    assert_eq!(
+        world.wants(),
+        (ASLEEP.into(), "its monthly limit is reached".into())
+    );
+    assert_eq!((world.jobs(), world.sent("stop")), (0, 2));
+    renting.stopped(&worker);
+    world.asks();
+    world.run(HOUR);
+    assert_eq!(world.sent("start"), 1);
+
+    // Delete: nothing before the yes, then its access goes with the machine.
+    let id = renting.id();
+    renting.host(&["delete", HOST]);
+    world.after(MINUTE);
+    assert!(renting.on_network() && world.fake.read(&id).is_ok());
+    renting.says(KeepItem::Deletion, "A. Yes, delete it");
+    world.run(30 * MINUTE);
+    assert!(!renting.on_network());
+    let caller = actor::resolve_bearer(&world.store, &token, "test").unwrap();
+    assert!(caller.is_none());
+    assert_eq!(world.fake.read(&id).err(), Some(Failure::Gone));
+    assert!(world.store.live_rented_machine(HOST).unwrap().is_none());
+}
+
+/// A yes to delete that lands while the machine joins the network takes it
+/// off again in the same look, and setup goes no further.
+#[test]
+fn a_yes_to_delete_during_the_network_step_wins_once_the_step_returns() {
+    let renting = Renting::new("delete-in-step");
+    renting.rent();
+    let store = open(&renting.dir, &renting.world.config);
+    let store = Mutex::new(store);
+    renting.on_join(move || {
+        let store = store.lock().unwrap();
+        let mut row = store.live_rented_machine(HOST).unwrap().unwrap();
+        row.wanted = DELETED.into();
+        row.why = "the owner's yes to P-7".into();
+        store.update_rented_machine(&row).unwrap();
+    });
+    // One look makes the machine, and the next takes it up to the network.
+    renting.world.after(MINUTE);
+    let id = renting.id();
+    renting.world.after(MINUTE);
+    assert_eq!(renting.acted("network"), 1);
+    assert!(!renting.on_network());
+    renting.world.run(30 * MINUTE);
+    assert!(!renting.on_network());
+    assert_eq!(renting.acted("network"), 1);
+    assert_eq!((renting.acted("token"), renting.acted("services")), (0, 0));
+    assert_eq!(
+        renting.world.fake.read(&id).err(),
+        Some(Failure::Gone),
+        "{:?}",
+        renting.world.row()
+    );
+}
+
+/// Setup that can't go on stops the machine and says what to do, no ticket
+/// starts it, and `yard host rent` goes on with the same machine.
+#[test]
+fn a_setup_that_stopped_goes_on_with_the_same_machine_when_asked() {
+    let mut renting = Renting::new("halt");
+    renting.rent();
+    let _worker = renting.world.connect();
+    renting.on.lock().unwrap().probe = "connected connected connected".into();
+    renting.world.run(10 * MINUTE);
+    let (wanted, why) = renting.world.wants();
+    assert_eq!(wanted, ASLEEP);
+    assert!(why.starts_with("setup stopped at step network"), "{why}");
+    assert_eq!(renting.world.alerts(), ["machine rented-1 setup"]);
+    assert!(renting.card().contains("yard host rent rented-1"));
+    let id = renting.id();
+    renting.world.fake.set_state(&id, State::Stopped);
+    renting.world.asks();
+    renting.world.run(HOUR);
+    assert_eq!(renting.world.sent("start"), 0);
+
+    renting.on.lock().unwrap().probe = "connected connected timed-out".into();
+    renting.host(&["rent", HOST]);
+    renting.set_up();
+    assert_eq!(renting.id(), id);
+    assert!(renting.world.alerts().is_empty(), "{}", renting.card());
+    assert_eq!(renting.acted("users"), 1);
+}
+
+/// The sign-in is the person's: they are told the terminal command, and setup
+/// ends by itself once they have signed in.
+#[test]
+fn a_person_is_told_how_to_sign_in_and_setup_goes_on_by_itself() {
+    let mut renting = Renting::new("sign-in");
+    renting.rent();
+    let _worker = renting.world.connect();
+    renting.on.lock().unwrap().signed_in = false;
+    renting.world.run(20 * MINUTE);
+    assert_eq!(renting.world.alerts(), ["machine rented-1 signin"]);
+    let terminal = format!("rental ssh {}", renting.id());
+    assert!(renting.card().contains(&terminal), "{}", renting.card());
+    renting.on.lock().unwrap().signed_in = true;
+    renting.set_up();
+    assert!(renting.world.alerts().is_empty());
+}

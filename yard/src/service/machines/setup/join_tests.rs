@@ -19,23 +19,28 @@ const HOUR: u64 = 60 * 60;
 
 /// What the scripts would have done, by step.
 #[derive(Default)]
-struct Machine {
-    done: Vec<String>,
+pub(in crate::service::machines) struct Machine {
+    pub(in crate::service::machines) done: Vec<String>,
     /// How many times each step's action ran.
-    acted: BTreeMap<String, u32>,
+    pub(in crate::service::machines) acted: BTreeMap<String, u32>,
     /// The secrets' files, by path.
-    files: BTreeMap<String, String>,
-    worker_token: String,
-    probe: String,
-    signed_in: bool,
+    pub(in crate::service::machines) files: BTreeMap<String, String>,
+    pub(in crate::service::machines) worker_token: String,
+    pub(in crate::service::machines) probe: String,
+    pub(in crate::service::machines) signed_in: bool,
+    /// Long-running units retain their result until polled.
+    pub(in crate::service::machines) units: BTreeMap<String, bool>,
     /// The answer to the command this many from now is lost.
-    lose: Option<usize>,
+    pub(in crate::service::machines) lose: Option<usize>,
 }
 
 impl Machine {
     /// The step and words a command carries, which its script's text ends
     /// with.
-    fn answer(&mut self, sent: &Sent) -> Result<CommandStatus, Failure> {
+    pub(in crate::service::machines) fn answer(
+        &mut self,
+        sent: &Sent,
+    ) -> Result<CommandStatus, Failure> {
         let (_, words) = sent
             .command
             .rsplit_once("' 'yard-setup' '")
@@ -59,10 +64,26 @@ impl Machine {
             self.files.insert(words[0].into(), sent.stdin.clone());
             exited(0, "")
         } else if text.contains("Run a setup step that can outlast") {
-            if words[0] == "start" {
-                self.act(words[1]);
+            match words[0] {
+                "start" => {
+                    if self.units.contains_key(words[1]) {
+                        exited(1, "unit already exists")
+                    } else {
+                        self.act(words[1]);
+                        self.units.insert(words[1].into(), true);
+                        exited(0, "")
+                    }
+                }
+                "poll" => match self.units.get(words[1]) {
+                    Some(true) => {
+                        self.units.remove(words[1]);
+                        exited(0, "")
+                    }
+                    Some(false) => exited(75, ""),
+                    None => exited(3, ""),
+                },
+                _ => unreachable!(),
             }
-            exited(if words[0] == "poll" { 3 } else { 0 }, "")
         } else if text.contains("Try TCP connections") {
             exited(0, &self.probe)
         } else if of("token") && words[0] == "check" {
@@ -230,7 +251,7 @@ fn a_stop_of_yardd_at_any_command_repeats_no_finished_step_and_shows_no_secret()
             .map(|(step, n)| (step.as_str(), *n))
             .collect();
         assert_eq!(acted, once.map(|step| (step, 1)), "command {lost}");
-        assert_eq!(rig.row().setup_step.as_deref(), Some("check"));
+        assert_eq!(rig.row().setup_step, None);
         // Each step was one attempt, however often it was looked at.
         let steps: Vec<_> = ops(&rig.store, rig.id)[1..].to_vec();
         assert_eq!(steps.len(), once.len(), "command {lost}: {steps:?}");
@@ -272,6 +293,41 @@ fn a_stop_of_yardd_at_any_command_repeats_no_finished_step_and_shows_no_secret()
         assert!(lost < 60, "{}", rig.said.borrow());
     }
     assert!(lost > 20, "{lost}");
+}
+
+#[test]
+fn completed_setup_units_are_cleared_before_the_step_is_needed_again() {
+    let rig = Rig::new();
+    assert_eq!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::Running(Step::Clones)
+    );
+    // The check can turn true just before the unit exits. Do not start the
+    // next step or leave the still-running unit behind.
+    rig.on.lock().unwrap().units.insert("clones".into(), false);
+    assert_eq!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::Running(Step::Clones)
+    );
+    rig.on.lock().unwrap().units.insert("clones".into(), true);
+    assert_eq!(
+        rig.pass(prepare, 1100).unwrap(),
+        Outcome::Running(Step::Toolchain)
+    );
+    assert_eq!(rig.pass(prepare, 1100).unwrap(), Outcome::Prepared);
+    assert!(rig.on.lock().unwrap().units.is_empty());
+
+    // A later setup must be able to start the same unit on the same boot.
+    let mut row = rig.row();
+    row.setup_step = Some("services".into());
+    rig.store.update_rented_machine(&row).unwrap();
+    rig.on.lock().unwrap().done.retain(|step| step != "clones");
+    assert_eq!(
+        rig.pass(prepare, 1200).unwrap(),
+        Outcome::Running(Step::Clones)
+    );
+    assert_eq!(rig.pass(prepare, 1200).unwrap(), Outcome::Prepared);
+    assert_eq!(rig.on.lock().unwrap().acted["clones"], 2);
 }
 
 #[test]
@@ -426,7 +482,7 @@ fn a_start_renews_a_token_near_its_end_and_a_lost_network_identity() {
     assert_ne!(on.worker_token, first);
     assert_eq!((on.acted["network"], on.acted["token"]), (2, 2));
     assert_eq!(on.acted["services"], 1);
-    assert_eq!(rig.row().setup_step.as_deref(), Some("check"));
+    assert_eq!(rig.row().setup_step, None);
     let held = rig.store.tokens_of("worker:rented").unwrap();
     assert_eq!(held.len(), 2);
     assert!(held[0].revoked_at.is_some() && held[1].revoked_at.is_none());

@@ -6,12 +6,14 @@
 //! The commands that ask are in `machines/asks.rs`; what a machine costs and how
 //! long its money lasts is in `machines/cost.rs`; the pass that keeps each
 //! machine as yard wants it, and deletes it after its yes, is in
-//! `machines/pass.rs`, run by `machines/watcher.rs`
+//! `machines/pass.rs`, given what setup needs of `yardd` by
+//! `machines/live_setup.rs`, and run by `machines/watcher.rs`
 //! through `machines/bounded.rs`, which ends a call to a service that hangs.
 
 pub(crate) mod asks;
 mod bounded;
 pub(crate) mod cost;
+pub(crate) mod live_setup;
 pub(crate) mod pass;
 pub mod setup;
 pub(crate) mod watcher;

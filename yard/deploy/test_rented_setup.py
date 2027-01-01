@@ -287,6 +287,7 @@ class RentedSetupTests(unittest.TestCase):
         self.shell("unit.sh", "poll", "clones", code=3)
         self.shell("unit.sh", "start", "clones", "/run/yard-setup/clones/clones.sh", "run")
         self.assertIn("--unit=yard-setup-clones.service", self.made()[-1])
+        self.assertIn("--property=RuntimeMaxSec=1h", self.made()[-1])
         self.shell("unit.sh", "poll", "clones", code=75)
         unit.write_text("active/exited\n")
         self.shell("unit.sh", "poll", "clones")

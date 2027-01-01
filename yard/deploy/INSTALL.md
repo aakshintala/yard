@@ -395,7 +395,7 @@ yardd's host runs its lanes through a worker (`docs/design/worker.md`, section 7
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: a job's supervisor listens for a decision or a note on a socket in `/run/yard-runner/runner.send/` (mode 0750, group `yard-worker`), which the worker reaches, and the supervisor takes one only from a user other than `yard-lane`; the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
-A rented host is set up by yard. For a host with `rented` settings, `yardd` does this section's steps itself, with the scripts in `deploy/rented/`; you do two things: add the private network's rules it prints, and sign `yard-lane` in to each model tool through the terminal command it gives, within an hour, or it stops the machine; for a tool yard cannot check, run `touch ~/.yard-signed-in` there once signed in (`docs/design/machines.md`, "First-time setup"). It issues that host's worker token under your yes to rent it, so you run no `yard token issue`. Renting is not ready yet: `yard host rent` says so. The steps below are for a host you own.
+A rented host is set up by yard. For a host with `rented` settings, `yardd` does this section's steps itself, with the scripts in `deploy/rented/`; you do two things: add the private network's rules it prints, and sign `yard-lane` in to each model tool through the terminal command it gives, within an hour, or it stops the machine; for a tool yard cannot check, run `touch ~/.yard-signed-in` there once signed in (`docs/design/machines.md`, "First-time setup"). It issues that host's worker token under your yes to rent it, so you run no `yard token issue`. "A rented lane host", at the end of this section, takes you from no account to a running machine. The steps below are for a host you own.
 
 Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease. It keeps its bare repositories in `/var/lib/yard-worker/bare`, which only it can enter: every push and remote branch delete runs there, never in a lane's worktree or clone, so no hook or config a lane plants sees the worker's token. The worker makes that directory, mode 0700, at its first start, and will not start when a directory above it is one another user could write. An existing `worker.toml` that sets no `bare` gets `bare` in the directory of its `lease`, which is `/var/lib/yard-worker/bare` when `lease` is the line below, so it starts unchanged. Without a `lease` line it would get `<state>/bare`, which a `state` of `/var/lib/yard-lane/jobs` puts where the worker cannot go: set `bare` or `lease` before you upgrade.
 
@@ -640,6 +640,243 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
     ```
 
     On `yardd`'s host, `yard status` shows `<host>` connected, with no disk condition.
+
+### A rented lane host
+
+Yard can rent a machine from boat.dev and use it as a lane host (`docs/design/machines.md`).
+It puts the machine to sleep when no ticket needs it and wakes it for the next one.
+Follow this subsection top to bottom; sections 1 to 8 come first, because `yardd` runs on a machine of your own.
+None of the steps above is needed for the rented host: yard does them itself.
+Nobody has yet followed these steps with a real account; they were tested against stand-ins for both services.
+
+Know these things before you start:
+
+- **The service can read the disk.** Whoever runs the service can read everything on the machine, and its disk holds your repos, the worker token, the machine's place on your private network and the model sign-ins you make there. Rent only if you trust the service that far.
+- **A ticket that needs a Mac still needs one.** A rented machine runs Linux, so a ticket marked for a Mac waits for your Mac (section 11).
+- **Keys expire.** A boat.dev key lasts 30 days unless you choose another time, and at most 365. Once it has expired yard can no longer start, stop or delete the machine, so put its last day in your calendar.
+- **Yard never buys a plan or changes one.** You do that, and you end it yourself.
+
+What it costs, as boat.dev stated it in December 2026 ([its pricing page](https://boat.dev/pricing) has today's figures):
+
+| What | Price |
+|---|---|
+| The plan | From $20 a month; also $100, $250, $500, $1000 and $2000 |
+| Size `small` | $0.018 an hour while it runs |
+| Size `default`: 4 processors, 8 GB of memory, 51 GB of disk | $0.036 an hour while it runs |
+| Size `large` | $0.072 an hour while it runs; needs the $100 plan or a larger one |
+| Size `xlarge` | $0.200 an hour while it runs; needs the $250 plan or a larger one |
+| A machine that sleeps | Nothing beyond the plan |
+
+A free trial lasts 7 days, asks for a card, and lets a machine run for at most 2 hours at a time.
+A sleeping machine's disk is kept for at least 14 days; yard wakes the machine for a few minutes before then, so the disk stays.
+The model tools are paid for as anywhere else.
+
+Every `yard` command below is run on `yardd`'s host, as its user and over its socket, because the commands that rent are refused over the network.
+Define this once in the shell you use; `YARD_URL=socket` keeps the command on the socket although step 2 sets `[client] url`:
+
+```sh
+yardcmd() { (cd / && sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml YARD_URL=socket yard "$@"); }
+```
+
+Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard ...` commands of this guide need `YARD_URL=socket` too.
+
+1. What `yardd` itself needs. Setup copies these to the machine or reads them, and stops before it makes a machine if one of the first three is missing.
+   - A git identity for `yard` (section 6): `(cd / && sudo -u yard -H git config --global user.email)` prints an address.
+   - A `yardd` built from a git checkout, as section 1 builds it.
+   - Yard's own repo among the `[repos]` tables, with `[service] own_repo = "<owner>/<name>"` naming it: the machine fetches the build of the commit `yardd` runs from that repo's `yard` workflow, with a short-lived token from your GitHub App. GitHub keeps a build for 30 days, so update `yardd` first if it is older.
+   - One role with `chief = true` and `activations = false`, in whose name yard asks you. `yard role add` cannot make one. If you have none, write `/etc/yard/roles.d/chief.toml` as `docs/design/setup.md` says under "Token, charter, authority".
+   - A passkey, since only you can say yes to spending money. Step 2 makes one if you have none.
+
+2. The private network. The machine reaches `yardd` over Tailscale, so neither needs a public address.
+   1. Make an account at <https://tailscale.com> if you have none. Install Tailscale on `yardd`'s host and on the phone or laptop you will answer from (<https://tailscale.com/download>), and sign both in to that account. On `yardd`'s host that is `sudo tailscale up`.
+   2. Run `tailscale ip -4` and `tailscale status` on `yardd`'s host. The first prints `<yardd's address>`; the second lists the other device's address, `<another device>` below.
+   3. In Tailscale's admin console, under DNS, turn on MagicDNS and HTTPS certificates. `yardd`'s host then has a name such as `box.example.ts.net`.
+   4. In `/etc/yard/yard.toml` set the keys below, adding each to its table if the table is there already: a second table of the same name fails the load. `<name>` is the full name of `yardd`'s host from the step before.
+
+      ```toml
+      [service]
+      worker_listen = "<yardd's address>:7879"
+
+      [client]
+      url = "https://<name>"
+
+      [console]
+      listen = "127.0.0.1:7878"
+      origin = "https://<name>"
+      rp_id = "<name>"
+      ```
+
+      If `yardd`'s own host has a worker, its `/etc/yard/worker.toml` names that address in its `yardd` key; change it there too, and restart `yard-worker` after `yardd`.
+   5. Restart `yardd` and put HTTPS in front of its network API:
+
+      ```sh
+      sudo systemctl restart yardd
+      sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
+      ```
+
+   6. If `yardcmd owner list` shows no passkey, run `yardcmd owner enroll --label phone`. It prints a code that is good for 10 minutes. Open `https://<name>/enrol` on the phone or laptop, type the code, and sign in to the console with the passkey it makes.
+
+3. Tailscale's rules. In the admin console, open Access controls and edit the policy so that it holds the text below, with the two addresses filled in. Merge each part into the one of the same name that is already there.
+
+   ```json
+   {
+     "tagOwners": { "tag:yard-rented": ["autogroup:admin"] },
+     "grants": [
+       { "src": ["tag:yard-rented"], "dst": ["<yardd's address>"], "ip": ["tcp:7879", "tcp:443"] }
+     ],
+     "tests": [
+       { "src": "tag:yard-rented",
+         "accept": ["<yardd's address>:7879", "<yardd's address>:443"],
+         "deny": ["<yardd's address>:22", "<another device>:22"] }
+     ]
+   }
+   ```
+
+   Rules only add access, and a new network's policy usually has one rule from `*` to everything, which would let the rented machine reach all your devices.
+   In every rule whose source (`src`) is `*`, change the source to `autogroup:member`, which means your own devices.
+   Tailscale refuses to save a policy whose `tests` fail, so a policy that saves has closed that hole.
+   Yard never edits the policy.
+   Setup checks from the machine that the rules hold, and stops with the text to add if they don't.
+
+4. Tailscale's key. It must come after step 3, since a tag can be chosen only once the policy names it. In the admin console's settings, make an OAuth client ([Tailscale's page on them](https://tailscale.com/docs/features/oauth-clients)) with write access to the scopes `auth_keys` and `devices:core`, each with the tag `tag:yard-rented` and no other scope. Tailscale shows the client's secret once. Put both in a file of exactly two lines on `yardd`'s host, the client ID first and the secret second. This opens an editor on an empty file only root can read, then gives `yard` a copy only it can read:
+
+   ```sh
+   sudo install -m 0600 /dev/null /root/tailnet.key
+   sudo nano /root/tailnet.key          # line 1: the client ID; line 2: the secret
+   sudo install -o yard -g yard -m 0400 /root/tailnet.key /etc/yard/tailnet.key
+   sudo rm /root/tailnet.key
+   ```
+
+5. The boat.dev account, plan and key.
+   1. Sign up at <https://boat.dev> with GitHub, Google or a code sent by email.
+   2. Choose a plan there. The $20 plan runs sizes `small` and `default`.
+   3. Open <https://boat.dev/dashboard?tab=api-keys> and make a key with these scopes and no others: `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete-own`, `exec` and `account.read`. Choose how long it lasts, and note the day it ends ([boat.dev's page on keys](https://docs.boat.dev/api-keys)).
+   4. Put the key, alone on one line, in a file on `yardd`'s host:
+
+      ```sh
+      sudo install -m 0600 /dev/null /root/boat.key
+      sudo nano /root/boat.key
+      sudo install -o yard -g yard -m 0400 /root/boat.key /etc/yard/boat.key
+      sudo rm /root/boat.key
+      ```
+
+   5. On the computer you will sign in to the model tools from, install boat.dev's own command, open a new terminal and sign in ([its quickstart](https://docs.boat.dev/quickstart)). Step 9 needs it.
+
+      ```sh
+      curl -fsSL https://boat.dev/install | sh
+      boat login
+      ```
+
+   Yard reads both key files at each use and copies them nowhere.
+   To replace a key, make a new one, install it over the old file the same way, and then end the old one on the service's page.
+   A new boat.dev key may not be allowed to delete a machine an older key made: yard then says so, and you delete that machine on boat.dev's dashboard.
+
+6. The toolchain script, if your repos' checks need more than a plain Ubuntu machine has: compilers, test tools, a database. Write it as `/etc/yard/rented-toolchain.sh`, beside `yard.toml`. Setup runs it on the machine as root, for at most an hour, and runs it again when its text changes, so it must be safe to run twice. It starts with a `#!` line and installs programs where every user finds them, such as `/usr/local/bin`. It is kept on the machine, so put no secret in it. It is also a good place to install the model tools. For a repo that needs `make` and a C compiler:
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   export DEBIAN_FRONTEND=noninteractive
+   apt-get update
+   apt-get install -y build-essential
+   ```
+
+   Make it readable by `yard`: `sudo chmod 644 /etc/yard/rented-toolchain.sh`.
+
+7. The config. Add this to `/etc/yard/yard.toml`. `rented-1` is the name you choose for the host; write no `worker_token` for it, because `yardd` issues that itself. Leave the `toolchain` line out if you wrote no script.
+
+   ```toml
+   [rentals.boat]
+   kind = "boat"
+   key_path = "/etc/yard/boat.key"
+
+   [network]
+   kind = "tailscale"
+   tag = "tag:yard-rented"
+   key_path = "/etc/yard/tailnet.key"
+
+   [hosts.rented-1]
+   lanes = 2                            # tickets it works on at once
+   builds = 1                           # builds it runs at once
+
+   [hosts.rented-1.rented]
+   rental = "boat"
+   size = "default"
+   monthly_limit_usd = 40               # the plan's price counts, so at least that
+   idle_minutes = 20                    # asleep after this long with nothing to do
+   toolchain = "rented-toolchain.sh"
+   ```
+
+   On a free trial also set `worker_lease_secs = 6600` under `[service]`: a machine's deadline is that and 10 minutes more, and the trial allows 2 hours.
+   Then restart `yardd` and check. Nothing is rented yet.
+
+   ```sh
+   sudo systemctl restart yardd
+   yardcmd doctor
+   ```
+
+   These lines are about renting, and each must pass:
+
+   | Line | When it fails |
+   |---|---|
+   | `[rentals.boat] key`, `[network] key` | The file is missing, or others than `yard` can read it: install it again as in steps 4 and 5 |
+   | `[rentals.boat] answers`, `[network] answers` | The service did not answer, or refused the key: it has expired, or lacks a scope |
+   | `worker_lease_secs within [rentals.boat]'s longest deadline` | Set `worker_lease_secs` to the number it gives, or less |
+   | `[hosts.rented-1.rented] price` | The service states no price for that `size`: check its name |
+
+   A key given by `key_credential`, a file name in the unit's credentials, can't be seen by `yard doctor`, which then says `cannot check`; `key_path` avoids that.
+
+8. The yes.
+
+   ```sh
+   yardcmd host rent rented-1
+   ```
+
+   It prints the number of a question, `P-<number>`, and rents nothing.
+   Open the question in the console at `https://<name>`.
+   It states the price, the plan, the limit and what the service can read.
+   Choose `Yes, rent it`.
+   Yard then makes the machine and sets it up; `yardcmd host list` shows the machine's state.
+   Setup takes a while, mostly to clone your repos and run your script.
+   A step that fails three times stops the machine, and yard tells you the step and its last error line.
+   Put that right and run `yardcmd host rent rented-1` again: it goes on where it stopped and asks nothing new.
+
+9. The model tools. When all else is done, yard tells you in the console that the machine waits for you to sign in, and gives the command that opens a terminal on it, `boat ssh <id>`. You have an hour. After that yard stops the machine, and `yardcmd host rent rented-1` starts it again with a new hour.
+   1. On the computer of step 5, run that command.
+   2. Become the user the jobs run as: `sudo -iu yard-lane`.
+   3. Install each model tool your config has a `[harness.<name>]` table for, unless your script did. Follow the tool's own install page, and check that the program is in `~/.local/bin`, `~/.cargo/bin` or `/usr/local/bin`: nothing else is looked in.
+   4. Sign in to each, with the tool's own command, as section 4 does for `yardd`'s host. Yard never copies a sign-in from another machine.
+   5. If yard's message names a tool it cannot check, run `touch ~/.yard-signed-in` once you have signed in to it.
+
+   Yard notices by itself, makes its last checks and tells you the host is set up.
+   `yardcmd host list` then says `connected`, and the host takes tickets from then on, and none before.
+
+10. From day to day you do nothing. Yard puts the machine to sleep after `idle_minutes` with nothing to do, wakes it for a ticket, stops it before the month's cost passes the limit, and leaves a sleeping machine out of a deploy and updates it when it wakes. To do it by hand:
+
+    ```sh
+    yardcmd host list                     # state, and what this month has cost
+    yardcmd host sleep rented-1           # once its jobs end; with --now, at once
+    ```
+
+    To raise the limit, change the config, restart `yardd` and run `yardcmd host rent rented-1`, which asks you again. For another size, delete the machine (step 11), change `size`, restart `yardd` and rent again.
+
+11. To delete it, run:
+
+    ```sh
+    yardcmd host delete rented-1
+    ```
+
+    This too only asks: the question lists the tickets placed there and any work that is not pushed, because the disk is lost.
+    Choose `Yes, delete it` in the console.
+    Yard parks those tickets, ends the machine's token, takes it off the private network and has the service delete it.
+    `yardcmd host list` says `leaving` until it is gone, then `not rented`.
+    If the service refuses, yard tells you what to delete on the service's own page.
+
+    To stop renting altogether, do the rest yourself, after the machine is gone and not before, since yard needs the keys to delete it:
+    remove `[hosts.rented-1]`, `[hosts.rented-1.rented]`, `[network]` and `[rentals.boat]` from `yard.toml` and restart `yardd`;
+    delete `/etc/yard/boat.key` and `/etc/yard/tailnet.key`;
+    end the key on boat.dev's dashboard and the OAuth client in Tailscale's settings;
+    and cancel the boat.dev plan, which costs the same whether or not you have a machine.
 
 ## 10. Paths, owners and modes
 

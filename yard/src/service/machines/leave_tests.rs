@@ -103,12 +103,13 @@ fn a_deleted_machine_loses_its_access_first_and_its_leaving_outlives_restarts() 
 }
 
 /// yardd stops between recording a step and doing it: that step is done, not
-/// skipped.
+/// skipped. The token step parks once more: a ticket may have been placed there
+/// after step 1, while the worker was still connected.
 #[test]
 fn a_step_that_was_only_recorded_is_done_after_a_restart() {
     for (step, parked, refused, on_network) in [
         ("tickets", true, true, 0),
-        ("token", false, true, 0),
+        ("token", true, true, 0),
         ("network", false, false, 0),
         ("delete", false, false, 1),
     ] {

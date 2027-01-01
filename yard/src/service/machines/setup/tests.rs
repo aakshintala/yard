@@ -148,6 +148,9 @@ fn a_refused_make_costs_nothing_and_is_not_sent_again() {
         );
     }
     assert_eq!(counted(&store, id), 0);
+    let row = store.rented_machine(id).unwrap().unwrap();
+    assert_eq!(row.wanted, "asleep");
+    assert!(row.why.starts_with("setup stopped at step make: "));
 }
 
 #[test]
@@ -265,6 +268,38 @@ fn exits(fake: &Fake, code: i64, stderr: &str) {
 }
 
 #[test]
+fn deletion_during_setup_stops_before_network_and_preserves_deletion() {
+    let (store, fake, id, _) = made();
+    let network = network::fake::Fake::default();
+    let token = || {
+        let mut row = store.rented_machine(id).unwrap().unwrap();
+        row.wanted = "deleted".into();
+        row.leaving_step = Some("drained".into());
+        store.update_rented_machine(&row).unwrap();
+        Ok(TOKEN.to_string())
+    };
+    let inputs = inputs(&network, &token);
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    fake.answer_runs(|_| Ok(exited(0, "connected connected timed-out")));
+    exits(&fake, 0, ""); // users already exist
+    exits(&fake, 1, "missing binary");
+    assert!(matches!(
+        prepare(&store, &fake, id, 1100, &inputs, &redactor),
+        Err(SetupError::InvalidIntent)
+    ));
+    let row = store.rented_machine(id).unwrap().unwrap();
+    assert_eq!(row.wanted, "deleted");
+    assert_eq!(row.leaving_step.as_deref(), Some("drained"));
+    assert_eq!(row.setup_step.as_deref(), Some("users"));
+    assert!(
+        !fake
+            .commands()
+            .iter()
+            .any(|sent| sent.command.contains("tailscale"))
+    );
+}
+
+#[test]
 fn a_restart_or_lost_answer_costs_a_check_and_never_repeats_a_finished_step() {
     let (store, fake, id, _) = made();
     // `users` is missing, and the answer of the action that makes it is lost.
@@ -287,12 +322,13 @@ fn a_restart_or_lost_answer_costs_a_check_and_never_repeats_a_finished_step() {
     );
     assert_eq!(fake.commands().len() - before, 5);
     // The unit has ended since: `users` is not looked at again. The network
-    // is asked twice, and the token, services, clones and last check once.
+    // is asked twice, and the token, services, clones and last check once;
+    // a successful clone check also clears any finished setup unit.
     let before = fake.commands().len();
     assert_eq!(step(&store, &fake, id).unwrap(), Outcome::Prepared);
-    assert_eq!(fake.commands().len() - before, 7);
+    assert_eq!(fake.commands().len() - before, 8);
     assert_eq!(step(&store, &fake, id).unwrap(), Outcome::Prepared);
-    assert_eq!(fake.commands().len() - before, 7);
+    assert_eq!(fake.commands().len() - before, 8);
     assert_eq!(
         ops(&store, id)[1..],
         [
@@ -314,7 +350,7 @@ fn unrecognized_or_inconsistent_setup_history_is_not_reported_prepared() {
     ));
     assert!(fake.commands().is_empty());
 
-    row.setup_step = None;
+    row.setup_step = Some("made".into());
     store.update_rented_machine(&row).unwrap();
     store
         .begin_machine_op(id, "setup:binary", "key", 1100000)

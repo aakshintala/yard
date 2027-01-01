@@ -195,7 +195,8 @@ impl Host<'_> {
     pub(super) fn check_clones(&self, repos: &[String]) -> Result<Ended, Failure> {
         let mut words = vec!["check"];
         words.extend(repos.iter().map(String::as_str));
-        self.run(&shell(CLONES, &words), Input::new(""), CHECK_SECS, None)
+        let checked = self.run(&shell(CLONES, &words), Input::new(""), CHECK_SECS, None)?;
+        self.clear_checked_unit("clones", checked)
     }
 
     pub(super) fn clone(&self, inputs: &Inputs<'_>) -> Result<Ended, Failure> {
@@ -217,7 +218,27 @@ impl Host<'_> {
             return Ok(Ended::passed());
         };
         let check = shell(TOOLCHAIN, &["check", &actor::hash(script)]);
-        self.run(&check, Input::new(""), CHECK_SECS, None)
+        let checked = self.run(&check, Input::new(""), CHECK_SECS, None)?;
+        self.clear_checked_unit("toolchain", checked)
+    }
+
+    /// A successful check can precede a unit's exit. Do not advance until
+    /// it has stopped, and clear its result before a later attempt needs it.
+    fn clear_checked_unit(&self, step: &str, checked: Ended) -> Result<Ended, Failure> {
+        if checked.code != 0 {
+            return Ok(checked);
+        }
+        let polled = self.run(
+            &shell(UNIT, &["poll", step]),
+            Input::new(""),
+            CHECK_SECS,
+            None,
+        )?;
+        if polled.code == STILL_RUNNING {
+            Ok(polled)
+        } else {
+            Ok(checked)
+        }
     }
 
     pub(super) fn toolchain(&self, script: &str) -> Result<Ended, Failure> {

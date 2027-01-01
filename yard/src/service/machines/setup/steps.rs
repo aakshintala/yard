@@ -3,18 +3,18 @@
 //!
 //! Edit it for: the steps, what each sends to the machine, how a failure is
 //! counted and when it stops the machine. What steps 3 to 9 send is in
-//! `join.rs`. The scripts are in `deploy/rented/` and hold no secret. The caller serializes operations per machine, as in
-//! `create`. Nothing calls this yet: renting remains switched off.
+//! `join.rs`. The scripts are in `deploy/rented/` and hold no secret. The pass
+//! (`pass/setting_up.rs`) calls this, one look per machine at a time.
 //!
 //! Every attempt at an action is a `machine_ops` row, `setup:<step>`, so its
 //! failures are counted across a restart. The count starts again after a stop.
 
 use super::join::{Reach, Tool};
-use super::{SetupError, millis, random_key, stop};
+use super::{MADE, SETUP_OP, STOPPED_AT, SetupError, millis, random_key, stop};
 use crate::ports::network::PrivateNetwork;
 use crate::ports::redact::Redactor;
 use crate::ports::rental::{CommandState, Failure, Input, Rental, State};
-use crate::store::machine_asks::{ASLEEP, UP};
+use crate::store::machine_asks::{ASLEEP, DELETED, UP};
 use crate::store::machines::RentedMachine;
 use crate::store::{Store, StoreError};
 
@@ -376,16 +376,15 @@ fn through(
         .iter()
         .find(|op| op.answer.is_none())
         .map(|op| (op.id, op.operation.clone(), op.sent_at));
+    if row.wanted == DELETED || row.leaving_step.is_some() {
+        return Err(SetupError::InvalidIntent);
+    }
     if row.wanted != UP {
-        // Including after a restart between the third failure and its stop.
-        if let Some((op, ..)) = open.filter(|(_, name, _)| name.starts_with("setup:")) {
-            store.answer_machine_op(op, "dropped", millis(now))?;
-        }
         return stopped(store, rental, &row, now);
     }
     if open
         .as_ref()
-        .is_some_and(|(_, name, _)| !name.starts_with("setup:"))
+        .is_some_and(|(_, name, _)| !name.starts_with(SETUP_OP))
     {
         return Err(SetupError::InvalidIntent);
     }
@@ -400,7 +399,9 @@ fn through(
         return Ok(Outcome::NotUp(state));
     }
     let first = match row.setup_step.as_deref() {
-        None => 0,
+        // Nothing is left to set up.
+        None => STEPS.len(),
+        Some(MADE) => 0,
         // A saved step from a newer version or damaged record is not proof
         // that the steps this version knows have passed.
         Some(passed) => STEPS
@@ -440,6 +441,12 @@ fn through(
         redactor,
     };
     for (at, step) in todo.into_iter().enumerate() {
+        row = store
+            .rented_machine(id)?
+            .ok_or(SetupError::MissingMachine)?;
+        if row.wanted == DELETED || row.leaving_step.is_some() || row.gone {
+            return Err(SetupError::InvalidIntent);
+        }
         let name = op_of(step);
         // An open row is its own step's: a wake may look at another first.
         let mut mine = open.take_if(|(_, open, _)| *open == name);
@@ -546,22 +553,34 @@ fn through(
                 return Ok(Outcome::Failed { step, line });
             }
         }
-        if at >= again {
-            row.setup_step = Some(step.name().into());
-        }
-        store.atomically(|| {
+        let recorded = store.atomically(|| {
+            let Some(mut current) = store.rented_machine(id)? else {
+                return Ok::<_, StoreError>(false);
+            };
+            if current.wanted == DELETED || current.leaving_step.is_some() || current.gone {
+                return Ok(false);
+            }
+            if at >= again {
+                current.setup_step = match step {
+                    Step::Check => None,
+                    _ => Some(step.name().into()),
+                };
+            }
             if let Some((op, ..)) = mine {
                 store.answer_machine_op(op, "passed", millis(now))?;
             }
-            store.update_rented_machine(&row)?;
-            Ok::<_, StoreError>(())
+            store.update_rented_machine(&current)?;
+            Ok(true)
         })?;
+        if !recorded {
+            return Err(SetupError::InvalidIntent);
+        }
     }
     Ok(Outcome::Prepared)
 }
 
 fn op_of(step: Step) -> String {
-    format!("setup:{}", step.name())
+    format!("{SETUP_OP}{}", step.name())
 }
 
 fn listed(tools: &[Tool]) -> String {
@@ -587,7 +606,7 @@ fn halt(
     op: Option<(i64, String)>,
 ) -> Result<Outcome, SetupError> {
     row.wanted = ASLEEP.into();
-    row.why = format!("setup stopped at step {}: {line}", step.name());
+    row.why = format!("{STOPPED_AT}{}: {line}", step.name());
     store.atomically(|| {
         if let Some((op, answer)) = &op {
             store.answer_machine_op(*op, answer, millis(now))?;
@@ -597,12 +616,20 @@ fn halt(
     stopped(store, rental, &row, now)
 }
 
-fn stopped(
+/// Stop a machine whose setup ended, or go on with its stop. Call it until it
+/// says `stopped`.
+pub fn stopped(
     store: &Store,
     rental: &dyn Rental,
     row: &RentedMachine,
     now: u64,
 ) -> Result<Outcome, SetupError> {
+    // Including after a restart between the third failure and its stop.
+    if let Some(op) = store.open_machine_op(row.id)?
+        && op.operation.starts_with(SETUP_OP)
+    {
+        store.answer_machine_op(op.id, "dropped", millis(now))?;
+    }
     let stopped = stop(store, rental, row, now)?;
     Ok(Outcome::Stopped {
         why: row.why.clone(),
