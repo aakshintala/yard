@@ -587,7 +587,9 @@ fn config_check(cli: &Cli, against: Option<&Path>) -> Result<Output, CliError> {
     for alert in &alerts {
         text.push_str(&format!("\n{alert}"));
     }
-    let mut value = json!({ "alerts": alerts });
+    // `changed` is always empty. A yardd built before t-3534 takes the output
+    // of the build it is asked to deploy for a check's only if the key is there.
+    let mut value = json!({ "changed": [], "alerts": alerts });
     if let Some(live) = against {
         use crate::config::diff;
         let changes = diff::changes(&diff::read_live(live)?, &file);

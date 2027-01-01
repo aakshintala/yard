@@ -1213,7 +1213,8 @@ fn config_check_without_against_is_unchanged_and_names_a_live_file_it_cannot_rea
     for alert in &alerts {
         assert!(plain.text.contains(&format!("\n{alert}")), "{}", plain.text);
     }
-    assert_eq!(plain.value, json!({ "alerts": alerts }));
+    // An older yardd refuses to deploy a build whose check prints no `changed`.
+    assert_eq!(plain.value, json!({ "changed": [], "alerts": alerts }));
     let same = check_file(&new, Some(&new)).unwrap();
     assert_eq!(same.text, format!("{}\nno change", plain.text));
 
