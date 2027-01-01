@@ -44,11 +44,24 @@ fn unchanged_empty_runner_mark_is_not_retried() {
     }
 }
 
-fn reports(dispatcher: &Dispatcher) -> usize {
-    dispatcher
-        .unreadable_marks
-        .reports
-        .load(std::sync::atomic::Ordering::SeqCst)
+/// Sends the dispatcher's mark reports to a list the test can read.
+fn capture_reports(dispatcher: &mut Dispatcher) -> Arc<std::sync::Mutex<Vec<String>>> {
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    Arc::get_mut(&mut dispatcher.unreadable_marks).unwrap().sink =
+        Box::new(move |line| sink.lock().unwrap().push(line.to_owned()));
+    lines
+}
+
+/// How many reports name this key in the captured lines.
+fn reports_of(lines: &std::sync::Mutex<Vec<String>>, key: &str) -> usize {
+    let prefix = format!("yardd: reading the runner mark of {key}: ");
+    lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.starts_with(&prefix))
+        .count()
 }
 
 #[test]
@@ -85,8 +98,9 @@ fn an_empty_runner_mark_beside_a_good_run_is_reported_once() {
     });
     let clock = Arc::new(FakeClock::new(Timestamp(1000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
-    let dispatcher =
+    let mut dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let lines = capture_reports(&mut dispatcher);
     // First pass: the empty mark is reported once and the good run is stored.
     dispatcher.keep_session_log();
     dispatcher
@@ -99,11 +113,11 @@ fn an_empty_runner_mark_beside_a_good_run_is_reported_once() {
     serving.join().unwrap();
     assert!(store.session_log_whole(ok).unwrap());
     assert!(!store.session_log_whole(empty).unwrap());
-    assert_eq!(reports(&dispatcher), 1);
+    assert_eq!(reports_of(&lines, empty), 1);
     // Second pass: the unchanged empty mark is skipped, so nothing is reported again.
     dispatcher.keep_session_log();
     assert!(dispatcher.role_logs.borrow().is_none());
-    assert_eq!(reports(&dispatcher), 1);
+    assert_eq!(reports_of(&lines, empty), 1);
 }
 
 #[test]
@@ -126,8 +140,9 @@ fn a_mark_rewritten_in_place_with_its_old_time_is_read_again() {
     std::fs::write(local.join("exit"), "ended").unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
-    let dispatcher =
+    let mut dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let lines = capture_reports(&mut dispatcher);
     dispatcher.keep_session_log();
     dispatcher
         .role_logs
@@ -137,7 +152,7 @@ fn a_mark_rewritten_in_place_with_its_old_time_is_read_again() {
         .join()
         .unwrap();
     assert!(!store.session_log_whole(key).unwrap());
-    assert_eq!(reports(&dispatcher), 1);
+    assert_eq!(reports_of(&lines, key), 1);
     // Rewrite the mark as a valid one of the same size, then restore its old write time.
     let saved = std::fs::metadata(&runner).unwrap().modified().unwrap();
     std::fs::write(&runner, &valid).unwrap();
@@ -166,7 +181,7 @@ fn a_mark_rewritten_in_place_with_its_old_time_is_read_again() {
         .unwrap();
     serving.join().unwrap();
     assert!(store.session_log_whole(key).unwrap());
-    assert_eq!(reports(&dispatcher), 1);
+    assert_eq!(reports_of(&lines, key), 1);
 }
 
 #[test]
@@ -196,8 +211,9 @@ fn a_mark_that_cannot_be_read_is_tried_again_on_the_next_pass() {
     );
     let clock = Arc::new(FakeClock::new(Timestamp(1000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
-    let dispatcher =
+    let mut dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let lines = capture_reports(&mut dispatcher);
     dispatcher.keep_session_log();
     dispatcher
         .role_logs
@@ -228,7 +244,8 @@ fn a_mark_that_cannot_be_read_is_tried_again_on_the_next_pass() {
         .unwrap();
     serving.join().unwrap();
     assert!(store.session_log_whole(key).unwrap());
-    assert_eq!(reports(&dispatcher), 0);
+    // A read that fails is printed by the I/O path, not reported through the sink.
+    assert_eq!(lines.lock().unwrap().len(), 0);
 }
 
 #[test]

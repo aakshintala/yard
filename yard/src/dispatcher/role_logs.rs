@@ -8,12 +8,19 @@ use crate::ports::job_runner::role::RoleAccount;
 
 /// Runner marks that could not be parsed, each with the bytes it had when it
 /// was reported (t-3542). A pass skips a folder whose mark still has those bytes.
-#[derive(Default)]
 pub(super) struct UnreadableMarks {
     marks: std::sync::Mutex<HashMap<PathBuf, Vec<u8>>>,
-    /// Reports made, for the tests that check a mark is reported once.
-    #[cfg(test)]
-    pub(super) reports: std::sync::atomic::AtomicUsize,
+    /// Where a report goes: stderr, unless a test has replaced it to capture reports.
+    pub(super) sink: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Default for UnreadableMarks {
+    fn default() -> Self {
+        Self {
+            marks: Default::default(),
+            sink: Box::new(|line| eprintln!("{line}")),
+        }
+    }
 }
 
 impl UnreadableMarks {
@@ -28,10 +35,7 @@ impl UnreadableMarks {
     }
 
     fn report(&self, key: &str, error: &str) {
-        eprintln!("yardd: reading the runner mark of {key}: {error}");
-        #[cfg(test)]
-        self.reports
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (self.sink)(&format!("yardd: reading the runner mark of {key}: {error}"));
     }
 }
 
