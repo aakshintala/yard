@@ -37,7 +37,7 @@ The review-trust and enforcement guards continue to cover in-process lane jobs, 
   The sets:
   - conductor (worker): `contents`, `pull_requests`, `issues` and `actions` write; `checks` and `statuses` read.
   - role: the conductor's set, for a configured repo naming it as `role`, import `triage` or `second_review.role`; the role with `chief = true` gets every configured repo.
-    Other repos are refused by name.
+    Other configured repos are available only with `--read-only`, which grants `contents` read and no write permission; unconfigured repos are refused.
     The set carries no `workflows` unless explicitly requested by a grant holder.
   - lane: `contents` read, for its ticket's repo.
     A job fetches; it does not push, open a PR or comment.
@@ -65,6 +65,8 @@ The review-trust and enforcement guards continue to cover in-process lane jobs, 
 - A role activation's git uses its activation token and the network API, with its own git config and a helper without `--socket`; it never falls back to the socket's admin identity.
   yardd's git and lane, review and worker jobs retain their existing helpers.
 - `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token: what it gets has at least 10 minutes left.
+  For a role not named for a configured repo, it retries with `--read-only`; a named role keeps its existing write permissions.
+  `yard find` can use a read-only token to copy and refresh a private configured repo when its public copy is unavailable.
   It reaches `yardd` by what its environment and config give it: the network API when `YARD_URL` or `[client] url` is set (section 2, The network API), the socket otherwise.
   It speaks git's credential helper protocol for `get` only; `store` and `erase` do nothing.
   The token it presents decides what it gets back: the lane's token gets `contents` read, the worker's own token gets the conductor's set.

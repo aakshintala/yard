@@ -3,6 +3,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use super::*;
 use crate::store::Store;
 
+fn source(dir: &Path, repo: Option<&str>, repos: &[Known]) -> Result<Option<Source>, CliError> {
+    source_with(dir, repo, repos, &|_| panic!("unexpected copy"))
+}
+
 fn source_of(reference: &str, quote: &str) -> FindSource {
     FindSource {
         reference: reference.to_string(),
@@ -280,6 +284,40 @@ fn public_clone_never_invokes_inherited_askpass() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(!marker.exists(), "the clone invoked inherited askpass");
+}
+
+#[test]
+fn a_private_copy_retries_with_yards_read_only_credential() {
+    const CHILD: &str = "YARD_TEST_PRIVATE_COPY_HOME";
+    // hermetic: this variable is set only for the child this test starts.
+    if let Some(home) = std::env::var_os(CHILD) {
+        let known = Known {
+            name: "o/r".into(),
+            base: "main".into(),
+            clone: PathBuf::new(),
+        };
+        let path = copy_for_find(
+            &known,
+            Path::new(&home),
+            "https://github.com/o/r.git",
+            &|| Ok("read-token".into()),
+        )
+        .unwrap();
+        assert!(path.join(".git").is_dir());
+        return;
+    }
+    let dir = Scratch::new().unwrap();
+    let wrapper = dir.0.join("git");
+    std::fs::write(&wrapper, "#!/bin/sh\n[ \"$YARD_GIT_TOKEN\" = read-token ] || exit 1\nhelper=no\nfor arg do\n  case \"$arg\" in credential.helper=*!*credential) helper=yes;; esac\n  last=$arg\ndone\n[ \"$helper\" = yes ] || exit 1\n/bin/mkdir \"$last/.git\"\n").unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = crate::testing::command(std::env::current_exe().unwrap())
+        .arg("a_private_copy_retries_with_yards_read_only_credential")
+        .env(CHILD, &dir.0)
+        .env("PATH", &dir.0)
+        .env_remove("YARD_GIT_TOKEN")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[test]
