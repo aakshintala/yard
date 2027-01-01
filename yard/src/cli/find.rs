@@ -384,6 +384,7 @@ fn public_copy(known: &Known, home: &Path, url: &str) -> Result<PathBuf, CliErro
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_ASKPASS")
         .output()
         .map_err(|e| failure(&e.to_string()))?;
     if !output.status.success() {

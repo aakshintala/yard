@@ -237,6 +237,52 @@ fn failed_or_unserved_repository_never_leaves_a_copy() {
 }
 
 #[test]
+fn public_clone_never_invokes_inherited_askpass() {
+    const CHILD: &str = "YARD_TEST_PUBLIC_ASKPASS_HOME";
+    // hermetic: the child has its own PATH and askpass, leaving other tests untouched
+    if let Some(home) = std::env::var_os(CHILD) {
+        let known = Known {
+            name: "o/r".into(),
+            base: "main".into(),
+            clone: PathBuf::new(),
+        };
+        assert!(public_copy(&known, Path::new(&home), "https://example.invalid/o/r").is_err());
+        return;
+    }
+    let dir = Scratch::new().unwrap();
+    let real_git = Process::new("which").arg("git").output().unwrap();
+    assert!(real_git.status.success());
+    let real_git = String::from_utf8(real_git.stdout).unwrap();
+    let wrapper = dir.0.join("git");
+    std::fs::write(&wrapper, format!(
+        "#!/bin/sh\nprintf 'protocol=https\\nhost=example.invalid\\n\\n' | '{}' -c credential.helper= -c core.askPass= credential fill\nexit 1\n",
+        real_git.trim()
+    )).unwrap();
+    let askpass = dir.0.join("askpass");
+    let marker = dir.0.join("invoked");
+    std::fs::write(
+        &askpass,
+        format!(
+            "#!/bin/sh\necho invoked > '{}'\necho secret\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    for path in [&wrapper, &askpass] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let output = crate::testing::command(std::env::current_exe().unwrap())
+        .arg("public_clone_never_invokes_inherited_askpass")
+        .env(CHILD, &dir.0)
+        .env("PATH", &dir.0)
+        .env("GIT_ASKPASS", &askpass)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!marker.exists(), "the clone invoked inherited askpass");
+}
+
+#[test]
 fn a_use_is_recorded_listed_to_its_asker_and_marked_when_its_source_is_read() {
     let store = Store::in_memory(std::sync::Arc::new(
         crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1000)),
