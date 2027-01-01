@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -336,6 +337,34 @@ class RentedSetupTests(unittest.TestCase):
         self.assertIn("other text", run("check", 1))
         run("act")
         run("check")
+        # Exercise the installed wait command with mountinfo fixtures and a fake
+        # sleep, so no real disk or eight-minute delay is needed.
+        command = next(line.removeprefix("ExecStart=") for line in settled.read_text().splitlines()
+                       if line.startswith("ExecStart="))
+        command = shlex.split(command)
+        mounts, sleeps = self.temp / "mountinfo", self.temp / "sleeps"
+        sleep = self.temp / "bin/sleep"
+        sleep.write_text('#!/bin/sh\necho sleep >>"$SLEEPS"\n'
+                         'if [ "$CLEAR" = yes ]; then : >"$MOUNTS"; fi\n')
+        sleep.chmod(0o755)
+        command[-1] = command[-1].replace("/proc/self/mountinfo", str(mounts))
+        env = {**os.environ, "PATH": f"{self.temp / 'bin'}:/usr/bin:/bin",
+               "MOUNTS": str(mounts), "SLEEPS": str(sleeps), "CLEAR": "yes"}
+        for mountpoint in ("/etc", "/usr", "/var/lib/yard-lane"):
+            mounts.write_text(f"45 1 0:32 / {mountpoint} rw - fuse ascii-lazyfs-sys rw\n")
+            sleeps.unlink(missing_ok=True)
+            result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(sleeps.read_text().splitlines(), ["sleep"])
+            self.assertIn("settled after 2 s", result.stdout)
+        mounts.write_text("45 1 0:32 / /var/lib/other rw - fuse ascii-lazyfs-sys rw\n")
+        sleeps.unlink(missing_ok=True)
+        subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+        self.assertFalse(sleeps.exists())
+        mounts.write_text("45 1 0:32 / /etc rw - fuse ascii-lazyfs-sys rw\n")
+        result = subprocess.run(command, env={**env, "CLEAR": "no"},
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(len(sleeps.read_text().splitlines()), 480)
+        self.assertIn("not settled after 480 s", result.stdout)
         before = self.tree()
         restarts = [line for line in self.made() if line.startswith("restart")]
         run("act")
