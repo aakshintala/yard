@@ -390,6 +390,8 @@ The dispatcher cache remains because storage recovery can replay histories durin
 The check is a source guard, not a parser or a replacement for Rust visibility.
 
 <!-- ticket-history-allowlist -->
+history | yard/src/cli/execute.rs | Explicit ticket event history command
+history | yard/src/brief/prompts.rs | Park history excerpt after the session cursor
 sql | yard/store/src/store/migrations/0000_baseline.sql | Baseline schema and historical projection triggers
 sql | yard/store/src/store/migrations/202612301300_ticket_stops.sql | Open stop projection migration
 sql | yard/store/src/store/migrations/202612302000_closed_order.sql | Closed ticket order migration

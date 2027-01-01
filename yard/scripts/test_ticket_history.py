@@ -41,6 +41,9 @@ class TicketHistoryCheck(unittest.TestCase):
                 ("use crate::store::testing::*;\n", "fixture"),
                 ('let q = "SELECT payload FROM main.events WHERE ticket_id = ?1";\n', "sql"),
                 ("let rows = store.history(id)?;\n", "history"),
+                ("let rows = store.ticket_events_after(id, 0)?;\n", "history"),
+                ("let rows = reader.ticket_events_after(id, 42)?;\n", "history"),
+                ("let rows = Store::ticket_events_after(&store, id, 0)?;\n", "history"),
             ):
                 with self.subTest(text=text):
                     result = check(text)

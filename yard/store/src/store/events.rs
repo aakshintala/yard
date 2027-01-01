@@ -489,6 +489,7 @@ impl Store {
         ticket: TicketId,
         seq: i64,
     ) -> Result<Vec<EventRow>, StoreError> {
+        self.ticket(ticket)?;
         Ok(self.events_after(ticket, seq)?.0)
     }
 

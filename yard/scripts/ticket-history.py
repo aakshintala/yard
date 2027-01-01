@@ -15,7 +15,7 @@ MANIFEST = Path("yard/docs/design/ticket-state.md")
 PATTERNS = {
     # A different stream, such as session_events, is not the ticket table.
     "sql": re.compile(r"\b(?:from|join|update|into)\s+(?:\w+\s*\.\s*)?[\"`\[]?events\b", re.I),
-    "history": re.compile(r"\b(?:store|self\s*\.\s*store)\s*\.\s*(?:events|history)\s*\(|\bself\s*\.\s*(?:events|history)\s*\(\s*(?:ticket|id)\s*\)|\bStore\s*::\s*(?:events|history)\b"),
+    "history": re.compile(r"\b(?:store|self\s*\.\s*store)\s*\.\s*(?:events|history)\s*\(|\bself\s*\.\s*(?:events|history)\s*\(\s*(?:ticket|id)\s*\)|\bStore\s*::\s*(?:events|history|ticket_events_after)\b|\.\s*ticket_events_after\s*\("),
     "fixture": re.compile(r"\b(?:TicketEvents|FactsFold)\b|\bFacts\s*::\s*fold\s*\(|\buse\s+[^;]*(?:ticket_state|values\s*::\s*position|conductor\s*::\s*position)[^;]*\bfold\b|\b(?:use\s+[^;]*)?store\s*::\s*testing\s*::\s*(?:position\b|\*|\{[^;]*\bposition\b)", re.S),
 }
 
