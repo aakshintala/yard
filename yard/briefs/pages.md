@@ -1,16 +1,16 @@
 # Pages
 
-A page is a JSON file. `yard page check page.json` validates it without running queries; `yard page fill page.json --out filled.json` checks and fills it with your query rights, without storing it. A failed query or part carries an error; the rest still fill.
+A page is a JSON file. `yard page check page.json` checks it without queries; `yard page fill page.json --out filled.json` checks and fills it with your query rights without storing it. Failed queries or parts carry errors; the rest fill.
 
-To send a page with a message or question, give `--page` the unfilled file, beside the post's usual flags:
+To send a page, give `--page` the unfilled file, beside the post's usual flags:
 
     yard post --from <role> --to owner --kind post --page page.json --text-file message.md
 
-The page is checked and filled once with your role's rights; its figures never change after. An invalid page, failed query or part, or filled page over 512 KiB refuses the post without writing anything: run `yard page fill` to see the failure. Say the point in the post's text too: the Mac, iPhone and iPad app draws the page under it (above a question's options), while `yard read` and notifications show plain text after it. A lane cannot post a page.
+The page is checked and filled once with your role's rights; its figures never change. An invalid page, failed query or part, or filled page over 512 KiB refuses the post without writing: run `yard page fill` to see the failure. Say the point in the post's text too: the app draws the page under it (above a question's options), while `yard read` and notifications show plain text after it. A lane cannot post a page.
 
-Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend; the note may label the whole page once. Count runs with no recorded cost separately; do not assume they cost nothing.
+Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not invoice spend; the note may label the whole page. Count runs with no recorded cost separately; do not assume they cost nothing.
 
-To keep a page, run `yard page put <name> page.json`: it is checked and kept without running queries. Put the same name to replace it, `yard page remove <name>` to remove it, and `yard page list` to see pages with role and revision. A name starts with a letter, contains lowercase letters, digits and `-`, and is at most 64 characters. You can change only your own pages; another role's name is refused. Admin may remove any page. The owner opens a kept page under Pages in the Mac app; its queries run with your rights only while open, at most once a minute. The ready-to-publish spend dashboard is in `spend-page.md` beside this file.
+To keep a page, run `yard page put <name> page.json`: it is checked and kept without running queries. Put the same name to replace it; use `yard page remove <name>` to remove it and `yard page list` to see roles and revisions. A name starts with a letter, contains lowercase letters, digits and `-`, and is at most 64 characters. You can change only your own pages; admin may remove any page. The owner opens a kept page under Pages in the Mac app; its queries run with your rights only while open, at most once a minute. The ready-to-publish spend dashboard is in `spend-page.md` beside this file.
 
 The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to single SELECT or WITH queries), and `parts`. Unknown properties are refused. Parts:
 
@@ -25,9 +25,9 @@ The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to
 - `timeline`: `items` (objects with text `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
 - `diff`: `id`, optional `path`, `old`, `new`. `graph`: `id`, `nodes` (each `id`, `title`, optional `subtitle`) and `edges` (each `from`, `to`, optional `label`); endpoints must name nodes. No positions.
 
-In the Pages place and full-screen view, every chart and table has its own quiet panel, with its title inside; a page inside a post has no panels.
-A section containing only a table or an unlabelled chart gives the panel its heading; other headings stay outside, and big numbers stay outside panels.
-Table columns fit their headings and cells without a width setting, sharing spare space equally between column gaps.
+In Pages and full-screen, each chart and table has a titled panel; pages inside posts have none.
+A section of one table or unlabelled chart gives its heading to the panel; other headings and big numbers stay outside.
+Columns fit headings and cells without a width setting, sharing spare space equally between gaps.
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 
