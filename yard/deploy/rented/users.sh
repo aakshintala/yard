@@ -40,6 +40,34 @@ folder() {
   [ "$(stat -c '%U:%G %a' "$R$1")" = "$2 $3" ] || die "$1 is not $2 with mode $3"
 }
 
+# installer_dir <path> check|act: a folder the installer checks under /usr/local
+# (install-update-helper.sh, root_dir). A missing one is the installer's to make.
+# A present one must be root's and not writable by group or others; `act` makes
+# it so, changing that folder alone, never what is inside it, and follows no link.
+installer_dir() {
+  [ ! -L "$R$1" ] || die "$1 is a link; setup follows none"
+  [ -e "$R$1" ] || return 0
+  [ -d "$R$1" ] || die "$1 is not a folder"
+  if [ "$2" = act ]; then
+    chown 0:0 "$R$1"
+    chmod go-w "$R$1"
+  fi
+  info=$(stat -c '%u:%g %a' "$R$1")
+  [ "${info% *}" = 0:0 ] || die "$1 is not root's"
+  mode=${info#* }
+  case ${mode%?} in *[2367]) die "$1 is writable by group" ;; esac
+  case $mode in *[2367]) die "$1 is writable by others" ;; esac
+}
+
+# installer_folders check|act: the folders under /usr/local that the installer
+# checks, and so needs before its binary step.
+installer_folders() {
+  for dir in /usr/local /usr/local/bin /usr/local/sbin /usr/local/share \
+    /usr/local/share/yard /usr/local/share/yard/briefs; do
+    installer_dir "$dir" "$1"
+  done
+}
+
 # account <user> <shell>
 account() {
   entry=$(getent passwd "$1") || die "there is no user $1"
@@ -62,6 +90,7 @@ check() {
   for name in clones worktrees jobs tmp; do
     folder "$lane/$name" yard-lane:yard-lane 700
   done
+  installer_folders check
   for name in yard-worker yard-lane; do
     [ "$(as "$name" git config --global user.name)" = yard ] &&
       [ "$(as "$name" git config --global user.email)" = "$email" ] ||
@@ -83,6 +112,7 @@ act() {
   chmod 750 "$R$worker"
   chgrp yard-worker "$R$lane"
   chmod 710 "$R$lane"
+  installer_folders act
   for name in clones worktrees jobs tmp; do
     # As the lane user, so nothing it could plant there is followed as root.
     as yard-lane mkdir -p -m 700 "$R$lane/$name"

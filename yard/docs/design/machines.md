@@ -266,7 +266,7 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 
 | Step | What it does | From INSTALL.md section 9 |
 |---|---|---|
-| 1 `users` | Makes `yard-worker`, `yard-lane` and `yard-clients`, their directories and the git identity | Steps 3, 4 |
+| 1 `users` | Makes `yard-worker`, `yard-lane` and `yard-clients`, their directories and the git identity; makes each folder under `/usr/local` that the installer checks root's and not writable by group or others, changing only those folders | Steps 3, 4 |
 | 2 `binary` | Installs the update helper from yard's repo at `yardd`'s commit, then has the helper fetch `yardd`'s own build | Step 2 |
 | 3 `network` | Joins the private network and checks the access rules (section 2) | New |
 | 4 `token` | Puts the worker token in place (section 2) | Step 5 |
