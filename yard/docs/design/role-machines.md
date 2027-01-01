@@ -225,6 +225,11 @@ A queued message remains durably on the board with delivery state `waiting for m
 It has not been delivered to a model.
 There is no automatic wake, timed migration or launch on yardd's host.
 A missing runner or failed preflight shows `blocked` with its exact remedy, not running.
+A remote start held over five minutes raises one `[alerts] host` alert per role, machine and cause, naming the role, machine, reason, waiting-run count and one repair command or guide section.
+The startup-failure alert also quotes the last startup error.
+An existing activation-check alert is not duplicated; when a host-down alert is open its thread lists the roles waiting there instead.
+The alert stays open without repetition while the fault persists and resolves when the role starts there or no runs wait.
+Starts on yardd's machine retain their existing behaviour.
 
 Mid-session link loss shows `machine unreachable; session state unknown`, not success, failure or a new activation.
 The existing supervisor may keep running and keep files/logs locally.
@@ -320,6 +325,7 @@ Human role, session and status commands print words, not machine JSON: sessions 
 | Start/stop/resume | `yard activation start` uses saved placement or default and prints it; stop prints the immutable route; `yard activation resume --host <host>` clears that host's startup hold only |
 
 The app's Mac and iPhone views and CLI must agree on these states.
+For a held remote start, the thread's activity shows the same role, machine and reason as the alert's first line instead of a bare waiting or blocked state.
 No new console screen or mock is needed in this design; the build ticket must update console-api.md and the existing app surfaces before exposing remote placement.
 No account uid, socket path, key or token is exposed in these public labels.
 

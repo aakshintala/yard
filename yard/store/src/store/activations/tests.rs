@@ -35,6 +35,53 @@ fn activating() -> Store {
 }
 
 #[test]
+fn a_changed_start_hold_begins_a_new_observation_interval() {
+    let (store, clock) = store();
+    let mut routing = store.routing.clone();
+    routing.activating.insert(
+        "flywheel".into(),
+        Activating {
+            wake_on: Vec::new(),
+            max_parallel: 3,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = store.with_routing(routing);
+    let row = store
+        .start_activation("flywheel", Subject::parse("improve").unwrap(), "owner")
+        .unwrap();
+    assert_eq!(store.activation_held_since(row.id).unwrap(), None);
+    store
+        .hold_activation_cause(row.id, Some(("unreachable", "first diagnostic")))
+        .unwrap();
+    let first = store.activation_held_since(row.id).unwrap().unwrap();
+    clock.advance(std::time::Duration::from_secs(301));
+    store
+        .hold_activation_cause(row.id, Some(("unreachable", "different diagnostic")))
+        .unwrap();
+    assert_eq!(
+        store.activation(row.id).unwrap().held.as_deref(),
+        Some("different diagnostic")
+    );
+    assert_eq!(store.activation_held_since(row.id).unwrap(), Some(first));
+    assert_eq!(
+        store.activation_hold(row.id).unwrap(),
+        Some(("unreachable".into(), first))
+    );
+    store
+        .hold_activation_cause(row.id, Some(("missing", "tool missing")))
+        .unwrap();
+    assert_eq!(
+        store.activation_held_since(row.id).unwrap(),
+        Some(first + 301_000)
+    );
+    store.hold_activation(row.id, None).unwrap();
+    assert_eq!(store.activation_held_since(row.id).unwrap(), None);
+}
+
+#[test]
 fn a_started_activation_records_the_cache_setting_it_ran_with() {
     let store = activating();
     let five = started(&store, Some("5m"));

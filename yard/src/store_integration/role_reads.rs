@@ -140,20 +140,22 @@ fn queued_remote_work_waits_and_a_stop_never_claims_process_death() {
     assert_eq!(read["state"], "waiting for machine");
     assert_eq!(read["delivery_state"], "waiting for machine");
     assert!(read["actual_host"].is_null());
-    crate::store::testing::connection(&store)
-        .execute(
-            "UPDATE activations SET held = 'target login unavailable' WHERE id = ?1",
-            [row.id],
+    store
+        .hold_activation_cause(
+            row.id,
+            Some(("tool-signin:claude", "private-account is not signed in")),
         )
         .unwrap();
     let held = store
         .activation_machines(&store.activation(row.id).unwrap())
         .unwrap();
     assert_eq!(held["state"], "blocked");
-    assert_eq!(held["blocking_reason"], "target login unavailable");
-    crate::store::testing::connection(&store)
-        .execute("UPDATE activations SET held = NULL WHERE id = ?1", [row.id])
-        .unwrap();
+    assert_eq!(
+        held["blocking_reason"],
+        "Flywheel can't start on old-host: Claude isn't signed in there"
+    );
+    assert!(!held.to_string().contains("private-account"));
+    store.hold_activation_cause(row.id, None).unwrap();
     crate::store::testing::connection(&store).execute("UPDATE activations SET state = 'running', started_at = 1, stop_requested_at = 2 WHERE id = ?1", [row.id]).unwrap();
     assert_eq!(
         store

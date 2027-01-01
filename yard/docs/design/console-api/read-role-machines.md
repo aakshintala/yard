@@ -21,6 +21,7 @@ A selected host or a pre-launch binding never supplies an actual host: the activ
 Historical actual routes do not change with the role's default.
 Account labels are generic, with no login, socket or uid.
 State distinguishes queued, running, ended, blocked, waiting for machine, stop pending and unknown; the blocking reason explains waits.
+A held remote start's `blocking_reason` is the alert's first line, with the role, machine and reason, without account, socket or policy details; thread activity draws this line in place of a bare state.
 Deliveries are `{id, item, state}`; pending and uncertain in-flight sends are never marked sent merely because a session ended.
 
 System hosts add `role_members: {roles, helpers}`, `role_hold: {failures, held, remedy}`, `role_readiness` and `last_seen`.

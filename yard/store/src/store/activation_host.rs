@@ -8,6 +8,9 @@ use super::{EndReason, Ended, PostKind, Store, StoreError};
 
 const KEY: &str = "activation-host-held";
 
+/// The breaker's first observation time and last startup error, if recorded.
+pub type ActivationHostHold = (Option<i64>, Option<String>);
+
 impl Store {
     /// Name the local activation runner, independently of the lane worker.
     pub fn set_activation_host(&self, host: &str) -> Result<(), StoreError> {
@@ -37,11 +40,28 @@ impl Store {
         )?)
     }
 
+    /// When the startup breaker was tripped, and its last diagnostic.
+    /// An older held breaker without a recorded time has an unknown time.
+    pub fn activation_host_hold(
+        &self,
+        host: &str,
+    ) -> Result<Option<ActivationHostHold>, StoreError> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT held_since, last_error FROM activation_hosts WHERE host = ?1 AND held = 1",
+                [host],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Explicit resume, config reload and yardd restart all reset the streak.
     pub fn resume_activations(&self) -> Result<(), StoreError> {
         self.joined(|| {
             self.conn
-                .execute("UPDATE activation_hosts SET failures = 0, held = 0", [])?;
+                .execute("UPDATE activation_hosts SET failures = 0, held = 0, held_since = NULL, last_error = NULL", [])?;
             let mut statement = self.conn.prepare("SELECT host FROM activation_hosts")?;
             let hosts = statement
                 .query_map([], |row| row.get::<_, String>(0))?
@@ -79,7 +99,7 @@ impl Store {
                 )));
             }
             self.conn.execute(
-                "UPDATE activation_hosts SET failures = 0, held = 0 WHERE host = ?1",
+                "UPDATE activation_hosts SET failures = 0, held = 0, held_since = NULL, last_error = NULL WHERE host = ?1",
                 [host],
             )?;
             self.resolve_card(
@@ -125,14 +145,19 @@ impl Store {
         if failures < 3 {
             return Ok(());
         }
-        self.conn.execute(
-            "UPDATE activation_hosts SET held = 1 WHERE host = ?1",
-            [host],
-        )?;
         let last = ended
             .startup_error
             .clone()
             .unwrap_or_else(|| "No stderr line was recorded.".to_string());
+        self.conn.execute(
+            "UPDATE activation_hosts SET held = 1, held_since = ?2, last_error = ?3 WHERE host = ?1",
+            rusqlite::params![host, self.now().0, last],
+        )?;
+        // Remote holds are reported per waiting role after the grace period;
+        // the local runner keeps its existing immediate owner card.
+        if host != self.local_activation_host()? {
+            return Ok(());
+        }
         let card = Card {
             first: format!(
                 "Activations on {host} are held after three zero-token startup failures.",
@@ -222,6 +247,13 @@ mod tests {
         assert!(text.contains("control-host"));
         assert!(text.contains("claude: Permission denied (os error 13)"));
         assert!(text.contains("yard activation resume"));
+        assert_eq!(
+            store.activation_host_hold("control-host").unwrap(),
+            Some((
+                Some(1000),
+                Some("claude: Permission denied (os error 13)".to_string())
+            ))
+        );
         let key = format!("{KEY}:control-host");
         assert!(store.open_card(&key).unwrap().is_some());
         assert!(
@@ -247,6 +279,7 @@ mod tests {
         assert!(store.open_alert("test-failure").unwrap().is_none());
         store.resume_activations().unwrap();
         assert!(!store.activations_held().unwrap());
+        assert_eq!(store.activation_host_hold("control-host").unwrap(), None);
         assert!(store.open_card(&key).unwrap().is_none());
         failed(&store);
         failed(&store);
@@ -257,6 +290,47 @@ mod tests {
         assert!(!store.activations_held().unwrap());
         failed(&store);
         assert!(!store.activations_held().unwrap());
+    }
+
+    #[test]
+    fn a_remote_breaker_records_the_last_error_without_an_immediate_owner_card() {
+        let store = store();
+        store.set_activation_host("control-host").unwrap();
+        for error in ["first failure", "second failure", "last failure"] {
+            store
+                .activation_host_ended_on(
+                    "other",
+                    EndReason::Failed,
+                    &Ended {
+                        tokens: Some(0),
+                        startup_error: Some(error.into()),
+                        ..Ended::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert!(store.activations_held_on("other").unwrap());
+        assert_eq!(
+            store.activation_host_hold("other").unwrap(),
+            Some((Some(1000), Some("last failure".into())))
+        );
+        assert!(
+            store
+                .open_card_for("activation-host-held:other", true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .read_posts(&super::super::PostFilter {
+                    addressee: "owner",
+                    after: 0,
+                    kind: Some(PostKind::Alert),
+                    open_questions: false,
+                })
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

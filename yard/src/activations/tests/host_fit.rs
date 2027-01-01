@@ -35,6 +35,7 @@ fn a_machine_is_refused_for_every_reason_it_has_and_its_tool_is_asked_about_last
             let mut versions = Default::default();
             let role = (ROLE, &*key);
             holds(&h.store, &h.config, &h.jobs, role, "model-a", &mut versions)
+                .map(|hold| hold.map(|hold| hold.detail))
         })
         .unwrap()
     };
