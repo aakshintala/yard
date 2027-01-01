@@ -446,15 +446,20 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
     A role's former standing topic is recorded in `moved_conversations` (`role`, `topic`, `at`).
     A post still written to a moved conversation's root lands in the thread it answers, or opens one.
 
-- Channels (console-api.md (Channels), migration `202612301001_remove_channel_keeper`).
-  `works` (`id`, `slug`, `name`, `scope`, `opened_by`, `at`, `last_at`, `hidden`), and on a root `posts.work` and `posts.key`.
+- Channels (console-api.md (Channels), migrations `202612301001_remove_channel_keeper` and `202612312204_work_answers`).
+  `works` (`id`, `slug`, `name`, `scope`, `opened_by`, nullable `answers`, `at`, `last_at`, `hidden`), and on a root `posts.work` and `posts.key`.
+  The additive `answers` column starts null for existing channels and is exposed in nav, even for a removed role; `keeper` remains null for older readers.
+  An owner-created untagged channel root with no `to` goes to the stored role if configured and taking activations, otherwise to triage; tags win, and moves and replies do not reroute.
+  Setting it grants no channel rights.
   `yard work open --name <line> --slug <slug> --scope <line>` opens a channel: any configured role or the owner.
   A name or scope is one line, not blank, of at most 140 bytes; a slug in use is refused, naming it.
   A name another row (hidden ones included), General or Inbox already shows, compared with case and outer spaces ignored and runs of spaces as one, is refused.
   The console's `POST /api/works/{slug}` changes `name` or `scope` of a row, never its slug, by the owner, under the same limits and name rule (the row's own name in another case is allowed).
   `yard work edit <slug> [--name] [--scope]` makes the same write by the owner or a role that opened the channel; who may run it is in console-api.md (Channels, Editing and names).
   It has no `--by`: `yardd` sets the writer from the caller's token.
-  Each change that alters something appends one row to `work_events` (`seq`, `work`, `name`, `payload`, `at`; append-only): name `work.edited`, payload `{by}` plus `{old, new}` under each of `name` and `scope` that changed.
+  Open and edit accept `--answers <role>` and `--no-answers`; the role must be configured.
+  API writes accept `answers` as a role name or null; omission preserves it.
+  Each change that alters something appends one row to `work_events` (`seq`, `work`, `name`, `payload`, `at`; append-only): name `work.edited`, payload `{by}` plus `{old, new}` under each of `name`, `scope` and `answers` that changed.
   Historical keeper changes remain intact.
   It posts nothing.
   The slug `general` is refused, saying it is General's name.

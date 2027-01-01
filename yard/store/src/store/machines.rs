@@ -92,6 +92,8 @@ pub struct MachineWatch {
     pub down_since: Option<i64>,
     /// The service said to wait until then before another changing call.
     pub retry_at: Option<i64>,
+    /// Since when a leaving step has waited on another service.
+    pub leave_waits_since: Option<i64>,
     /// When the machine stopped: the service keeps its disk from then.
     pub stopped_at: Option<i64>,
     /// When it last stopped without yard asking.
@@ -105,8 +107,24 @@ pub struct MachineWatch {
     pub asked_price: Option<f64>,
     /// When the person was asked about a machine no config names.
     pub asked_left: Option<i64>,
+    /// Its worker last said that it takes only tickets marked for its host.
+    pub only_marked: bool,
     /// When the person was asked about a machine no ticket has used.
     pub asked_unused: Option<i64>,
+    /// What each start costs, and whether the service drops a stopped disk:
+    /// kept, so that the money left is counted without asking the service.
+    pub start_charge: f64,
+    pub keeps_disk: bool,
+    /// When yard last asked the service for its figure of the month's cost,
+    /// and when it last had one. A start and a stop clear the first.
+    pub cost_asked_at: Option<i64>,
+    pub cost_read_at: Option<i64>,
+    /// The month, `YYYY-MM`, the person was last told in that the service's
+    /// figure and yard's count differ.
+    pub differs_told_in: Option<String>,
+    /// The price last read does not let the machine run: none was stated, or
+    /// one above the yes.
+    pub no_price: bool,
 }
 
 /// The last capacity reported by a machine's worker.
@@ -176,9 +194,10 @@ impl Store {
         Ok(s.query_map([], machine_row)?.collect::<Result<_, _>>()?)
     }
 
-    /// Change operational facts, without changing the yes.
+    /// Change operational facts, without changing the yes. A yes to delete the
+    /// machine stands, whatever a caller that read the row before it writes.
     pub fn update_rented_machine(&self, m: &RentedMachine) -> Result<(), StoreError> {
-        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = ?3, why = ?4, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
+        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = CASE wanted WHEN 'deleted' THEN wanted ELSE ?3 END, why = CASE wanted WHEN 'deleted' THEN why ELSE ?4 END, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
         if n != 1 {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
@@ -216,6 +235,37 @@ impl Store {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
         Ok(())
+    }
+
+    /// Keep what the service charges for a start on the `make` or `start` that
+    /// has no answer yet, if there is one. The highest `charge` seen while it
+    /// is open stays: which one the service took is not known.
+    pub fn note_start_charge(&self, machine: i64, charge: f64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE machine_ops SET start_charge = MAX(COALESCE(start_charge, 0), ?2)
+             WHERE machine = ?1 AND answer IS NULL AND operation IN ('make', 'start')",
+            params![machine, charge],
+        )?;
+        Ok(())
+    }
+
+    /// What the machine's starts in `[from, until)` were charged, each at the
+    /// charge kept with it, or `unknown` where none was: a call with no answer
+    /// counts, a refused one does not.
+    pub fn machine_start_charges(
+        &self,
+        machine: i64,
+        from: i64,
+        until: i64,
+        unknown: f64,
+    ) -> Result<f64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT TOTAL(COALESCE(start_charge, ?4)) FROM machine_ops
+             WHERE machine = ?1 AND operation IN ('make', 'start')
+             AND sent_at >= ?2 AND sent_at < ?3 AND (answer IS NULL OR answer NOT LIKE 'refused%')",
+            params![machine, from, until, unknown],
+            |r| r.get(0),
+        )?)
     }
 
     /// Read a machine's operations in send order, including any open intent.

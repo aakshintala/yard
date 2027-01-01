@@ -324,3 +324,119 @@ fn a_slow_sweep_of_slot_helpers_logs_its_own_step() {
         "{line}"
     );
 }
+
+/// Seed finished local and role jobs so quiet ticks cannot hide repeated
+/// completion queries behind already-stored logs.
+#[test]
+fn finished_session_log_sweep_cost() {
+    let (config, _dir) = config("finished-session-log-cost");
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "finished logs", &[]).id;
+    let mut keys = Vec::new();
+    for n in 0..400 {
+        let key = format!("t-{}-build-1000-{n}", id.0);
+        let dir = config.jobs.state.join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("events.jsonl"),
+            "{\"kind\":\"said\",\"at\":1000,\"text\":\"work\"}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("exit"), "ended").unwrap();
+        keys.push(key);
+    }
+    // These runner marks already have durable receipts; no socket is needed.
+    // Without the role-log cache, every quiet sweep queries each receipt.
+    for n in 0..200 {
+        let key = format!("t-0-activation-1000-{n}");
+        let dir = config.jobs.state.join(&key);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("runner"), "completed").unwrap();
+        store.complete_session_log(&key).unwrap();
+    }
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock,
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.keep_session_log();
+    assert!(keys.iter().all(|key| store.session_log_whole(key).unwrap()));
+    let work = crate::store::testing::count_work(&mut dispatcher.store);
+    let cpu = crate::cpu_time::thread().unwrap();
+    for _ in 0..5 {
+        dispatcher.keep_session_log();
+    }
+    eprintln!(
+        "400 finished local and 200 role logs, five quiet sweeps: {:?} thread CPU; SQL work {:?}",
+        crate::cpu_time::thread().unwrap() - cpu,
+        work.taken()
+    );
+    assert!(
+        work.taken().0 < 500,
+        "quiet sweeps must not re-read every finished log: {:?}",
+        work.taken()
+    );
+    let cpu = crate::cpu_time::thread().unwrap();
+    for _ in 0..5 {
+        for key in &keys {
+            store.session_run(key).unwrap();
+            store.complete_session_log(key).unwrap();
+            store.ticket(id).unwrap();
+        }
+    }
+    eprintln!(
+        "run, receipt and ticket lookups alone: {:?} thread CPU",
+        crate::cpu_time::thread().unwrap() - cpu
+    );
+    let cpu = crate::cpu_time::thread().unwrap();
+    for _ in 0..5 {
+        store.alert_missing_session_logs().unwrap();
+        store.prune_session_log(90).unwrap();
+    }
+    eprintln!(
+        "missing alerts and pruning alone: {:?} thread CPU",
+        crate::cpu_time::thread().unwrap() - cpu
+    );
+    // Isolate the old role sweep's receipt probes on the same completed
+    // keys, independently of runner sockets or the local sweep.
+    let cpu = crate::cpu_time::thread().unwrap();
+    for _ in 0..5 {
+        for key in &keys {
+            assert!(store.session_log_whole(key).unwrap());
+        }
+    }
+    eprintln!(
+        "role-style receipt probes alone: {:?} thread CPU",
+        crate::cpu_time::thread().unwrap() - cpu
+    );
+
+    let running = format!("t-{}-build-1000-401", id.0);
+    let dir = config.jobs.state.join(&running);
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = "{\"kind\":\"said\",\"at\":1000,\"text\":\"first\"}\n";
+    let second = "{\"kind\":\"said\",\"at\":1001,\"text\":\"second\"}\n";
+    std::fs::write(dir.join("events.jsonl"), first).unwrap();
+    dispatcher.keep_session_log();
+    assert!(!store.session_log_whole(&running).unwrap());
+    std::fs::write(dir.join("events.jsonl"), format!("{first}{second}")).unwrap();
+    std::fs::write(dir.join("exit"), "ended").unwrap();
+    dispatcher.keep_session_log();
+    assert!(store.session_log_whole(&running).unwrap());
+    let run = store.session_run(&running).unwrap().unwrap();
+    assert_eq!(store.session_events(run.id).unwrap().len(), 2);
+    let held = config.jobs.state.join(&keys[0]);
+    std::fs::create_dir(held.join("outputs")).unwrap();
+    store.close_ticket(id).unwrap();
+    dispatcher.keep_session_log();
+    assert!(
+        !dir.exists(),
+        "newly closed ticket's completed job is removed"
+    );
+    assert!(held.exists(), "saved outputs protect a completed job");
+    std::fs::remove_dir(held.join("outputs")).unwrap();
+    dispatcher.keep_session_log();
+    assert!(!held.exists(), "the directory goes once saved outputs go");
+}

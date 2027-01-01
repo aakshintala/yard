@@ -66,7 +66,7 @@ pub(crate) mod builds;
 mod cpu;
 pub(crate) mod quota_feed;
 pub mod release;
-mod waits;
+pub(crate) mod waits;
 pub(crate) mod wake;
 mod workflow_alerts;
 pub(crate) use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
@@ -80,6 +80,7 @@ mod main_waits;
 mod merge_stall;
 mod run_waits;
 mod shipped;
+pub(crate) mod sleeping;
 pub(crate) use backup::BackupRuns;
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
@@ -211,6 +212,12 @@ pub struct Dispatcher {
     /// For each job log stored from this host, the next line to store and the
     /// byte it starts at.
     log_read: std::cell::RefCell<HashMap<String, (u64, u64)>>,
+    /// Local directories whose completion receipt was successfully recorded.
+    whole_local_logs: std::cell::RefCell<BTreeSet<PathBuf>>,
+    /// Runner directories already known to have a completion receipt.
+    whole_role_logs: std::cell::RefCell<BTreeSet<PathBuf>>,
+    /// The last successful session-event retention sweep.
+    last_session_prune: std::cell::Cell<Option<Duration>>,
     /// Runner I/O never occupies the dispatcher's tick.
     role_logs: std::cell::RefCell<Option<JoinHandle<()>>>,
     /// Last periodic refresh of externally closed and reopened PRs.
@@ -311,6 +318,9 @@ impl Dispatcher {
             saves_failed: BTreeSet::new(),
             last_watch: None,
             log_read: Default::default(),
+            whole_local_logs: Default::default(),
+            whole_role_logs: Default::default(),
+            last_session_prune: Default::default(),
             role_logs: Default::default(),
             last_pr_refresh: None,
             main_reads: std::cell::RefCell::new(HashMap::new()),
@@ -626,6 +636,8 @@ impl Dispatcher {
         if let Err(error) = self.store.fill_states() {
             eprintln!("yardd: rebuilding ticket state: {error}");
         }
+        progress.step("reading which rented hosts rest");
+        sleeping::note_resting(&self.store, &self.config, &self.shared)?;
         progress.step("checking GitHub allowance");
         if let Err(error) = github_usage::alert(&self.store, &self.config.alerts.github) {
             eprintln!("yardd: checking GitHub allowance: {error}");

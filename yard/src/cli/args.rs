@@ -1157,6 +1157,14 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: String,
+        /// The role that answers new untagged threads.
+        #[arg(long, conflicts_with = "no_answers")]
+        #[serde(default)]
+        answers: Option<String>,
+        /// Leave the answering role unset.
+        #[arg(long)]
+        #[serde(default)]
+        no_answers: bool,
         /// The role opening it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
@@ -1173,6 +1181,14 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: Option<String>,
+        /// The role that answers new untagged threads.
+        #[arg(long, conflicts_with = "no_answers")]
+        #[serde(default)]
+        answers: Option<String>,
+        /// Clear the answering role.
+        #[arg(long)]
+        #[serde(default)]
+        no_answers: bool,
         /// The caller, which yardd reads from its token: no option.
         #[arg(skip)]
         #[serde(default)]

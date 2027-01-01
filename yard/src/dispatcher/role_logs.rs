@@ -21,7 +21,7 @@ impl Dispatcher {
         if let Ok(dirs) = std::fs::read_dir(&self.config.jobs.state) {
             for dir in dirs.flatten() {
                 let path = dir.path();
-                if !path.join("runner").is_file() {
+                if !path.join("runner").is_file() || self.whole_role_logs.borrow().contains(&path) {
                     continue;
                 }
                 let key = dir.file_name().to_string_lossy().into_owned();
@@ -30,7 +30,9 @@ impl Dispatcher {
                 }
                 match self.store.session_log_whole(&key) {
                     Ok(false) => due.push((key, path)),
-                    Ok(true) => {}
+                    Ok(true) => {
+                        self.whole_role_logs.borrow_mut().insert(path);
+                    }
                     Err(error) => eprintln!("yardd: checking the session log of {key}: {error}"),
                 }
             }

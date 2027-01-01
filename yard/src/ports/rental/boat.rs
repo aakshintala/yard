@@ -316,6 +316,7 @@ impl Rental for Boat {
         Facts {
             disk_retention_days: Some(14),
             max_deadline_seconds: Some(30 * 24 * 60 * 60),
+            start_charge: 0.0,
             sizes: [
                 ("small", 0.5),
                 ("default", 1.0),

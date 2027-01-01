@@ -22,6 +22,8 @@ struct Data {
     refuse_machine_start: Option<String>,
     lose_stop_answer: bool,
     lose_delete_answer: bool,
+    refuse_deletes: Option<String>,
+    slow_deletes: bool,
     busy: Option<u64>,
     now: Option<u64>,
     up_at_once: bool,
@@ -34,6 +36,8 @@ struct Data {
     commands: Vec<Sent>,
     silent: bool,
     no_price: bool,
+    cost: Option<Result<Option<f64>>>,
+    start_charge: f64,
 }
 /// A command as the rental was sent it, by `run` or `start_command`.
 #[derive(Clone, PartialEq, Eq)]
@@ -94,6 +98,14 @@ impl Fake {
     pub fn lose_next_delete_answer(&self) {
         self.lock().lose_delete_answer = true;
     }
+    /// Refuse every delete for this reason; none stops that.
+    pub fn refuse_deletes(&self, why: Option<&str>) {
+        self.lock().refuse_deletes = why.map(String::from);
+    }
+    /// A deleted machine stays `deleting` until it is removed by hand.
+    pub fn slow_deletes(&self) {
+        self.lock().slow_deletes = true;
+    }
     /// Make the next changing machine operation report a wait without doing it.
     pub fn busy_next(&self, seconds: u64) {
         self.lock().busy = Some(seconds);
@@ -105,6 +117,14 @@ impl Fake {
     /// State no hourly price.
     pub fn hide_price(&self, hidden: bool) {
         self.lock().no_price = hidden;
+    }
+    /// Answer every read of the month's cost so.
+    pub fn set_cost(&self, cost: Result<Option<f64>>) {
+        self.lock().cost = Some(cost);
+    }
+    /// Charge this for every start.
+    pub fn charge_starts(&self, dollars: f64) {
+        self.lock().start_charge = dollars;
     }
     /// Set the test clock and stop machines whose absolute deadlines have passed.
     pub fn set_time(&self, now: u64) {
@@ -333,7 +353,13 @@ impl Rental for Fake {
         if let Some(wait) = d.busy.take() {
             return Err(Failure::Busy(Some(wait)));
         }
-        if d.machines.remove(id).is_none() {
+        if let Some(why) = &d.refuse_deletes {
+            return Err(Failure::Refused(why.clone()));
+        }
+        if d.slow_deletes {
+            let (_, machine) = d.machines.get_mut(id).ok_or(Failure::Gone)?;
+            machine.state = State::Deleting;
+        } else if d.machines.remove(id).is_none() {
             return Err(Failure::Gone);
         }
         if std::mem::take(&mut d.lose_delete_answer) {
@@ -365,7 +391,7 @@ impl Rental for Fake {
     }
     fn cost(&self, id: &str, _: &str, _: &str) -> Result<Option<f64>> {
         self.read(id)?;
-        Ok(Some(0.0))
+        self.lock().cost.clone().unwrap_or(Ok(Some(0.0)))
     }
     fn price(&self, size: &str) -> Result<Option<f64>> {
         self.answers()?;
@@ -394,6 +420,7 @@ impl Rental for Fake {
         Facts {
             disk_retention_days: Some(14),
             max_deadline_seconds: Some(30 * 24 * 60 * 60),
+            start_charge: self.lock().start_charge,
             sizes: [
                 ("small", 0.5),
                 ("default", 1.0),

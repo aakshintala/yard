@@ -5,12 +5,15 @@
 //! wake (`service/machines/pass/idle.rs`) and the dispatcher's wait rows all
 //! read it here, so they cannot disagree.
 
+use super::hosts::connected;
 use super::passes::{merge_wait_stands, stands_down};
+use super::sleeping::{held, may_wake};
 use super::waits;
 use crate::config::{Config, shown_host};
+use crate::service::deploy::HostUpdate;
 use crate::service::{Shared, State, hosts};
-use crate::store::machine_asks::{DELETED, UP};
-use crate::store::{KeepItem, OpenWait, Reason, Store, StoreError, Waiting};
+use crate::store::machine_asks::UP;
+use crate::store::{OpenWait, Reason, Store, StoreError, Waiting};
 use crate::types::TicketId;
 
 /// How much a rented host is needed, least first.
@@ -100,11 +103,19 @@ pub(crate) fn host_need(
     {
         return Ok(Need::Work);
     }
+    // Its worker is refused and stays so: being up gets no ticket further.
+    if shared.helpers.update_of(host) == Some(HostUpdate::Failed) {
+        return Ok(Need::Nothing);
+    }
     let placed = hosts::placed_on(store, host)?;
     // A ready ticket that would be placed there, or a check another ticket's
     // merge runs there.
-    let from_outside =
-        |open: &OpenWait| open.host.as_deref() == Some(host) && !placed.contains(&open.ticket);
+    // One held by the monthly limit gets no more of the machine.
+    let from_outside = |open: &OpenWait| {
+        open.host.as_deref() == Some(host)
+            && !placed.contains(&open.ticket)
+            && open.cause.as_deref() != Some(waits::LIMIT)
+    };
     if store.open_waits()?.iter().any(from_outside) {
         return Ok(Need::Work);
     }
@@ -124,11 +135,14 @@ pub(crate) fn host_need(
 }
 
 /// The first ticket whose recorded wait asks for `host`'s sleeping machine:
-/// its worktree is there, or its merge runs a check there.
+/// its worktree is there, or its merge runs a check there. One held by the
+/// price asks too, since only the wake reads it again.
 pub(crate) fn asks_to_wake(store: &Store, host: &str) -> Result<Option<TicketId>, StoreError> {
     let asks = |open: &OpenWait| {
         open.host.as_deref() == Some(host)
             && (open.reason == Reason::HostWaking.name()
+                || (open.reason == Reason::HostSpend.name()
+                    && open.cause.as_deref() == Some(waits::PRICE))
                 || open.cause.as_deref() == Some(waits::HOST_CHECK))
     };
     Ok(store
@@ -155,13 +169,14 @@ pub(super) fn refused_row(
         _ => return Ok(Some(row)),
     };
     let rented = config.hosts.get(&host).is_some_and(|h| h.rented.is_some());
-    if !rented || store.placed_on(id)?.as_deref() != Some(host.as_str()) {
+    // A ticket placed nowhere is only offered the host once it is up.
+    if !rented || store.placed_on(id)?.is_some_and(|on| on != host) {
         return Ok(Some(row));
     }
     let Some(machine) = store.live_rented_machine(&host)? else {
         return Ok(Some(row));
     };
-    if machine.wanted == UP && shared.workers.get(&host).is_some() {
+    if connected(config, shared, &host) {
         return Ok(Some(row));
     }
     if !store.close_requested()?.contains(&id) {
@@ -175,20 +190,26 @@ pub(super) fn refused_row(
         }
     }
     // Nothing wakes it: the ticket waits on a host that is not there.
-    if machine.wanted == DELETED
-        || machine.leaving_step.is_some()
-        || store.machine_watch(machine.id)?.held
-        || store.open_machine_ask(KeepItem::Deletion, &host)?.is_some()
-    {
+    if !may_wake(store, shared, &machine)? {
         return Ok(Some(row));
     }
-    let cause = match machine.setup_step {
-        Some(_) => "setup",
-        None => waits::STARTING,
+    let repo = store.ticket(id)?.repo;
+    let new = store.placed_on(id)?.is_none().then_some(repo.as_str());
+    if let Some(cause) = held(store, config, shared, &machine, new)? {
+        let wait = Waiting::new(Reason::HostSpend).on(&host).cause(cause);
+        let text = waits::no_money(&host, cause);
+        return Ok(Some(wait.detail(text).holding(row.holds_lane)));
+    }
+    let updating =
+        machine.wanted == UP && shared.helpers.update_of(&host) == Some(HostUpdate::Going);
+    let (cause, why) = match machine.setup_step {
+        Some(_) => ("setup", machine.why.as_str()),
+        None if updating => (waits::UPDATING, "its update helper installs yardd's build"),
+        None => (waits::STARTING, machine.why.as_str()),
     };
     Ok(Some(
         waking(&host, cause)
-            .detail(format!("{}: {}", shown_host(&host), machine.why))
+            .detail(format!("{}: {why}", shown_host(&host)))
             .holding(row.holds_lane),
     ))
 }

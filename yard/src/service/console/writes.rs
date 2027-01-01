@@ -471,6 +471,8 @@ struct Place {
 pub(super) struct Works {
     name: String,
     scope: String,
+    #[serde(default)]
+    answers: Option<String>,
     /// An older console's channel switch, read and ignored.
     #[serde(default, rename = "stream")]
     _stream: Option<bool>,
@@ -487,22 +489,39 @@ struct Edit {
     name: Option<String>,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default, deserialize_with = "present_answer")]
+    answers: Option<Option<String>>,
     #[serde(default, rename = "keeper")]
     _keeper: Option<Value>,
+}
+
+fn present_answer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// `POST /api/works/{slug}`, by `owner` (console-api.md, "Channels"). 404 for
 /// a slug no channel has, 400 `general` for General, 409 for a name another
 /// place shows.
 fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
-    let Edit { name, scope, .. } = parse(body)?;
+    let Edit {
+        name,
+        scope,
+        answers,
+        ..
+    } = parse(body)?;
     if slug == "general" {
         return Err(Refusal::coded(400, "general", "General cannot be edited"));
     }
     if store.find_work(slug)?.is_none() {
         return Err(Refusal::new(404, format!("no channel has slug {slug}")));
     }
-    let edit = WorkEdit { name, scope };
+    let edit = WorkEdit {
+        name,
+        scope,
+        answers,
+    };
     let edited = store.edit_work(slug, &edit, OWNER)?;
     let (text, staying, slug) = (edited.text(), edited.staying, edited.work.slug);
     let value = json!({ "ok": true, "text": text, "slug": slug, "staying": staying });
@@ -1165,18 +1184,26 @@ fn open_write(
             Some(several[0].clone())
         }
     };
-    if let Some(slug) = &work {
-        store
-            .work(slug)
-            .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
-    }
+    let channel = match &work {
+        Some(slug) => Some(
+            store
+                .work(slug)
+                .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?,
+        ),
+        None => None,
+    };
+    let answer = channel
+        .as_ref()
+        .and_then(|channel| channel.answers.as_ref())
+        .filter(|role| store.role_takes_activations(role));
     // With no role named it goes to triage, which triages it (and
     // only it: a Direct note to the same role is not triaged,
     // D-125-1); with a piece of work and a tag, to the first role
     // tagged, so triage is not started.
-    let (addressee, triaged) = match (&to, &work, tags.first()) {
-        (Some(to), _, _) => (to.clone(), false),
-        (None, Some(_), Some(tagged)) => (tagged.clone(), false),
+    let (addressee, triaged) = match (&to, &work, tags.first(), answer) {
+        (Some(to), _, _, _) => (to.clone(), false),
+        (None, Some(_), Some(tagged), _) => (tagged.clone(), false),
+        (None, Some(_), None, Some(role)) => (role.clone(), false),
         _ => (triage.to_string(), true),
     };
     let from = match continues {
@@ -1267,14 +1294,32 @@ fn works_write(
     _roles: &[&str],
     body: &[u8],
 ) -> Result<(Value, Option<i64>), Refusal> {
-    let Works { name, scope, .. } = parse(body)?;
-    let slug = slug_of(&name);
-    let work = store.open_work(&NewWork {
-        slug,
+    let Works {
         name,
         scope,
-        keeper: None,
-        by: OWNER.to_string(),
+        answers,
+        ..
+    } = parse(body)?;
+    let slug = slug_of(&name);
+    let work = store.joined(|| {
+        let work = store.open_work(&NewWork {
+            slug,
+            name,
+            scope,
+            keeper: None,
+            by: OWNER.to_string(),
+        })?;
+        if let Some(role) = answers {
+            store.edit_work(
+                &work.slug,
+                &WorkEdit {
+                    answers: Some(Some(role)),
+                    ..WorkEdit::default()
+                },
+                OWNER,
+            )?;
+        }
+        Ok::<_, StoreError>(work)
     })?;
     let reply = json!({
         "ok": true,

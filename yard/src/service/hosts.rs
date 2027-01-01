@@ -36,7 +36,7 @@ pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, Stor
 /// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
 /// has it: a host check's ticket is placed elsewhere.
 pub(crate) fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
-    let reasons = [Reason::Host.name(), Reason::HostWaking.name()];
+    let reasons = [Reason::Host, Reason::HostWaking, Reason::HostSpend].map(Reason::name);
     let waits = store.open_waits()?.into_iter();
     Ok(waits
         .filter(|wait| {

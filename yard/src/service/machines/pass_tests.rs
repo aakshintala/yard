@@ -9,10 +9,14 @@ use crate::ports::job_runner::supervise::tests::LeasedJob;
 use crate::ports::network::{Device, fake::Fake as FakeNetwork};
 use crate::ports::rental::Limits;
 use crate::ports::rental::fake::Fake;
-use crate::store::testing;
+use crate::store::{Reason, Waiting, testing};
 
 #[path = "idle_tests.rs"]
 mod idle_tests;
+#[path = "leave_tests.rs"]
+mod leave_tests;
+#[path = "spend_tests.rs"]
+mod spend_tests;
 
 const HOST: &str = "rented-1";
 const START: i64 = 1_000 * DAY;
@@ -96,6 +100,8 @@ struct World {
     /// how often it was asked.
     ready: AtomicBool,
     prepares: AtomicI64,
+    /// Whether the worker ends a job it is told to stop.
+    ends_jobs: AtomicBool,
 }
 
 impl World {
@@ -116,6 +122,7 @@ impl World {
             peers: Vec::new(),
             ready: AtomicBool::new(true),
             prepares: AtomicI64::new(0),
+            ends_jobs: AtomicBool::new(false),
         };
         world.new_workers_clock();
         world
@@ -156,7 +163,16 @@ impl World {
             shared: &self.shared,
             rental: &|_| Some(self.fake.clone()),
             network: Some(self.network.clone()),
-            stop_jobs: &|_, _| Ok(()),
+            stop_jobs: &|_, keys| {
+                for key in keys
+                    .iter()
+                    .filter(|_| self.ends_jobs.load(Ordering::SeqCst))
+                {
+                    let ended = (None, Default::default());
+                    self.store.end_job_unfenced(key, "stopped", ended).unwrap();
+                }
+                Ok(())
+            },
             prepare: &|_, _| {
                 self.prepares.fetch_add(1, Ordering::SeqCst);
                 let ready = self.ready.load(Ordering::SeqCst);
@@ -277,6 +293,8 @@ fn each_row_of_the_table_has_its_reading() {
         (false, Ok(State::Failed), false, 0, Reading::Failed),
         (true, Err(&gone), false, 0, Reading::Lost),
         (false, Err(&gone), false, 0, Reading::Lost),
+        (true, Err(&gone), true, 0, Reading::Lost),
+        (false, Err(&gone), true, 0, Reading::Lost),
         (true, Err(&silent), true, 0, Reading::Late),
         (true, Err(&silent), false, 0, Reading::Unknown),
         (false, Err(&silent), false, 0, Reading::Unknown),
@@ -333,8 +351,10 @@ fn a_start_whose_answer_was_not_stored_is_not_sent_again_after_its_deadline() {
             .execute_batch(text)
             .unwrap()
     };
-    sql("CREATE TRIGGER dies BEFORE INSERT ON machine_runs \
-         BEGIN SELECT RAISE(ABORT, 'yardd died'); END");
+    sql(
+        "CREATE TRIGGER dies BEFORE UPDATE OF answer ON machine_ops \
+         BEGIN SELECT RAISE(ABORT, 'yardd died'); END",
+    );
     assert!(world.with(|pass| pass.look(HOST)).is_err());
     sql("DROP TRIGGER dies");
     world.fake.set_state("m-rented-1", State::Up);
@@ -576,50 +596,6 @@ fn a_failed_machine_gets_one_stop_and_one_start_and_then_an_alert() {
     world.after(MINUTE);
     assert_eq!((world.sent("stop"), world.sent("start")), (1, 2));
     assert_eq!(world.alerts(), [hosts::down_key(HOST)]);
-}
-
-/// The disk is lost with the machine, so its tickets park; the host's token
-/// and network device must not outlive it.
-#[test]
-fn a_vanished_machine_leaves_and_alerts() {
-    let (world, worker) = World::up();
-    world.job();
-    let identity = format!("worker:{HOST}");
-    let token = crate::store::NewToken {
-        identity: identity.clone(),
-        hash: "00".into(),
-        scope: serde_json::json!({}),
-        bind_uid: None,
-        ticket: None,
-        claim_gen: None,
-        expires_at: None,
-    };
-    world.store.issue_token(&token, "admin").unwrap();
-    world.network.insert(Device {
-        id: "d-1".into(),
-        name: HOST.into(),
-    });
-    world.shared.workers.remove(&worker);
-    world.fake.remove("m-rented-1");
-    // The person hears of it though the private network can't be asked.
-    world.wait(MINUTE);
-    let offline = |pass: &Pass<'_>| {
-        Pass {
-            network: None,
-            ..*pass
-        }
-        .look(HOST)
-    };
-    world.with(offline).unwrap();
-    assert_eq!(world.alerts(), ["machine rented-1 gone"]);
-    assert!(!world.row().gone);
-    world.after(MINUTE);
-    assert!(world.row().gone);
-    assert_eq!(world.jobs(), 0);
-    assert!(world.network.find(HOST).unwrap().is_empty());
-    assert_eq!(world.alerts(), ["machine rented-1 gone"]);
-    let tokens = world.store.live_tokens().unwrap();
-    assert!(tokens.iter().all(|token| token.identity != identity));
 }
 
 /// A silent service says nothing about a machine whose worker is there; with
@@ -999,7 +975,7 @@ fn a_bounded_call_to_a_silent_worker_ends_at_its_limit() {
     assert!(error.contains("no answer within"), "{error}");
 }
 
-/// `yard status` says why a host sleeps, and never offers to forget it:
+/// `yard status` says why a host sleeps and which ticket wakes it, and never offers to forget it:
 /// forgetting parks its tickets as lost while its disk is safe.
 #[test]
 fn an_asleep_host_shows_its_reason_and_is_not_forgotten() {
@@ -1011,9 +987,20 @@ fn an_asleep_host_shows_its_reason_and_is_not_forgotten() {
     store
         .create_rented_machine(&row(HOST, ASLEEP, "no ticket for 20 minutes"))
         .unwrap();
+    let waits = testing::ticket(&store, "waits", &[]).id;
+    let waking = Waiting::new(Reason::HostWaking).on(HOST).cause("starting");
+    store.start_yardd_run_of("test").unwrap();
+    store.yardd_ticked().unwrap();
+    store.wait_set(waits, &waking).unwrap();
     let shared = Shared::new(1);
-    let (_, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
+    let (json, text) = crate::service::server::status(&config, &clock, &shared).unwrap();
     assert!(text.contains("asleep: no ticket for 20 minutes"), "{text}");
+    let shown = format!("{waits} waits host_waking (starting)");
+    assert!(text.contains(&shown), "{text}");
+    let hosts = json["hosts"].as_array().unwrap();
+    let rented = hosts.iter().find(|host| host["name"] == HOST).unwrap();
+    let row = serde_json::json!({"ticket": waits, "reason": "host_waking", "cause": "starting"});
+    assert_eq!(rented["machine_waiting"], serde_json::json!([row]));
     let error = hosts::forget(&store, &config, &shared, HOST, "admin", 0).unwrap_err();
     assert!(error.to_string().contains("asleep"), "{error}");
 }

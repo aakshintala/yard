@@ -1,0 +1,30 @@
+#!/bin/sh
+# An experimental, separate owner-account Grok chat; not the installed chief.
+set -eu
+case ${1:-} in ''|--boot) ;; *) echo 'usage: grok-chief-trial [--boot]' >&2; exit 2;; esac
+[ "$#" -le 1 ] || exit 2
+: "${HOME:?HOME is required}"
+state=${XDG_STATE_HOME:-$HOME/.local/state}/yard/grok-chief-trial
+umask 077
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -n 9 || { echo 'The Grok trial is already open.' >&2; exit 1; }
+unset XAI_API_KEY
+grok whoami >/dev/null || { echo 'Grok login check failed; trial not started.' >&2; exit 1; }
+first='This is a separate read-only trial. Read only the trial fixtures; do not post, change files, deploy, use SSH or sudo, or act on the real chief. Report what you find and wait.'
+boot='The trial has reopened after a restart. Continue the read-only trial: do not post, change files, deploy, use SSH or sudo, or act on the real chief. Report your status and wait.'
+if [ -s "$state/session" ]; then
+  id=$(cat "$state/session")
+  if [ "${1:-}" = --boot ]; then
+    grok --no-auto-update --permission-mode auto --resume "$id" "$boot" || {
+      echo 'Could not resume the Grok trial; its session id was kept.' >&2; exit 1; }
+  else
+    grok --no-auto-update --permission-mode auto --resume "$id" || {
+      echo 'Could not resume the Grok trial; its session id was kept.' >&2; exit 1; }
+  fi
+else
+  id=$(cat /proc/sys/kernel/random/uuid)
+  printf '%s\n' "$id" >"$state/session"
+  if [ "${1:-}" = --boot ]; then first="$first $boot"; fi
+  grok --no-auto-update --permission-mode auto --session-id "$id" "$first"
+fi
