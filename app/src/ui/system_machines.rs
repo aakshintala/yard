@@ -233,6 +233,25 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
     let stacked = k.text_size(LABEL_W) + k.text_size(WAIT_W) + 16.0 + VALUE_MIN > width - 26.0;
     let worker = worker(h, yard, k).map(|w| line(key.clone(), "Worker", w, 0, false, stacked, k));
     let head = row().w_full().gap(8.0).center_y().flex_wrap();
+    let rental = h.rental.as_ref().map(|r| {
+        let spent = r
+            .spent_usd
+            .map_or_else(|| "Cost not known".to_owned(), |n| format!("${n:.2} spent"));
+        let mut words = format!("{spent} of ${:.2} this month", r.limit_usd);
+        if let Some(date) = &r.disk_kept_until {
+            words.push_str(&format!(" · Disk kept until {date}"));
+        }
+        text(words).font(k.ty.small).color(k.c.text_muted).wrap()
+    });
+    if h.asleep() || h.waking() {
+        let state = if h.asleep() { "asleep" } else { "waking" };
+        return block
+            .child(
+                head.child(name)
+                    .child(text(state).font(k.ty.small).color(k.c.text_muted)),
+            )
+            .children(rental);
+    }
     if !h.connected {
         let since = h
             .since
@@ -243,19 +262,21 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
                 .color(k.c.danger.fg)
                 .wrap(),
         );
-        return block.child(head).children(worker).child(line(
-            key,
-            "Roles",
-            roles::value(h, k),
-            0,
-            false,
-            stacked,
-            k,
-        ));
+        return block
+            .child(head)
+            .children(rental)
+            .children(worker)
+            .child(line(key, "Roles", roles::value(h, k), 0, false, stacked, k));
     }
-    let head = head
-        .child(name)
-        .child(text("connected").font(k.ty.small).color(k.c.text_muted));
+    let head = head.child(name).child(
+        text(if h.rental.is_some() {
+            "up"
+        } else {
+            "connected"
+        })
+        .font(k.ty.small)
+        .color(k.c.text_muted),
+    );
     let dot = |what: &str, used, limit, waiting, unit: &str| {
         dots(format!("{key}-{what}"), used, limit, waiting, unit, k)
     };
@@ -286,7 +307,7 @@ fn block(h: &Host, yard: Option<&str>, width: f32, k: &Kit) -> El {
         ("Disk", gauge(h, true, k), 0),
         ("Memory", gauge(h, false, k), 0),
     ];
-    let mut out = block.child(head);
+    let mut out = block.child(head).children(rental);
     for (i, (words, value, waiting)) in rows.into_iter().enumerate() {
         out = out.child(line(key.clone(), words, value, waiting, i < 3, stacked, k));
     }
@@ -316,8 +337,12 @@ pub(super) fn machines(
         );
     }
     body = body.child(check_times(s, &sys.repo_hosts, k));
-    let n = sys.hosts.len();
-    let on = sys.hosts.iter().filter(|h| h.connected).count();
+    let n = sys.hosts.iter().filter(|h| !h.asleep()).count();
+    let on = sys
+        .hosts
+        .iter()
+        .filter(|h| h.connected && !h.asleep())
+        .count();
     let summary = if on == n {
         format!("{on} connected")
     } else {

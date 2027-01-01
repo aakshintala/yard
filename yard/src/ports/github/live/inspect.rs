@@ -126,6 +126,7 @@ impl RepoInspect for LiveGitHub {
         let what = format!("look up the {} App on {repo}", app.name());
         let answer = self.send_as_app(
             app,
+            Some(repo),
             "GET",
             "/repos/{owner}/{repo}/installation",
             &format!("/repos/{repo}/installation"),
@@ -144,7 +145,7 @@ impl RepoInspect for LiveGitHub {
         }
         let what = format!("read the {} App", app.name());
         let described: Described = self
-            .send_as_app(app, "GET", "/app", "/app", None)?
+            .send_as_app(app, Some(repo), "GET", "/app", "/app", None)?
             .expect_ok(&what)?
             .json(&what)?;
         Ok(AppInstall {

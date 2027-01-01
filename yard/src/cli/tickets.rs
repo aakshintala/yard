@@ -123,6 +123,14 @@ pub(super) fn commitment_command(
             return Output::new(list, text);
         }
         CommitmentCommand::Done { id, text } => {
+            let before = store.commitment(*id)?;
+            if before.closed_by_read() {
+                let text = format!(
+                    "{} was closed already: its role read the helper job",
+                    before.name()
+                );
+                return Output::new(before, text);
+            }
             store.close_commitment(*id, CommitmentState::Done, text.as_deref())?
         }
         CommitmentCommand::Drop { id, why } => {

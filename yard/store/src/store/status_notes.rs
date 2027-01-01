@@ -18,7 +18,7 @@ use rusqlite::{OptionalExtension, params};
 use super::import::GATE_BODY;
 use super::merge_holds::TICKET_MERGE_HOLD;
 use super::parks::{Park, park_headline};
-use super::posts::{OWNER, Post, PostKind, QuestionBody};
+use super::posts::OWNER;
 use super::works::NewWork;
 use super::{Store, StoreError, Subject, SubjectKind};
 use crate::values::ids::{TicketId, Timestamp};
@@ -38,8 +38,6 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 /// Repeats and the cost average look back this far.
 const WEEK_MS: i64 = 7 * DAY_MS;
-/// Bytes of a question's or alert's body in the pack.
-const BODY_MAX: usize = 800;
 /// A first note counts merges and the role's actions this far back.
 const FIRST_LOOKBACK_MS: i64 = WEEK_MS;
 /// Bytes of a park's cause, a hold's reason or a headline in the pack.
@@ -345,24 +343,19 @@ impl Store {
 
     /// Whether `repo` had pipeline activity after the marks `since` (ids, so a
     /// note and activity of one millisecond are told apart): an event of one of
-    /// its tickets that changes the pack ([`PACK_EVENT`]), a gate ticket
-    /// made, or a question or alert to the owner about one of its tickets or
-    /// from its role outside any ticket (D-1181-1, 2).
+    /// its tickets that changes the pack ([`PACK_EVENT`]), or a gate ticket
+    /// made (D-1181-1, 2). A question or alert to the owner is not activity:
+    /// the owner sees it as a card, and it starts no note.
     pub fn status_activity(&self, repo: &str, since: Through) -> Result<bool, StoreError> {
-        let role = self.routing.repo_roles.get(repo);
         let pack_event = PACK_EVENT.replace("{HOLD}", TICKET_MERGE_HOLD);
         Ok(self.conn.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
                                 WHERE t.repo = ?1 AND e.seq > ?2 AND {pack_event})
                      OR EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND body = ?3
-                                AND internal = 1 AND github_issue IS NULL AND id > ?5)
-                     OR EXISTS (SELECT 1 FROM posts p LEFT JOIN tickets t ON t.id = p.ticket
-                                WHERE p.addressee = '{OWNER}' AND p.kind IN ('question', 'alert')
-                                  AND p.id > ?6
-                                  AND (t.repo = ?1 OR (p.ticket IS NULL AND p.sender IS ?4)))"
+                                AND internal = 1 AND github_issue IS NULL AND id > ?4)"
             ),
-            params![repo, since.event, GATE_BODY, role, since.ticket, since.post],
+            params![repo, since.event, GATE_BODY, since.ticket],
             |row| row.get(0),
         )?)
     }
@@ -405,32 +398,11 @@ impl Store {
                 one_line(&park.cause, LINE_MAX)
             ));
         }
-        for (post, ticket) in self.owed_to_owner()? {
-            let ours = match ticket {
-                Some(ticket) => self.in_repo(ticket, repo)?,
-                None => Some(&post.sender) == self.routing.repo_roles.get(repo),
-            };
-            if ours {
-                let about = ticket.map(|t| format!(" on {t}")).unwrap_or_default();
-                owed.push(format!(
-                    "- P-{} {} from {}{about}, open since {}: {}",
-                    post.id,
-                    post.kind.word(),
-                    post.sender,
-                    when(post.at),
-                    post_text(&post)
-                ));
-            }
-        }
         let owed = owed
             .into_iter()
             .map(|text| Line::new(Kind::Owed, text))
             .collect();
-        let mut sections = vec![Section::new(
-            "Owed to the owner (cards and parks)",
-            Why::None,
-            owed,
-        )];
+        let mut sections = vec![Section::new("Owed to the owner (parks)", Why::None, owed)];
 
         let mut holds = Vec::new();
         for (ticket, hold) in self.merge_holds()? {
@@ -545,21 +517,6 @@ impl Store {
         Ok(marks)
     }
 
-    /// What waits on the owner in an open thread (console-api.md, Needs
-    /// you): each unanswered question and unresolved alert, with the ticket it
-    /// or its thread is about.
-    fn owed_to_owner(&self) -> Result<Vec<(Post, Option<TicketId>)>, StoreError> {
-        Ok(self
-            .open_topics(OWNER)?
-            .iter()
-            .flat_map(|topic| {
-                topic
-                    .owed(OWNER)
-                    .map(|post| (post.clone(), post.ticket.or(topic.root.ticket)))
-            })
-            .collect())
-    }
-
     /// Whether `ticket` is one of `repo`'s.
     fn in_repo(&self, ticket: TicketId, repo: &str) -> Result<bool, StoreError> {
         Ok(self.ticket_repo(ticket)?.as_deref() == Some(repo))
@@ -629,37 +586,6 @@ fn park_says(park: &Park) -> String {
     } else {
         format!("{headline}. {}", one_line(cause, LINE_MAX))
     }
-}
-
-/// What a question or alert says, in one line: a question's title, context,
-/// options and recommendation, or an alert's whole body, fitted to
-/// [`BODY_MAX`] bytes. The pack's own cap bounds the whole.
-fn post_text(post: &Post) -> String {
-    let text = match (post.kind, QuestionBody::parse(&post.body)) {
-        (PostKind::Question, Ok(q)) => {
-            let options: Vec<String> = q
-                .options
-                .iter()
-                .map(|o| {
-                    format!(
-                        "{}) {}{}",
-                        o.key,
-                        o.label,
-                        if o.recommended { " (recommended)" } else { "" }
-                    )
-                })
-                .collect();
-            format!(
-                "{} Context: {} Options: {} Recommendation: {}",
-                q.title,
-                q.context.join(" "),
-                options.join("; "),
-                q.recommendation
-            )
-        }
-        _ => post.body.clone(),
-    };
-    one_line(&text, BODY_MAX)
 }
 
 /// `text` on one line, fitted to `max` bytes.

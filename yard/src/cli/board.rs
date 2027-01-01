@@ -133,6 +133,22 @@ pub(super) fn post_command(
         .filter(|name| *name != OWNER || !owner_fyi)
         .cloned()
         .collect();
+    // A reply to a post yardd wrote is read by yardd without a `--fyi`: it is
+    // dropped here, and the output says so (t-3448).
+    let yardd_reply = match reply_to {
+        Some(id)
+            if fyi_roles
+                .iter()
+                .any(|name| name.as_str() == crate::store::YARDD) =>
+        {
+            store.post(*id)?.sender == crate::store::YARDD
+        }
+        _ => false,
+    };
+    let fyi_roles: Vec<String> = fyi_roles
+        .into_iter()
+        .filter(|name| !(yardd_reply && name.as_str() == crate::store::YARDD))
+        .collect();
     // The owner sits where `--to owner` would: after the `--to` names, before
     // the `--ask` ones, since the first name is the addressee.
     let mut named: Vec<String> = to.to_vec();
@@ -279,6 +295,12 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    if yardd_reply {
+        notes.insert(
+            0,
+            "yardd needs no --fyi: it reads a reply to its own post".to_string(),
+        );
+    }
     if plain_reply && let Some(id) = reply_to {
         notes.insert(
             0,

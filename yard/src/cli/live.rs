@@ -163,8 +163,9 @@ pub(crate) fn live_github(
     Ok(LiveGitHub::new(
         github_config(config, base_branch),
         Arc::new(SystemClock),
-        Box::new(move |call| {
-            Store::open(&database, Arc::new(SystemClock))?.record_github_call(call)
+        Box::new(move |call, account| {
+            Store::open(&database, Arc::new(SystemClock))?
+                .record_github_call_for_account(call, account)
         }),
     )
     .with_cache(tokens.clone())

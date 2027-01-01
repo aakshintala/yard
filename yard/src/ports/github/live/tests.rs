@@ -178,7 +178,7 @@ fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> H
     let github = LiveGitHub::new(
         config,
         clock.clone(),
-        Box::new(move |call| logger.record_github_call(call)),
+        Box::new(move |call, account| logger.record_github_call_for_account(call, account)),
     )
     .with_sleep(Box::new(move |wait| sleeps.borrow_mut().push(wait)));
     Harness {

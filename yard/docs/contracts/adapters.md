@@ -47,6 +47,8 @@
   Every request, retries included, goes to the `github_calls` log, tagged with the ticket it was made for (#13).
   Migration `202612261201_github_rate_limit` adds nullable `rate_limit`, `rate_reset` (Unix seconds), `rate_resource` from `x-ratelimit-limit`, `x-ratelimit-reset`, `x-ratelimit-resource`, and `installation_token` (true for installation-token requests, false for App-signed calls, null on old rows and handouts).
   Missing headers stay null; `remaining` continues to keep `x-ratelimit-remaining`.
+  Migration `202612312232_github_call_account` adds nullable `account` to `github_calls`; rows recorded before the migration keep a null account.
+  Calls for a repository, including App-signed requests, `yard gh` and `gh-token` handouts, record its owner as the account; calls for no repository keep null.
 - Git: one writer per clone.
   Prune, fetch, worktree add, push and worktree removal, which write the clone's shared refs or worktree list, each take an exclusive lock on a file under `<clones>/.yard-locks/`, and block rather than fail; a commit or a merge in a lane's worktree writes only that lane's branch and takes no lock (#32).
   The repo must be exactly `owner/name`, so it cannot place a worktree outside the roots (#11).
@@ -171,7 +173,7 @@ The command names the host on stderr (stdout is the id), and `yard job show <id>
   Yardd stores the manifest at `jobs/<key>/outputs/outputs.json` and kept files at `jobs/<key>/outputs/files/<name>`, so the name `outputs.json` is available to helpers; these are removed when older than `output_keep_days`, independent of session-log retention and after restart.
   `fetch` takes exactly one of `file` or `output`; fixed `FILES` and manifest-listed outputs are separate namespaces, so reserved job filenames can be output names.
   Output reads preserve bytes without log truncation.
-  `yard job output <id>` lists kept and skipped entries (a helper still running, with no manifest yet, is refused and names `yard job wait <id>`; an empty manifest says it kept nothing, and an ended helper with no manifest says its outputs are not available: none were kept, or they were removed after `output_keep_days` (t-3268); with `--file`, either is the missing-file error); `yard job output <id> --file <name>` writes a kept file.
+  `yard job output <id>` lists kept and skipped entries (a helper still running, with no manifest yet, is refused and names `yard job wait <id>`; an empty manifest says it kept nothing, and an ended helper with no manifest says its outputs are not available: none were kept, or they were removed after `output_keep_days` (t-3268); with `--file`, either is the missing-file error); an id that is a job but not a helper is refused, and the refusal names the command that reads it: `yard job log <id>` for a check job, `yard session show <job key>` for any other kind (t-3448); `yard job output <id> --file <name>` writes a kept file.
   Authorization is helper-role-wide (later activations allowed), chief/owner caller for caller-owned helpers, or admin.
   No new helper posting or caller execute right.
   See worker.md section 4 and harness.md (Bounded helper output files).

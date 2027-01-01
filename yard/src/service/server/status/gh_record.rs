@@ -72,7 +72,16 @@ fn route(path: &str) -> String {
 
 /// One row per request in `text`, under the caller and, for a role's
 /// activation, its session.
-pub(crate) fn gh_record(store: &Store, caller: &Caller, text: &str) -> Result<Output, CliError> {
+pub(crate) fn gh_record(
+    store: &Store,
+    caller: &Caller,
+    repo: &str,
+    text: &str,
+) -> Result<Output, CliError> {
+    let account = repo
+        .split_once('/')
+        .map(|(owner, _)| owner)
+        .filter(|owner| !owner.is_empty());
     let requests: Vec<GhRequest> = serde_json::from_str(text)?;
     let actor = caller.actor.name();
     let session = match &caller.token {
@@ -93,21 +102,24 @@ pub(crate) fn gh_record(store: &Store, caller: &Caller, text: &str) -> Result<Ou
             _ => Some("core"),
         };
         // `gh`'s trace gives no method, status or rate figures.
-        store.record_github_call(&GithubCall {
-            app: "agents".to_string(),
-            method: "gh".to_string(),
-            route,
-            status: None,
-            remaining: None,
-            rate_limit: None,
-            rate_reset: None,
-            rate_resource: resource.map(String::from),
-            installation_token: Some(true),
-            ticket: None,
-            actor: Some(actor.clone()),
-            outcome: None,
-            caller: Some(part.clone()),
-        })?;
+        store.record_github_call_for_account(
+            &GithubCall {
+                app: "agents".to_string(),
+                method: "gh".to_string(),
+                route,
+                status: None,
+                remaining: None,
+                rate_limit: None,
+                rate_reset: None,
+                rate_resource: resource.map(String::from),
+                installation_token: Some(true),
+                ticket: None,
+                actor: Some(actor.clone()),
+                outcome: None,
+                caller: Some(part.clone()),
+            },
+            account,
+        )?;
     }
     Ok(Output {
         value: serde_json::Value::Null,
@@ -166,14 +178,25 @@ mod tests {
             caller: None,
         };
         let gap = || store.github_gaps().unwrap()[0].unrecorded;
-        store.record_github_call(&own(9)).unwrap();
-        store.record_github_call(&own(7)).unwrap();
+        store
+            .record_github_call_for_account(&own(9), Some("o"))
+            .unwrap();
+        store
+            .record_github_call_for_account(&own(7), Some("o"))
+            .unwrap();
         // Neither of these is charged to the core allowance.
         let free = r#"[{"path":"/rate_limit"},{"path":"/graphql"}]"#;
-        gh_record(&store, &session(7), free).unwrap();
+        gh_record(&store, &session(7), "o/r", free).unwrap();
         assert_eq!(gap(), 1);
         let text = r#"[{"path":"/repos/o/r/contents/ghs_SECRET?t=SECRET"}]"#;
-        gh_record(&store, &session(8), text).unwrap();
+        gh_record(&store, &session(8), "o/r", text).unwrap();
+        let routes = store.github_route_counts().unwrap();
+        assert!(
+            routes
+                .iter()
+                .filter(|r| r.method == "gh")
+                .all(|r| r.account.as_deref() == Some("o"))
+        );
         assert_eq!(gap(), 0);
         let rows = store.github_calls(Timestamp(0)).unwrap();
         let row = &rows[4].1;

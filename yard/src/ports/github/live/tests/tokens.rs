@@ -12,7 +12,7 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     let github = LiveGitHub::new(
         live_config(&stub, key.to_path_buf()),
         clock,
-        Box::new(move |call| logger.record_github_call(call)),
+        Box::new(move |call, account| logger.record_github_call_for_account(call, account)),
     )
     .with_actor("lane:t-1".to_string());
     let permissions = serde_json::json!({ "contents": "read" });
@@ -60,7 +60,7 @@ fn a_scoped_token_is_reused_until_near_expiry_for_the_same_role_repo_and_permiss
         LiveGitHub::new(
             live_config(&stub, h.key.to_path_buf()),
             h.clock.clone(),
-            Box::new(|_| Ok(())),
+            Box::new(|_, _| Ok(())),
         )
         .with_cache(cache.clone())
         .with_actor(actor.to_string())
@@ -88,7 +88,7 @@ fn a_scoped_token_whose_calls_cannot_be_logged_is_withheld() {
     let github = LiveGitHub::new(
         live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
-        Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
+        Box::new(|_, _| Err(StoreError::NoTicket(TicketId(1)))),
     )
     .with_warn(Box::new(|_| {}))
     .with_actor("lane:t-1".to_string());
@@ -104,7 +104,7 @@ fn a_key_that_cannot_be_read_names_the_app_and_not_the_path() {
     let h = harness(&stub, "no-key");
     let missing = crate::testing::temp_path("no-such-key.pem");
     let config = live_config(&stub, missing.clone());
-    let github = LiveGitHub::new(config, h.clock.clone(), Box::new(|_| Ok(())));
+    let github = LiveGitHub::new(config, h.clock.clone(), Box::new(|_, _| Ok(())));
 
     let error = github.fetch_pr(REPO, PrNumber(7)).unwrap_err().to_string();
     assert!(error.contains("agents App"), "{error}");
@@ -195,7 +195,7 @@ fn with_apps(stub: &Stub, key: &KeyFile, one_app: bool) -> LiveGitHub {
     if one_app {
         config.reviewer.app_id = AGENTS_APP;
     }
-    LiveGitHub::new(config, store().1, Box::new(|_| Ok(())))
+    LiveGitHub::new(config, store().1, Box::new(|_, _| Ok(())))
 }
 
 /// The table of identities.md section 5, "Who may be given what".
@@ -376,7 +376,7 @@ fn passes_that_find_the_token_missing_together_make_one() {
     let pass = move |cache: TokenCache| {
         let clock = clock.clone() as Arc<dyn Clock>;
         let config = config_on(&api, key_path.clone());
-        LiveGitHub::new(config, clock, Box::new(|_| Ok(()))).with_cache(cache)
+        LiveGitHub::new(config, clock, Box::new(|_, _| Ok(()))).with_cache(cache)
     };
     let first = pass(cache.clone());
     let second = std::thread::spawn(move || {

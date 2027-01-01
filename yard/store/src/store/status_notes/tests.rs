@@ -1,8 +1,8 @@
 use serde_json::json;
 
 use super::*;
-use crate::store::Activating;
-use crate::store::testing::{execute, store, ticket};
+use crate::store::testing::{execute, new_ticket, store, ticket};
+use crate::store::{Activating, NewTicket};
 use crate::values::clock::fake::FakeClock;
 use crate::values::ids::JobId;
 use crate::values::runner::{JobKind, JobState, Usage};
@@ -176,6 +176,113 @@ fn a_note_is_due_only_after_its_period_and_only_with_pack_activity() {
 }
 
 #[test]
+fn ticketless_role_questions_start_at_most_one_scheduled_note() {
+    let store = two_ticketless_questions();
+    let queued = store.queue_due_status(4).unwrap();
+    assert!(
+        queued.len() <= 1,
+        "expected at most one note, got {}",
+        queued.len()
+    );
+}
+
+/// Flywheel runs four quiet repos, `example/a` to `example/d`, and asks the
+/// owner two questions that are about no ticket.
+fn two_ticketless_questions() -> Store {
+    let (store, _) = activating();
+    let mut routing = crate::store::testing::routing();
+    routing.activating = store.routing.activating.clone();
+    for repo in ["example/a", "example/b", "example/c", "example/d"] {
+        routing
+            .repo_roles
+            .insert(repo.to_string(), ROLE.to_string());
+    }
+    let store = store.with_routing(routing);
+    for title in ["First question?", "Second question?"] {
+        let body = json!({
+            "topic": "widgets", "keep_list": false, "title": title,
+            "context": ["A decision is needed."], "options": [
+                {"key": "A", "label": "Yes", "recommended": true}],
+            "recommendation": "Yes."
+        })
+        .to_string();
+        store
+            .new_post(&crate::store::NewPost {
+                sender: ROLE.to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind: crate::store::PostKind::Question,
+                ticket: None,
+                reply_to: None,
+                body,
+            })
+            .unwrap();
+    }
+    store
+}
+
+#[test]
+fn a_question_or_alert_about_a_ticket_of_the_repo_is_not_activity() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    let question = json!({
+        "topic": "widgets", "keep_list": false, "title": "Ship it?",
+        "context": ["A decision is needed."], "options": [
+            {"key": "A", "label": "Yes", "recommended": true}],
+        "recommendation": "Yes."
+    })
+    .to_string();
+    for (kind, body) in [
+        (crate::store::PostKind::Question, question),
+        (
+            crate::store::PostKind::Alert,
+            "The runner is full.".to_string(),
+        ),
+    ] {
+        store
+            .new_post(&crate::store::NewPost {
+                sender: ROLE.to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind,
+                ticket: Some(id),
+                reply_to: None,
+                body,
+            })
+            .unwrap();
+    }
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+}
+
+#[test]
+fn a_parked_ticket_in_a_quiet_repo_still_makes_its_note_due_beside_ticketless_questions() {
+    let store = two_ticketless_questions();
+    let parked = store
+        .new_ticket(&NewTicket {
+            repo: "example/a".to_string(),
+            ..new_ticket("Fix the socket path", &[])
+        })
+        .unwrap()
+        .id;
+    park(&store, parked);
+    let [first] = due(&store).try_into().unwrap();
+    assert_eq!(store.activation(first).unwrap().role, ROLE);
+    assert_eq!(store.status_note(1).unwrap().repo, "example/a");
+}
+
+#[test]
+fn ticketless_questions_start_no_note_and_stay_out_of_the_pack() {
+    let store = two_ticketless_questions();
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+    let note = StatusNote {
+        id: 0,
+        repo: "example/a".to_string(),
+        role: ROLE.to_string(),
+        by: "yardd".to_string(),
+        at: Timestamp(0),
+    };
+    assert!(!store.status_facts(&note).unwrap().contains("question?"));
+}
+
+#[test]
 fn a_merge_hold_counts_as_activity() {
     let (store, clock) = activating();
     let since = Through::default();
@@ -329,12 +436,14 @@ fn the_pack_keeps_every_item_and_a_questions_body() {
     let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
     assert_eq!(pack.matches("Stuck ").count(), 12, "{pack}");
     assert!(!pack.contains("and 2 more"), "{pack}");
+    // A question to the owner is a card, not news: the pack leaves it out.
     for said in [
+        "Approve the change?",
         "The release freezes on Friday.",
         "Ship it",
         "Approve before Friday.",
     ] {
-        assert!(pack.contains(said), "{said}\n{pack}");
+        assert!(!pack.contains(said), "{said}\n{pack}");
     }
 }
 

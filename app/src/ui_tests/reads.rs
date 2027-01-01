@@ -40,11 +40,11 @@ fn a_pull_past_the_top_reads_again() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
-    // The pack's read is its own, and may land on either side of the pull.
+    // System prefetch and the pack's read are independent of the pull.
     let home_reads = || {
         fake.asked()
             .iter()
-            .filter(|url| !url.ends_with("/api/skills"))
+            .filter(|url| !url.ends_with("/api/system") && !url.ends_with("/api/skills"))
             .count()
     };
     let before = home_reads();

@@ -16,7 +16,7 @@ A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex
 
 ## Questions to the owner
 
-Ask in the thread the question is about: `--reply-to <id> --seen <id>`. Leave it out only when the subject has no thread. Each question there waits and is answered by itself.
+Ask in the thread the question is about: `--reply-to <id> --seen <id>`. Leave it out only when the subject has no thread. Each question there waits and is answered by itself. A question is a card the owner answers: it starts no status note, and the status note does not repeat it. After asking, post nothing that only says the question was sent or asks the owner to answer it, and `yard outside ask` is covered by the same rule; put what the owner needs to know in the question's context.
 
 One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it: what it gains and what it costs, and `recommendation` with why. `keep_list` is true for matters kept for the owner: a yes to any other post approves none.
 

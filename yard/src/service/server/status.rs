@@ -68,21 +68,26 @@ pub(super) fn record_gh_token(
     outcome: &str,
 ) -> Result<(), CliError> {
     let store = Store::open_configured(config, Arc::new(crate::ports::clock::SystemClock))?;
-    store.record_github_call(&crate::store::GithubCall {
-        app: "agents".to_string(),
-        method: "gh-token".to_string(),
-        route: repo.to_string(),
-        status: None,
-        remaining: None,
-        rate_limit: None,
-        rate_reset: None,
-        rate_resource: None,
-        installation_token: None,
-        ticket: None,
-        actor: Some(actor.name()),
-        outcome: Some(outcome.to_string()),
-        caller: None,
-    })?;
+    store.record_github_call_for_account(
+        &crate::store::GithubCall {
+            app: "agents".to_string(),
+            method: "gh-token".to_string(),
+            route: repo.to_string(),
+            status: None,
+            remaining: None,
+            rate_limit: None,
+            rate_reset: None,
+            rate_resource: None,
+            installation_token: None,
+            ticket: None,
+            actor: Some(actor.name()),
+            outcome: Some(outcome.to_string()),
+            caller: None,
+        },
+        repo.split_once('/')
+            .map(|(owner, _)| owner)
+            .filter(|owner| !owner.is_empty()),
+    )?;
     Ok(())
 }
 

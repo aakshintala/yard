@@ -10,7 +10,7 @@ pub(super) fn window<'a>(t: &Thread, posts: &'a [Post]) -> &'a [Post] {
 
 /// What the posts' viewport holds, as a number: it changes with the window and when the read
 /// lands, so a place reported for older content is told from one for this.
-pub(super) fn drawn(t: &Thread) -> u64 {
+pub(in crate::ui) fn drawn(t: &Thread) -> u64 {
     match &t.read {
         Read::Ready(thread) => {
             let (from, to) = bounds(t.first, t.last, &thread.posts);

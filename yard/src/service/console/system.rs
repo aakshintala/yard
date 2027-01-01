@@ -3,6 +3,46 @@
 
 use super::*;
 use crate::StoreConfig;
+use crate::ports::rental::Rental;
+
+/// Additive rental facts, computed from stored records without contacting the provider.
+fn rental_details(
+    store: &Store,
+    config: &crate::config::Config,
+    machine: &crate::store::machines::RentedMachine,
+    connected: bool,
+    now: i64,
+) -> Result<Value, crate::store::StoreError> {
+    if !matches!(machine.wanted.as_str(), "asleep" | "up") {
+        return Ok(Value::Null);
+    }
+    let watch = store.machine_watch(machine.id)?;
+    let money = super::super::machines::cost::Money::of(store, config, machine, &watch, now)?;
+    let state = if !connected && watch.down_since.is_some() {
+        "down"
+    } else if machine.wanted == "asleep" {
+        "asleep"
+    } else if connected {
+        "up"
+    } else {
+        "waking"
+    };
+    let disk = watch.stopped_at.and_then(|at| {
+        let days = super::super::rental_for(config, &machine.service)?
+            .facts()
+            .disk_retention_days?;
+        let days = i64::try_from(days).ok()?;
+        Some(crate::store::machines::utc_date(
+            at.saturating_add(days.saturating_mul(86_400_000)),
+        ))
+    });
+    Ok(json!({
+        "state": state,
+        "spent_usd": if machine.hourly_price > 0.0 || machine.monthly_limit > 0.0 { Some(money.spent()) } else { None },
+        "limit_usd": money.limit,
+        "disk_kept_until": disk,
+    }))
+}
 
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
 /// each answer was recorded.
@@ -68,6 +108,7 @@ impl Console {
         let open = store.open_conditions()?;
         timing::mark("settings and waits");
         let mut hosts = Vec::new();
+        let rented = store.live_rented_machines()?;
         let mut running = Vec::new();
         // Each host's build slots and slot directories, for `repo_hosts`.
         let mut host_builds = std::collections::BTreeMap::new();
@@ -84,7 +125,13 @@ impl Console {
                 super::super::slot::slot_dirs(&config, &self.shared, name),
             );
             let guards = slots.gauges_json();
-            let connected = crate::dispatcher::connected(&config, &self.shared, name);
+            // Placement eligibility is gated by READY, but the console reports the
+            // worker's actual connection even while renting is switched off.
+            let connected = if rented.iter().any(|machine| machine.host == *name) {
+                !config.remote(name) || workers.get(name).is_some()
+            } else {
+                crate::dispatcher::connected(&config, &self.shared, name)
+            };
             // A host inside yardd is connected while yardd runs and runs
             // yardd's own version; a worker's is what it last sent.
             let (since, worker) = match config.remote(name) {
@@ -160,6 +207,10 @@ impl Console {
                 "past": guards["past"],
                 "cpu_pressure": cpu_pressure,
                 "connected": connected,
+                "rental": match rented.iter().find(|machine| machine.host == *name) {
+                    Some(machine) => rental_details(&store, &config, machine, connected, self.clock.now().0)?,
+                    None => Value::Null,
+                },
                 "role_hold": store.role_host_hold(name)?,
                 "role_members": store.role_machine_members(name)?,
                 "last_seen": workers.last_ack(name),
