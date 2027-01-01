@@ -1348,6 +1348,24 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&record).unwrap(), first);
     }
 
+    #[test]
+    fn failed_check_keeps_same_tree_warm() {
+        let root = crate::testing::TempDir::new("supervise", "failed-tree-warm");
+        let (tree, target) = (root.join("tree"), root.join("target"));
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("f.txt"), "a\n").unwrap();
+        assert!(crate::testing::command(crate::testing::git())
+            .args(["init", "-q"])
+            .current_dir(&tree)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(check_in(&root.join("pass"), &tree, &target, "true"), "0");
+        assert_eq!(check_in(&root.join("fail"), &tree, &target, "exit 3"), "exit 3");
+        assert!(target.join(super::super::build_tree::RECORD).exists(),
+            "an ordinary failed command should leave the same tree reusable");
+    }
+
     /// Two checkouts whose one workspace crate differs, the second's source
     /// older than the first's build, checked in turn into one target
     /// directory through `run_into`: each links its own source.
