@@ -565,6 +565,61 @@ fn page_of(part: serde_json::Value) -> String {
 }
 
 #[test]
+fn money_rounding_and_total_precision_match_what_search_and_filters_show() {
+    let table = |rows| {
+        page_of(serde_json::json!({
+            "type": "table", "id": "costs", "columns": [
+                {"id": "name", "title": "Name"},
+                {"id": "cost", "title": "Cost", "kind": "number", "format": "money"}
+            ], "search": true, "filters": ["cost"], "totals": ["cost"], "rows": rows
+        }))
+    };
+    let mut rt = drawn(
+        &table(serde_json::json!([["a", 60], ["b", 60]])),
+        MAC,
+        false,
+    );
+    assert!(has(&rt, "$60"), "{}", texts(&rt));
+    tap(&mut rt, "page.0.filter.cost");
+    tap(&mut rt, "page.0.choice.cost=$60");
+    assert!(
+        has(&rt, "a") && has(&rt, "b") && !has(&rt, "No rows"),
+        "{}",
+        texts(&rt)
+    );
+
+    let mut rt = drawn(
+        &table(serde_json::json!([["a", 60.5], ["b", 60.5]])),
+        MAC,
+        false,
+    );
+    assert!(has(&rt, "$61"), "{}", texts(&rt));
+    type_into(&mut rt, "page.0.search", "$61");
+    assert!(
+        has(&rt, "a") && has(&rt, "b") && !has(&rt, "No rows"),
+        "{}",
+        texts(&rt)
+    );
+
+    let rt = drawn(
+        &table(serde_json::json!([
+            ["large", 100],
+            ["half", 0.5],
+            ["negative half", -0.5],
+            ["tiny", 0.1]
+        ])),
+        MAC,
+        false,
+    );
+    assert!(
+        has(&rt, "$1") && has(&rt, "-$1") && has(&rt, "<$1"),
+        "{}",
+        texts(&rt)
+    );
+    assert!(!has(&rt, "$0") && !has(&rt, "-$0"), "{}", texts(&rt));
+}
+
+#[test]
 fn a_large_table_searches_filters_sorts_groups_and_totals_drawing_only_rows_in_view() {
     let mut rt = drawn(&page_of(runs(0.0)), PHONE, false);
     assert!(has(&rt, "run-0") && has(&rt, "grok"));

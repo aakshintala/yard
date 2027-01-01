@@ -257,25 +257,31 @@ where
                     })
                     .collect();
                 values.iter().any(|n| n.abs() >= 100.0)
+                    || (totals.contains(&c.id) && values.iter().sum::<f64>().abs() >= 100.0)
             })
             .collect();
         let group = group
             .as_ref()
             .and_then(|g| columns.iter().position(|c| c.id == *g));
-        let preliminary = lines(columns, rows, ui, group, totals, self.zone, &whole);
-        for (i, column) in columns.iter().enumerate() {
-            if matches!(column.format, Some(Format::Money)) && totals.contains(&column.id) {
-                let sum: f64 = preliminary
-                    .iter()
-                    .filter_map(|line| match line {
-                        Line::Row(index, _) => match cell(&rows[*index], columns, i) {
-                            Some(Cell::Number(n)) => Some(*n),
+        // A filtered subtotal can cross the threshold even when the unfiltered total
+        // does not. Consider matches in both precisions before choosing one, so the
+        // choice cannot erase the matches that caused it.
+        for precision in [whole.clone(), vec![true; columns.len()]] {
+            let matched = lines(columns, rows, ui, group, totals, self.zone, &precision);
+            for (i, column) in columns.iter().enumerate() {
+                if matches!(column.format, Some(Format::Money)) && totals.contains(&column.id) {
+                    let sum: f64 = matched
+                        .iter()
+                        .filter_map(|line| match line {
+                            Line::Row(index, _) => match cell(&rows[*index], columns, i) {
+                                Some(Cell::Number(n)) => Some(*n),
+                                _ => None,
+                            },
                             _ => None,
-                        },
-                        _ => None,
-                    })
-                    .sum();
-                whole[i] |= sum.abs() >= 100.0;
+                        })
+                        .sum();
+                    whole[i] |= sum.abs() >= 100.0;
+                }
             }
         }
         for id in filters.iter().flatten() {

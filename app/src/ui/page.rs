@@ -699,7 +699,7 @@ fn figure_with_money(n: f64, format: Option<Format>, zone: Zone, whole: bool) ->
                 format!("{sign}<$1")
             } else {
                 let amount = if whole {
-                    format!("{:.0}", n.abs())
+                    format!("{:.0}", n.abs().round())
                 } else {
                     format!("{:.2}", n.abs())
                 };
