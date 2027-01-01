@@ -444,6 +444,17 @@ fn record(
     )
 }
 
+/// The number in a `--version` line: the line's first word, or its second
+/// when the first is the tool's own name (`fiber 1.2.0 (5cfc3f3)`).
+fn version_number<'a>(version: &'a str, tool: &str) -> &'a str {
+    let mut words = version.split_whitespace();
+    match words.next() {
+        Some(first) if first == tool => words.next().unwrap_or(""),
+        Some(first) => first,
+        None => "",
+    }
+}
+
 /// Apply a completed check's report to its place, where `roles` use the tool. Callers must first verify
 /// that the version checked is still installed on that place.
 fn record_report(
@@ -461,8 +472,11 @@ fn record_report(
     };
     // A report of another tool or version says nothing of this one. A run
     // that reached no session reports no version, and passes nothing.
-    let same =
-        |said: &String| version == said || version.split_whitespace().next() == Some(said.as_str());
+    let same = |said: &String| {
+        version == said
+            || version.split_whitespace().next() == Some(said.as_str())
+            || version_number(version, tool) == said.as_str()
+    };
     let ran = report.version.as_ref();
     let other = report.driver != tool || ran.is_some_and(|said| !same(said));
     if other || (report.result == "passed" && ran.is_none()) {
