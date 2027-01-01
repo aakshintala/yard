@@ -305,15 +305,20 @@ pub(crate) struct OwnerThreads {
     pub(crate) start: String,
     pub(crate) haiku: Option<Step>,
     pub(crate) sonnet: Option<Step>,
+    pub(crate) opus: Option<Step>,
     /// Cache lifetime for covered owner threads, independent of wake cache.
     pub(crate) prompt_cache: Option<String>,
 }
 
 impl OwnerThreads {
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&'static str, &Step)> {
-        [("haiku", &self.haiku), ("sonnet", &self.sonnet)]
-            .into_iter()
-            .filter_map(|(key, step)| step.as_ref().map(|step| (key, step)))
+        [
+            ("haiku", &self.haiku),
+            ("sonnet", &self.sonnet),
+            ("opus", &self.opus),
+        ]
+        .into_iter()
+        .filter_map(|(key, step)| step.as_ref().map(|step| (key, step)))
     }
 }
 
@@ -589,7 +594,22 @@ impl Role {
                     "[roles.{name}] owner_threads.prompt_cache is {value:?}: it is \"5m\" or \"1h\""
                 ));
             }
-            if owner.start != "opus" && !owner.entries().any(|(key, _)| key == owner.start) {
+            if owner.opus.is_some()
+                && self.model.as_ref().is_some_and(|step| {
+                    Tier::ALL
+                        .iter()
+                        .flat_map(|tier| step.get(*tier))
+                        .any(|model| model.model.starts_with("claude-"))
+                })
+            {
+                return Err(format!(
+                    "[roles.{name}] owner_threads.opus is not allowed when model is Claude"
+                ));
+            }
+            if owner.start != "opus"
+                && owner.start != "model"
+                && !owner.entries().any(|(key, _)| key == owner.start)
+            {
                 return Err(format!(
                     "[roles.{name}] owner_threads.start {:?} has no entry",
                     owner.start

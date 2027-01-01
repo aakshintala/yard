@@ -99,7 +99,7 @@ The owner can give an owner thread a model pick and an effort pick through the c
 The rules below are those of a thread on `auto`; "The owner's pick", after them, says what a pick changes.
 
 - A thread new to the role takes the entry `start` names, and its session holds the key `owner.<entry>`.
-  `start = "opus"` is `model`.
+  `start = "model"` is the role's `model`; `start = "opus"` is its `opus` entry when set, otherwise `model` for compatibility.
 - A thread that already had a session of the role before the setting was turned on keeps that session and `model`.
   A Direct message from before threads had sessions of their own has none, so it is new when the owner next replies.
 - The owner's posts do not move a thread up by themselves, whether they wake it or arrive mid-run: rules 2 and 3 above do not apply.
@@ -139,10 +139,11 @@ A stopped run moves nothing and starts nothing.
 A pick is for one owner thread and governs each role in it that has `owner_threads`; a role without the setting ignores it.
 
 - A model pick of `haiku`, `sonnet` or `opus` decides the model of every run of the thread's session, the owner's answer or decision included.
-  `opus` is `model`, and so is a pick the role has no entry for.
+  `opus` is the `opus` entry when set, otherwise `model`, as is any pick the role has no entry for.
 - A picked thread does not move.
   No sign of trouble moves it, a post that needs `model` is sent as any other, and `yard activation hand-up` is refused with a line saying the owner picked this model.
   A run on a picked cheaper model is told, in place of the cheaper run's notes, to answer what it can and say in its reply that the rest needs Opus, and to make no major decision and ask no keep-list question (`briefs/picked-model-run.md`).
+  A picked `opus` entry is not given those restrictions, but hand-up is still refused.
 - Back on `auto`, a thread that has run on `model`, or has moved, stays on it.
   Any other goes on from the entry `start` names.
 - An effort pick of `low`, `medium` or `high` replaces the effort of whichever entry the run takes, and stays through a move up; an entry with no `effort` takes none.

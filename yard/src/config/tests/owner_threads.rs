@@ -53,6 +53,27 @@ fn owner_threads_accept_model_steps_and_check_every_tier() {
 }
 
 #[test]
+fn opus_entry_and_model_start_load_for_fiber_but_not_claude() {
+    let entry = "\n[roles.surveyor.owner_threads]\nstart = \"model\"\nopus = { model = \"claude-opus\", family = \"anthropic\" }\n";
+    let base = testing::full("yard.db");
+    let fiber = base.replacen(
+        "[roles.surveyor]",
+        "[roles.surveyor]\nmodel = { model = \"fiber/codex/test\", family = \"openai\" }",
+        1,
+    ) + entry;
+    Config::parse(&fiber, Path::new("")).unwrap();
+    let claude = base.replacen(
+        "[roles.surveyor]",
+        "[roles.surveyor]\nmodel = { model = \"claude-opus\", family = \"anthropic\" }",
+        1,
+    ) + entry;
+    let error = Config::parse(&claude, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("owner_threads.opus"), "{error}");
+}
+
+#[test]
 fn owner_threads_refuse_invalid_configurations() {
     for entry in [
         "",
@@ -60,7 +81,7 @@ fn owner_threads_refuse_invalid_configurations() {
         "start = \"sonnet\"\nhaiku = { model = \"claude-haiku\", family = \"anthropic\" }",
         "start = \"opus\"\nprompt_cache = \"10m\"",
         "start = \"other\"",
-        "start = \"opus\"\nopus = { model = \"claude-opus\", family = \"anthropic\" }",
+        "start = \"opus\"\nopus = { model = \"fiber/other\", family = \"anthropic\" }",
         "start = \"opus\"\nunknown = { model = \"claude-haiku\", family = \"anthropic\" }",
         "start = \"haiku\"\nhaiku = { model = \"model-a\", family = \"family-a\" }",
         "start = \"haiku\"\nhaiku = { model = \"claude-haiku\" }",
