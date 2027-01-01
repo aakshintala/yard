@@ -4,6 +4,8 @@ Settings holds what is administration: passkeys, backups, recorded answers, sett
 From 900px it is reached from the gear at the foot of the left column; under 900px from a gear at the top right of home, named "Settings".
 The route is `#settings`.
 The app's menu holds "Settings…" on Command-comma (app.md).
+The web Settings page at `/settings` offers Skills: the grouped targets, counts, sizes, search, read-only skill text, immediate signed saves and failure rollback follow app.md, Skills.
+It reads the collection on opening and after a save, and signs in with the owner's passkey when needed.
 
 In the app each row but "Theme" and "Text size" opens a screen of its own.
 Models and Limits and timeouts show each operating setting as a row: a setting whose `input` is `int`, `bytes`, `model`, or `role` without `many` is edited on that row (see "Changing an operating setting"), and every other setting's row opens a screen of its own.

@@ -1,6 +1,7 @@
 ## The page's end
 
-The console page is deleted; the sections on screens stay as the layout the app follows.
+The former full console page is deleted; the sections on screens stay as the layout the app follows.
+A small web Settings page at `/settings` offers Skills using the same API and signed writes as the app.
 
 Three break-glass pages stay, served by `yardd` from plain HTML with no framework.
 Each is for when the app cannot be used, the action cannot wait, and a phone has no other way to do it:
@@ -11,7 +12,7 @@ Each is for when the app cannot be used, the action cannot wait, and a phone has
 | `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), then the outage line under it when `GET /api/status` gives an `outage` (read on load and once a minute; hidden when it is null or the read fails; the line's source is identities.md, "Sleep and restarts"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser for the files it does not draw itself |
 
-`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`.
+`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to Settings, `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`.
 The viewer has no index page, so the address is printed and not linked (D-1128-3).
 It needs no session, as the pages it names sign in for themselves.
 A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis.

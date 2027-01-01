@@ -286,6 +286,8 @@ impl Fixture {
             Route::Reports => "/api/reports?range=week".into(),
             Route::Search => "/api/search?q=zebra".into(),
             Route::Home
+            | Route::WebSettings
+            | Route::WebSettingsScript
             | Route::Association
             | Route::Enrol
             | Route::EnrolScript
