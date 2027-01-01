@@ -86,6 +86,7 @@ case "$prompt" in
   *"I am helper-kept"*) name=helper-kept;;
   *) name=session;;
 esac
+env > "$at/env-$name"
 while [ -d "$at" ] && [ ! -e "$at/stop-$name" ]; do
   if [ -e "$at/post-$name" ]; then
     said=$(cat "$at/post-$name"); rm "$at/post-$name"
@@ -472,6 +473,14 @@ impl Yardd {
 #[test]
 fn a_placed_role_starts_once_there_and_its_relay_returns_after_a_restart() {
     let mut placed = placed();
+    let kept = placed.account.role.as_ref().unwrap();
+    let kept = kept.target.as_ref().unwrap().home.join(".config/yard");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join("harness.env"),
+        "OTHER_NAME=other\nCLAUDE_CODE_OAUTH_TOKEN=first-made-up\nYARD_CLAUDE_SIGN_IN_MADE=2027-01-01\n",
+    )
+    .unwrap();
     let yardd = placed.yardd();
     yardd.place();
     yardd.tick(&placed.config);
@@ -487,6 +496,11 @@ fn a_placed_role_starts_once_there_and_its_relay_returns_after_a_restart() {
     );
     assert_eq!((&route.runner, &route.key), (&placed.runner, &key));
     placed.reaches_yardd("session");
+    // The session has the account's kept sign-in and nothing else of its file.
+    let env = std::fs::read_to_string(placed.dir.join("env-session")).unwrap();
+    let has = |name: &str| env.lines().any(|line| line.starts_with(name));
+    assert!(has("CLAUDE_CODE_OAUTH_TOKEN=first-made-up"));
+    assert!(!has("OTHER_NAME=") && !has("YARD_CLAUDE_SIGN_IN_MADE="));
     let answer = yardd.status(&route, uid() + 1, &token);
     assert!(matches!(&answer, Response::Error(e) if e.to_string() == "unauthorized"));
 

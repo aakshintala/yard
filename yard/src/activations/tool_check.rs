@@ -192,6 +192,19 @@ fn known(store: &Store, kept: ToolCheck, version: &str) -> Known {
     Known { failed, tried, due }
 }
 
+/// Tell the chief of each machine whose roles' shared sign-in is nearly a year
+/// old, whether or not a role is due to start there.
+pub(super) fn old_sign_ins(store: &Store, config: &Config) -> Result<(), StoreError> {
+    let chief = config.chief().unwrap_or(&config.tickets.unknown_filer);
+    for host in config.hosts.keys() {
+        let used = |role: &&str| config.role(role).machines.contains_key(host);
+        if config.role_names().iter().any(used) {
+            store.warn_of_old_sign_in(host, chief)?;
+        }
+    }
+    Ok(())
+}
+
 /// Why `target` does not let `role` run `tool`. Its pass is the one kept for
 /// that machine, account and policy revision: a pass held anywhere else counts
 /// for nothing. When a check of the version is due, `ask` asks the runner
@@ -214,6 +227,9 @@ fn target_holds(
         report,
     } = target;
     let place = format!("for account {account} on {host}");
+    if let Some(made) = &report.sign_in_made {
+        store.saw_machine_sign_in(host, made)?;
+    }
     if !report.found {
         return Ok(Some(Hold::new(
             format!("tool-missing:{tool}"),

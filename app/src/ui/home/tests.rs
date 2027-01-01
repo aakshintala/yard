@@ -9,6 +9,58 @@ use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, until};
 
 #[test]
+fn home_polling_does_not_interrupt_an_address_check() {
+    use crate::ui_tests::{field_settled, tap, type_address};
+
+    for event in 0..3 {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| find(st).unwrap().read = Read::Failed);
+        rt.frame(1.0 / 60.0);
+        tap(&mut rt, "change-address");
+        rt.update(move |st, _| match event {
+            0 => {
+                tick(st);
+            }
+            1 => foreground(st),
+            _ => {
+                tick_nav(st);
+            }
+        });
+        tap(&mut rt, "back");
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        assert!(
+            has(&rt, "change-address"),
+            "failed Home stays visible after Back"
+        );
+        tap(&mut rt, "change-address");
+        type_address(&mut rt, "other.example.ts.net");
+        fake.hold_reads("/api/nav");
+        tap(&mut rt, "connect");
+        assert!(crate::ui_tests::texts(&rt).contains(&"Connecting".to_owned()));
+        rt.update(move |st, _| match event {
+            0 => {
+                tick(st);
+            }
+            1 => foreground(st),
+            _ => {
+                tick_nav(st);
+            }
+        });
+        fake.release_reads();
+        until(&mut rt, field_settled);
+        assert_eq!(
+            read(&mut rt, State::kept).as_deref(),
+            Some("https://other.example.ts.net")
+        );
+        assert!(has(&rt, "home"));
+    }
+}
+
+#[test]
 fn direct_row_shows_unread_count_when_nothing_needs_the_owner() {
     let mut rt = opened(kept(KEPT), MAC);
     rt.update(|st, _| {

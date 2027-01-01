@@ -527,7 +527,15 @@ impl Runner {
                 program,
                 models,
             } => {
-                let report = tool::probe(&harness, &program, &self.config.path, &models);
+                // One that cannot be read shows as a tool not signed in.
+                let sign_in = self.sign_in().ok().flatten();
+                let report = tool::probe(
+                    &harness,
+                    &program,
+                    &self.config.path,
+                    &models,
+                    sign_in.as_ref(),
+                );
                 let answer = serde_json::to_value(report)
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string()));
@@ -746,6 +754,17 @@ impl Runner {
         .with_tokens(self.tokens.clone())
         .with_base_runs(self.base_runs.clone())
         .with_output_roots(self.output_roots.clone())
+        .with_sign_in(self.sign_in().ok().flatten().map(|kept| kept.token))
+    }
+
+    /// The Claude sign-in of the target account this runner serves, as its
+    /// file says now; `None` for any other runner.
+    fn sign_in(&self) -> Result<Option<role::SignIn>, String> {
+        let role = self.config.role.as_ref();
+        match role.and_then(|role| role.target.as_ref()) {
+            Some(target) => role::SignIn::read(&target.home),
+            None => Ok(None),
+        }
     }
 
     /// `order` with this host's `check_env` appended after the repo's, so
@@ -1095,6 +1114,7 @@ impl Runner {
                 .with_tokens(self.tokens.clone())
                 .with_base_runs(self.base_runs.clone())
                 .with_output_roots(self.output_roots.clone())
+                .with_sign_in(self.sign_in().map_err(failed)?.map(|kept| kept.token))
                 .launch(key, &order)?;
             if held.is_some() {
                 self.unhold(key)?;

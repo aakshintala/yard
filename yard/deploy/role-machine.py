@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Add a role to a worker machine, or check or remove one there, from yardd's own machine.
+"""Add a role to a worker machine, sign its roles in to Claude, or check or remove one, from yardd's own machine.
 
   deploy/role-machine.py add <host> --role <name> [--role <name>] [--confirm]
+  deploy/role-machine.py sign-in <host>
   deploy/role-machine.py check <host> [--role <name>]
   deploy/role-machine.py remove <host> --role <name> [--delete-files] [--confirm]
 
@@ -11,7 +12,12 @@ provision-role.py, which still does the account work there.
 
 Without --confirm `add` makes every check, prints what it would do and changes
 nothing. After a failure, run the same command again: it goes on from the
-first step not done. It does not place the role there and signs in to nothing.
+first step not done. It does not place the role there. It gives the role the
+Claude sign-in that `sign-in` left on the machine, and signs in to nothing else.
+
+`sign-in` asks, without showing it, for a token made with `claude setup-token`,
+and gives it to every role account on the machine. Each session uses the token
+its account has when it starts. Run it again to replace the token.
 
 `check` changes nothing. It prints a line for each thing a role there needs,
 `ok`, or `FAIL` with how to fix it, and exits 1 when any failed.
@@ -31,6 +37,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+import warnings
 
 DEPLOY = Path(__file__).resolve().parent
 CRATE = DEPLOY.parent
@@ -46,6 +53,8 @@ POLICY, CONFIG = "/etc/yard/role-policy", "/etc/yard/yard.toml"
 # How each tool says whether it is signed in, as `login_status_args` in
 # harness/src/lib.rs has it. The others cannot be asked.
 LOGIN_STATUS = {"claude": ["auth", "status"], "antigravity": ["login", "--status"]}
+# How many days a token of `claude setup-token` works, and how long before the end to say so.
+GOOD_FOR, SAID_BEFORE = 365, 30
 # The program each call starts: it runs the last line it is sent, which carries
 # role-machine-root.py. sudo may take the lines before it.
 BOOT = ("import json,sys;c=json.loads(sys.stdin.read().strip().split(chr(10))[-1]);g={};"
@@ -182,6 +191,11 @@ class Command:
         self.host, self.roles = options.host, list(dict.fromkeys(options.role or []))
         self.config, self.policy, self.remote, self.say = options.config, options.policy, remote, say
         self.problems, self.policies, self.state = [], {}, {}
+        # A command told to the administrator names the places this run was told of.
+        given = (("--ssh", options.ssh, None), ("--policy", options.policy, POLICY),
+                 ("--config", options.config, CONFIG))
+        self.how = "".join(" %s %s" % (name, shlex.quote(v)) for name, v, usual in given if v != usual)
+        self.sign_in_command = "python3 deploy/role-machine.py sign-in %s%s" % (self.host, self.how)
 
     def ask(self, there, op, role=None, files=None, **args):
         answer = self.remote(there, {"op": op, "role": role, "files": files or {}, "args": args})
@@ -390,6 +404,8 @@ class Add(Command):
         for role in self.roles:
             self.step("Preparing %s for role %s" % (self.host, role), "prepare", role)
             mappings[role] = self.step("Setting up the account of role %s" % role, "provision", role)
+            if self.step("Looking for this machine's Claude sign-in", "take_sign_in", role):
+                self.say("Gave role %s the Claude sign-in of %s" % (role, self.host))
             self.step("Starting the runner of role %s" % role, "start", role)
         if self.step("Checking the worker's groups", "restart_worker", self.roles[0]):
             self.say("Restarted the worker on %s" % self.host)
@@ -409,18 +425,13 @@ class Add(Command):
             if found != "signed in":
                 program = self.tools(role)[name][0]
                 self.say("    sign in on %s: (cd / && sudo -u yard-role-%s -H %s login)" % (self.host, role, program))
+                if name == "claude":
+                    self.say("    or sign in every role there at once: " + self.sign_in_command)
         self.say("  Once its tools are signed in, place it: yard role host %s %s" % (role, self.host))
 
 
 class Check(Command):
     """One line for each thing a role on the other machine needs. Nothing is changed."""
-
-    def __init__(self, options, remote, say):
-        super().__init__(options, remote, say)
-        # A repair by `add` is told of the places this run was told of.
-        given = (("--ssh", options.ssh, None), ("--policy", options.policy, POLICY),
-                 ("--config", options.config, CONFIG))
-        self.how = "".join(" %s %s" % (name, shlex.quote(v)) for name, v, usual in given if v != usual)
 
     def result(self, role, what, problem=None, fix=None, note=None):
         """One line: `ok`, or `FAIL` with the repair."""
@@ -452,7 +463,29 @@ class Check(Command):
             raise Stop("no role has an account on %s in yard's configuration; name one with --role" % self.host)
         for role in self.roles or mapped:
             self.role(role)
+        if not self.roles:
+            self.age()
         return not self.failed
+
+    def age(self):
+        """How old the Claude sign-in is that the machine's roles share."""
+        what, problem = "Claude sign-in of %s" % self.host, None
+        try:
+            shared = self.ask(True, "sign_in_age")
+        except Stop as error:
+            return self.result("machine", what, "its age could not be read: %s" % error,
+                               "set that right, then run this again")
+        if shared is None:
+            return self.result("machine", what, note="none is shared; each role there has its own")
+        if shared["made"] is None:
+            return self.result("machine", what, "the shared sign-in names no day", self.sign_in_command)
+        left = GOOD_FOR - shared["days"]
+        note = "made %s, %d days ago" % (shared["made"], shared["days"])
+        if left <= 0:
+            problem = note + "; its year is over"
+        elif left <= SAID_BEFORE:
+            note += "; %d days left, replace it: %s" % (left, self.sign_in_command)
+        self.result("machine", what, problem, self.sign_in_command, note)
 
     def role(self, role):
         file, table = self.owning(role)
@@ -641,7 +674,46 @@ class Check(Command):
                 self.result(role, "tool " + name, found, self.on_host(
                     "install %s in /usr/local/bin, then sign in: %s" % (command[0], login)))
             else:
-                self.result(role, "tool " + name, found, self.on_host(login))
+                every = ", or for every role there: " + self.sign_in_command if name == "claude" else ""
+                self.result(role, "tool " + name, found, self.on_host(login) + every)
+
+
+class SignIn(Command):
+    """One Claude sign-in for every role on the other machine. The token goes
+    from the prompt to that machine on stdin, and nowhere else."""
+
+    def check(self):
+        self.read()
+        if self.host not in self.main.get("hosts", {}):
+            raise Stop("%s is no host in %s" % (self.host, self.config))
+        if self.host == self.main.get("service", {}).get("host"):
+            raise Stop("%s is yardd's own machine; its roles sign in there themselves" % self.host)
+        shared = self.ask(True, "sign_in_age")  # It is reached before the token is asked for.
+        now = ("no Claude sign-in yet" if shared is None else
+               "one that names no day, which this replaces" if shared["made"] is None else
+               "one made %s, which this replaces" % shared["made"])
+        self.say("The roles on %s share %s." % (self.host, now))
+
+    def token(self):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                token = getpass.getpass("Token from `claude setup-token`, not shown: ").strip()
+        except (getpass.GetPassWarning, EOFError):
+            raise Stop("nothing was changed: run this in a terminal, where the token can be hidden") from None
+        if not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token):
+            raise Stop("nothing was changed: that is not a token")
+        return token
+
+    def work(self):
+        done = self.ask(True, "sign_in", token=self.token())
+        for role in done["given"]:
+            self.say("Role %s on %s uses it from its next session." % (role, self.host))
+        if not done["given"] and not done["failed"]:
+            self.say("No role has an account on %s yet; one added later gets it." % self.host)
+        if done["failed"]:
+            raise Stop("these roles did not get it; set that right, then run the same command again:\n"
+                       + "\n".join("- %s: %s" % (role, why) for role, why in done["failed"]))
 
 
 class Remove(Command):
@@ -798,7 +870,9 @@ def main(argv, remote=None, say=print):
     add = commands.add_parser("add", help="add a role to a worker machine")
     check = commands.add_parser("check", help="say what a role on a worker machine lacks; changes nothing")
     remove = commands.add_parser("remove", help="take a role off a worker machine")
-    for each in (add, check, remove):
+    sign_in = commands.add_parser("sign-in", help="give every role on a worker machine one Claude sign-in")
+    sign_in.set_defaults(role=None)
+    for each in (add, check, remove, sign_in):
         each.add_argument("host", help="the machine's name under [hosts] in yard.toml")
         each.add_argument("--ssh", metavar="DESTINATION",
                           help="how your ssh reaches the machine; default: the host's name")
@@ -816,11 +890,14 @@ def main(argv, remote=None, say=print):
     destination = options.ssh or options.host
     if destination.startswith("-"):
         parser.error("an ssh destination does not start with -")
-    command = dict(add=Add, check=Check, remove=Remove)[options.command](options, remote or Remote(destination), say)
+    command = {"add": Add, "check": Check, "remove": Remove, "sign-in": SignIn}[options.command](options, remote or Remote(destination), say)
     try:
         if options.command == "check":
             return 0 if command.check() else 1
         command.check()
+        if options.command == "sign-in":
+            command.work()
+            return 0
         command.plan()
         if not options.confirm:
             say("Nothing was changed. Add --confirm to do this.")

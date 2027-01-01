@@ -46,6 +46,20 @@ impl Renting {
         renting
     }
 
+    fn toolchain(&mut self) {
+        let script = self.dir.join("toolchain.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        self.world
+            .config
+            .hosts
+            .get_mut(HOST)
+            .unwrap()
+            .rented
+            .as_mut()
+            .unwrap()
+            .toolchain = Some(script);
+    }
+
     /// The machine joins the private network when its setup step says so, and
     /// `then` runs before that step's answer comes back.
     fn on_join(&self, then: impl Fn() + Send + 'static) {
@@ -174,6 +188,18 @@ fn open(dir: &std::path::Path, config: &Config) -> Store {
 #[test]
 fn a_machine_is_rented_set_up_used_slept_woken_limited_and_deleted() {
     let mut renting = Renting::new("life");
+    let script = renting.dir.join("toolchain.sh");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    renting
+        .world
+        .config
+        .hosts
+        .get_mut(HOST)
+        .unwrap()
+        .rented
+        .as_mut()
+        .unwrap()
+        .toolchain = Some(script.clone());
 
     // Rent: nothing is made before the yes, and one machine after it.
     renting.rent();
@@ -223,18 +249,29 @@ fn a_machine_is_rented_set_up_used_slept_woken_limited_and_deleted() {
     world.store.end_deploy(deploy.id, "done").unwrap();
     assert_eq!((world.wants().0.as_str(), world.sent("start")), (ASLEEP, 0));
 
-    // A ticket on its disk wakes it, and what a sleep can undo is looked at
-    // again and, being whole, not done again.
+    assert_eq!(renting.acted("toolchain"), 1);
+    // A ticket on its disk wakes it; a changed toolchain is checked and run
+    // before a connecting worker can take work.
+    std::fs::write(&script, "#!/bin/sh\n# changed\nexit 0\n").unwrap();
     let looked = renting.looked_at("network");
+    let final_checks = renting.looked_at("check");
     let ticket = world.asks();
     world.after(MINUTE);
     assert_eq!(world.wants(), (UP.into(), format!("{ticket} needs it")));
     assert_eq!(world.sent("start"), 1);
+    assert!(world.shared.rests(HOST));
     world.after(MINUTE);
     assert!(renting.looked_at("network") > looked);
+    assert_eq!(renting.acted("toolchain"), 2);
+    assert!(world.shared.rests(HOST));
+    // The worker can still be updating: no final check or login runs again.
+    world.after(MINUTE);
+    assert_eq!(renting.acted("toolchain"), 2);
+    assert_eq!(renting.looked_at("check"), final_checks);
+    assert!(!world.shared.rests(HOST));
+    assert_eq!(world.wants().0, UP);
     let worker = renting.world.connect();
     let world = &renting.world;
-    world.after(MINUTE);
     assert_eq!((renting.acted("network"), renting.acted("token")), (1, 1));
     assert!(world.alerts().is_empty(), "{}", renting.card());
 
@@ -316,6 +353,12 @@ fn a_setup_that_stopped_goes_on_with_the_same_machine_when_asked() {
     assert!(why.starts_with("setup stopped at step network"), "{why}");
     assert_eq!(renting.world.alerts(), ["machine rented-1 setup"]);
     assert!(renting.card().contains("yard host rent rented-1"));
+    let (body, detail): (String, String) = testing::connection(&renting.world.store).query_row(
+        "SELECT body, coalesce(detail, '') FROM posts WHERE body LIKE '%setup stopped%' ORDER BY id DESC LIMIT 1",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert!(body.contains("Show the detail"), "{body}");
+    assert!(detail.contains("setup stopped at step network"), "{detail}");
     let id = renting.id();
     renting.world.fake.set_state(&id, State::Stopped);
     renting.world.asks();
@@ -342,6 +385,14 @@ fn a_person_is_told_how_to_sign_in_and_setup_goes_on_by_itself() {
     assert_eq!(renting.world.alerts(), ["machine rented-1 signin"]);
     let terminal = format!("rental ssh {}", renting.id());
     assert!(renting.card().contains(&terminal), "{}", renting.card());
+    let post: String = testing::connection(&renting.world.store).query_row(
+        "SELECT body FROM posts WHERE body LIKE '%waits for you to sign in%' ORDER BY id DESC LIMIT 1",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert!(post.contains(&terminal), "{post}");
+    for name in renting.world.config.harness.keys() {
+        assert!(post.contains(name), "{post}");
+    }
     renting.on.lock().unwrap().signed_in = true;
     renting.set_up();
     assert!(renting.world.alerts().is_empty());
@@ -391,6 +442,60 @@ fn a_price_rise_during_setup_stops_the_machine() {
     renting.world.run(11 * MINUTE);
     assert_eq!(renting.world.wants(), (ASLEEP.into(), PRICE_UP.into()));
     assert_eq!(renting.world.sent("stop"), 1);
+}
+
+/// A disk-only wake cannot spend the work setup's extra time or money.
+#[test]
+fn a_disk_only_wake_skips_the_toolchain_and_sleeps_again() {
+    let mut renting = Renting::new("disk-wake-toolchain");
+    renting.toolchain();
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    renting.world.run(30 * MINUTE);
+    renting.stopped(&worker);
+    std::fs::write(
+        renting.dir.join("toolchain.sh"),
+        "#!/bin/sh\n# changed\nexit 0\n",
+    )
+    .unwrap();
+    let checks = renting.looked_at("toolchain");
+    let stops = renting.world.sent("stop");
+    renting.world.after(9 * DAY);
+    assert_eq!(renting.world.sent("start"), 1);
+    assert_eq!(renting.world.row().setup_step, None);
+    renting.world.after(MINUTE);
+    assert_eq!(renting.world.sent("stop"), stops + 1);
+    assert_eq!(renting.world.wants().0, ASLEEP);
+    assert_eq!(renting.looked_at("toolchain"), checks);
+    assert_eq!(renting.acted("toolchain"), 1);
+}
+
+/// A refused start of a finished host is cleared by the sleep command.
+#[test]
+fn a_refused_wake_of_a_finished_host_can_be_cleared_by_sleep() {
+    let mut renting = Renting::new("refused-wake-toolchain");
+    renting.toolchain();
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    renting.world.run(30 * MINUTE);
+    renting.stopped(&worker);
+    renting
+        .world
+        .fake
+        .refuse_next_machine_start("no credit left");
+    renting.world.asks();
+    renting.world.after(MINUTE);
+    assert_eq!(renting.world.wants().0, ASLEEP);
+    assert_eq!(renting.world.row().setup_step, None);
+    assert!(
+        renting.card().contains("yard host sleep"),
+        "{}",
+        renting.card()
+    );
+    renting.host(&["sleep", HOST]);
+    assert!(!start_was_refused(&renting.world.wants().1));
 }
 
 /// A wake that gives up is seen at once: a `yard host rent` before the next

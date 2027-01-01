@@ -210,10 +210,13 @@ pub(super) fn narrow_target(st: &State) -> Option<attach::Target> {
     }
 }
 
-/// Whether the screen on top covers the window, so it is drawn alone at any width: an image at
-/// full size, or a text file.
+/// Whether the screen on top covers the window, so it is drawn alone at any width: the address
+/// field, an image at full size, or a text file.
 fn covers(top: &Screen) -> bool {
-    matches!(top, Screen::Image(_) | Screen::TextFile(_))
+    matches!(
+        top,
+        Screen::Field(_) | Screen::Image(_) | Screen::TextFile(_)
+    )
 }
 
 /// Which of `above`, the screens over Home, a wide window draws in its main column: the last

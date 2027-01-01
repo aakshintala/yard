@@ -63,7 +63,7 @@ esac""",
   restart) echo "$*" >>"$FAKE/made" ;;
 esac""",
     "systemd-run": 'echo "$*" >>"$FAKE/made"; echo activating/start >"$FAKE/unit"',
-    "journalctl": 'echo "the last line"',
+    "journalctl": '[ "$3" = --lines=20 ] && printf "earlier cause\\nthe last line\\n"',
     "loginctl": """/bin/mkdir -p "$ROOT/var/lib/systemd/linger"
 touch "$ROOT/var/lib/systemd/linger/$2\"""",
     "tailscale": """case $1 in
@@ -332,7 +332,9 @@ class RentedSetupTests(unittest.TestCase):
         self.shell("unit.sh", "poll", "clones")
         self.shell("unit.sh", "poll", "clones", code=3)
         unit.write_text("failed/failed\n")
-        self.assertIn("the last line", self.shell("unit.sh", "poll", "clones", code=1))
+        output = self.shell("unit.sh", "poll", "clones", code=1)
+        self.assertIn("earlier cause", output)
+        self.assertIn("the last line", output)
         self.shell("unit.sh", "poll", "clones", code=3)
 
     def test_each_repo_is_cloned_once_and_the_token_does_not_stay(self):

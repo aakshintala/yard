@@ -6,7 +6,7 @@ use crate::client::ReadError;
 use crate::client::inbox;
 use crate::client::nav;
 use crate::client::needs_you::{self, NeedsYou};
-use crate::ui::{State, channel, mark, needs};
+use crate::ui::{Screen, State, channel, mark, needs};
 
 /// The page's schedule: the lists are read again every 10 seconds.
 pub(crate) const EVERY: f64 = 10.0;
@@ -26,8 +26,12 @@ pub(in crate::ui) fn backoff(fails: u32) -> f64 {
 }
 
 /// Home's lists, read again. What is drawn stays until the answer lands, except a failed read,
-/// which shows Loading.
+/// which shows Loading. The address field owns the shared read attempt while it is open: Home
+/// must neither replace that attempt nor change the failed page beneath it.
 pub(crate) fn refresh(st: &mut State) {
+    if matches!(st.top(), Screen::Field(_)) {
+        return;
+    }
     let Some(home) = find(st) else {
         return;
     };
@@ -48,6 +52,9 @@ pub(in crate::ui) fn pull_inbox_read(st: &mut State) -> bool {
 }
 
 pub(super) fn begin_pull(st: &mut State, inbox: bool) -> bool {
+    if matches!(st.top(), Screen::Field(_)) {
+        return false;
+    }
     let Some(home) = find(st) else { return false };
     if home.busy || home.inbox_busy {
         return false;
@@ -65,6 +72,9 @@ pub(super) fn begin_pull(st: &mut State, inbox: bool) -> bool {
 /// drawn. A read out longer than [`OUT_LIMIT`] is given up as failed and read again, so one
 /// answer that never lands does not stop Home's reads (t-1258). Returns whether a read started.
 pub(in crate::ui) fn tick(st: &mut State) -> bool {
+    if matches!(st.top(), Screen::Field(_)) {
+        return false;
+    }
     if waiting(st, false) {
         st.due = Some(st.clock + RECHECK);
         return false;
@@ -137,6 +147,9 @@ pub(in crate::ui) fn foreground(st: &mut State) {
 /// Needs you and the inbox are not asked; the tickets count comes with the nav. Like [`tick`], it waits while a read has not landed.
 /// Returns whether a read started.
 pub(in crate::ui) fn tick_nav(st: &mut State) -> bool {
+    if matches!(st.top(), Screen::Field(_)) {
+        return false;
+    }
     if waiting(st, true) {
         return false;
     }

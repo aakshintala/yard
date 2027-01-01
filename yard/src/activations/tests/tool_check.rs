@@ -480,6 +480,7 @@ fn a_role_placed_elsewhere_needs_its_account_logged_in_and_a_pass_kept_for_it() 
             login_unread: false,
             version: Some("1.0".to_string()),
             home: None,
+            sign_in_made: None,
         },
     };
     tool.h.jobs.place_on(target(Some(false)));
@@ -542,6 +543,7 @@ fn no_activation_check_still_holds_a_role_whose_account_is_not_ready() {
             login_unread: false,
             version: None,
             home: None,
+            sign_in_made: None,
         },
     };
     tool.h.jobs.place_on(target(false, None));
@@ -585,6 +587,7 @@ fn a_placed_role_starts_when_its_tool_has_no_way_to_ask_for_a_login() {
             login_unread: false,
             version: Some("1.0".to_string()),
             home: None,
+            sign_in_made: None,
         },
     });
     let id = tool.queue();

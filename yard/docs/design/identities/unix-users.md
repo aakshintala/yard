@@ -284,7 +284,9 @@ From each tool's own pages, read 2026-12-24 (among them code.claude.com/docs/en/
 - An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`.
   Antigravity remains unsupported until its API-key login has been verified there; a supported tool marked UNVERIFIED is accepted.
   Yard does not unlock a Keychain, log an account in, or run the tool as the person.
-- The person makes each login once per account, so a home with four roles on Claude Code has five tokens, the lanes' included.
+- On yardd's own machine the person makes each login once per account, so a home with four roles on Claude Code has five tokens, the lanes' included.
+  On any other machine its roles share one Claude sign-in, which `deploy/role-machine.py sign-in <host>` gives to each role account (t-3458; [role-machines.md section 4](../role-machines.md#4-accounts-and-access)).
+  Every other tool's login there is still one per account.
   `yard doctor` says when a login is missing.
 - Seen on the Mac: a Claude Code lane session belongs to launchd's `System` domain and has only the system Keychain.
   A person was logged in on the screen then, so the case with nobody logged in is likely and UNVERIFIED, and so is a role's long session resumed over days.

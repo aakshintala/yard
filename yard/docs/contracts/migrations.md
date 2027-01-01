@@ -193,6 +193,8 @@ The store does not call a service or calculate costs.
   `issue_marks` holds one row for each linked ticket whose issue may differ from what yard last wrote, set by triggers on `tickets`, `issue_published` and the `after_merge.done` event.
   Each change gives the ticket's mark a new `id`, never used before, and a sync takes away only the `id`s it read.
   A new thing to publish needs a new migration for the triggers.
+- Shared Claude sign-ins (t-3458; design/role-machines.md, section 4).
+  `machine_sign_ins` holds, for each machine, the newest day its role accounts reported for the sign-in they share, never the sign-in itself.
 - Check worktrees left (t-3478; design/repos.md, section 2).
   `check_worktrees_left` holds one row for each ticket and host where a host check may have left a worktree, until `after_merge.check_worktree_removed` names both.
   It is kept by triggers on `events`, `check_receipts` and `jobs`, and derived from them.
