@@ -72,14 +72,14 @@ tick-75 "" 411 -123 8 8 empty label="Sent"
 mark-owner "" 317 -37 28 28 empty
 - "Y" 327 -29 8 12 empty
 - "You" 355 -37 24 20 empty
-- "18:20" 387 -33 28 12 empty
-- "to surveyor" 423 -33 59 12 empty
+- "Sun 18:20" 387 -33 51 12 empty
+- "to surveyor" 446 -33 59 12 empty
 - "The sign-in page reads like a legal notice.\u{a0}\u{e000}" 355 -13 252 45 under the header
 tick-80 "" 404 18 8 8 under the header label="Picked up by Surveyor, 18:21"
 mark-owner "" 387 40 16 16 under the header
 - "Y" 391 42 8 12 under the header
 - "2 replies" 409 42 44 12 under the header
-- "Last reply 18:40" 459 42 82 12 under the header
+- "Last reply Sun 18:40" 459 42 106 12 under the header
 - "2 Dec" 447 80 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 326 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 317 104 28 28 bg=#e0e0e0 ink=#202020

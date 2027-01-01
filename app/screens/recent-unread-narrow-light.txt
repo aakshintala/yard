@@ -14,47 +14,47 @@ recent-filter-needs "" 144 76 94 44 bg=#e0e0e0 ink=#202020 label="Needs you 4"
 - "4" 218 92 7 12 bg=#e0e0e0 ink=#806000
 recent-unread-list "" 0 124 320 378 bg=#e0e0e0 ink=#202020
 - "Flywheel" 62 136 56 20 bg=#e0e0e0 ink=#202020
-- "Direct" 122 141 47 12 bg=#e0e0e0 ink=#606060
-recent-needs-you-215 "" 172 140 67 14 bg=#e0e0e0 ink=#806000
-- "needs you" 178 141 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 13:55" 243 141 61 12 bg=#e0e0e0 ink=#808080
+- "Direct" 122 141 80 12 bg=#e0e0e0 ink=#606060
+recent-needs-you-215 "" 206 140 67 14 bg=#e0e0e0 ink=#806000
+- "needs you" 212 141 55 12 bg=#e0e0e0 ink=#806000
+- "13:55" 277 141 27 12 bg=#e0e0e0 ink=#808080
 - "t-38 parked twice on the same step: merge conflict after updating from main." 62 158 242 40 bg=#e0e0e0 ink=#202020
 - "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 62 200 242 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 62 214 242 12 bg=#e0e0e0 ink=#606060
 unread-50 "" 0 239 320 100 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
 recent-unread-50 "" 4 265 8 8 bg=#2080e0 ink=#e0e0e0 label="Unread"
 - "Surveyor" 62 251 56 20 bg=#e0e0e0 ink=#202020
-- "in #console" 122 256 116 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:43" 242 256 62 12 bg=#e0e0e0 ink=#808080
+- "in #console" 122 256 149 12 bg=#e0e0e0 ink=#606060
+- "13:43" 276 256 28 12 bg=#e0e0e0 ink=#808080
 - "Found it: the runner keeps /run between jobs." 62 273 242 40 bg=#e0e0e0 ink=#202020
 - "Replying to: Socket test fails on the box only" 62 315 242 12 bg=#e0e0e0 ink=#606060
 - "Surveyor" 62 352 56 20 bg=#e0e0e0 ink=#202020
-- "Direct" 122 357 46 12 bg=#e0e0e0 ink=#606060
-- "needs you" 178 357 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 13:35" 243 357 61 12 bg=#e0e0e0 ink=#808080
+- "Direct" 122 357 79 12 bg=#e0e0e0 ink=#606060
+- "needs you" 212 357 55 12 bg=#e0e0e0 ink=#806000
+- "13:35" 276 357 28 12 bg=#e0e0e0 ink=#808080
 - "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 62 374 242 40 bg=#e0e0e0 ink=#202020
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 416 242 12 bg=#e0e0e0 ink=#606060
 - "About t-49: Renamed panes" 62 430 242 12 bg=#e0e0e0 ink=#606060
 - "Switchyard" 62 467 69 20 bg=#e0e0e0 ink=#202020
-- "in General" 135 472 103 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:26" 243 472 62 12 bg=#e0e0e0 ink=#808080
+- "in General" 135 472 137 12 bg=#e0e0e0 ink=#606060
+- "13:26" 276 472 28 12 bg=#e0e0e0 ink=#808080
 - "The queue runs on the box from tonight." 62 489 242 40 under the bar
 - "Replying to: Moving the merge queue to the box" 62 531 242 12 under the bar
 mark-owner "" 16 568 36 36 empty
 - "Y" 30 580 8 12 empty
 - "You" 62 568 24 20 empty
-- "Direct" 90 573 151 12 empty
-- "2 Dec 13:10" 245 573 59 12 empty
+- "Direct" 90 573 185 12 empty
+- "13:10" 278 573 26 12 empty
 - "Only for the signed writes." 62 590 242 20 empty
 - "Replying to: Touch ID on every answer" 62 612 242 12 empty
 - "Design" 62 649 43 20 empty
-- "Direct" 109 654 130 12 empty
-- "2 Dec 12:53" 243 654 61 12 empty
+- "Direct" 109 654 163 12 empty
+- "12:53" 276 654 28 12 empty
 - "Filed t-1166: the Inbox row." 62 671 242 20 empty
 - "Switchyard" 62 716 69 20 empty
-- "Direct" 135 721 30 12 empty
-- "needs you" 175 721 55 12 empty
-- "2 Dec 05:40" 240 721 64 12 empty
+- "Direct" 135 721 63 12 empty
+- "needs you" 209 721 55 12 empty
+- "05:40" 273 721 31 12 empty
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 738 242 40 empty
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 780 242 12 empty
 home-bar "" 0 502 320 66 bg=#e0e0e0 ink=#806000

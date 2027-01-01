@@ -304,6 +304,7 @@ pub(crate) fn question(
     q: &Question,
     k: &Kit,
     phone: bool,
+    now: i64,
 ) -> El {
     let id = t.id;
     let a = answer_of(p, q, &thread.posts);
@@ -374,11 +375,14 @@ pub(crate) fn question(
         .as_deref()
         .filter(|_| !answered && thread.state != "open");
     let label = match ans {
-        Some(x) if x.sender == "owner" => format!("You answered {}", crate::ui::when(x.at)),
+        Some(x) if x.sender == "owner" => format!(
+            "You answered {}",
+            crate::time::row(x.at, now, crate::ui::local)
+        ),
         Some(x) => format!(
             "{} answered {}",
             home::name(&x.sender),
-            crate::ui::when(x.at)
+            crate::time::row(x.at, now, crate::ui::local)
         ),
         None if answered => "Answered".into(),
         None if to_owner && withdrawn.is_some() => {

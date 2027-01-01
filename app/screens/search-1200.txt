@@ -53,18 +53,18 @@ chip-from "" 546 128 56 24 bg=#e0e0e0 ink=#202020 label="From"
 - "From" 558 130 32 20 bg=#e0e0e0 ink=#202020
 search-list "" 426 161 640 631 bg=#e0e0e0 ink=#202020
 result-30 "" 426 161 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
-- "Moving the merge queue to the box" 442 171 539 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:52" 989 171 61 20 bg=#e0e0e0 ink=#606060
+- "Moving the merge queue to the box" 442 171 572 20 bg=#e0e0e0 ink=#202020
+- "10:52" 1022 171 28 20 bg=#e0e0e0 ink=#606060
 - "Fiber cutover · 4 matches" 442 193 608 12 bg=#e0e0e0 ink=#606060
 - "You: Can the merge queue run on the box now, or is the box still too small?" 442 207 608 20 bg=#e0e0e0 ink=#606060
 result-50 "" 426 238 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Socket test fails on the box only" 442 248 538 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:00" 988 248 62 20 bg=#e0e0e0 ink=#606060
+- "Socket test fails on the box only" 442 248 572 20 bg=#e0e0e0 ink=#202020
+- "10:00" 1022 248 28 20 bg=#e0e0e0 ink=#606060
 - "Flaky tests · 2 matches" 442 270 608 12 bg=#e0e0e0 ink=#606060
 - "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 442 284 608 40 bg=#e0e0e0 ink=#606060
 result-t-56 "" 426 335 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
-- "t-56 Show a version skew between the box and a Mac lane host" 442 345 536 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:00" 986 345 64 20 bg=#e0e0e0 ink=#606060
+- "t-56 Show a version skew between the box and a Mac lane host" 442 345 569 20 bg=#e0e0e0 ink=#202020
+- "08:00" 1019 345 31 20 bg=#e0e0e0 ink=#606060
 - "Ticket · open" 442 367 608 12 bg=#e0e0e0 ink=#606060
 search-sign-in "" 426 389 640 52 bg=#e0e0e0 ink=#202020
 - "Sign in to search sessions" 442 389 608 20 bg=#e0e0e0 ink=#202020

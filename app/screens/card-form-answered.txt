@@ -76,7 +76,7 @@ tick-13 "" 271 74 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\n
 - "Design" 54 1257 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 103 1261 28 12 bg=#e0e0e0 ink=#808080
 question-18 "" 54 1279 320 761 bg=#e0e0e0 ink=#202020
-- "You answered 2 Dec 12:02" 74 1299 280 12 bg=#e0e0e0 ink=#606060
+- "You answered 12:02" 74 1299 280 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 74 1315 280 52 bg=#e0e0e0 ink=#202020
 - "An agent that drives a signed-in browser can click approve." 74 1379 280 45 bg=#e0e0e0 ink=#202020
 - "A: the gap is closed by where you sign in, and the touch costs you every answer." 70 1449 288 45 bg=#e0e0e0 ink=#202020

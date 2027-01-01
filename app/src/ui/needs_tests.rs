@@ -688,12 +688,20 @@ fn on_the_mac_a_park_and_a_selecting_row_draw_no_x() {
     park["kind"] = "park".into();
     park["ticket"] = "t-61".into();
     park["reason"] = "waiting".into();
+    park["since"] = crate::ui_tests::NOW.into();
     let mut rt = needs(&fake, WIDE);
     fake.serve("/api/needs-you", list.to_string());
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
     rt.frame(1.0 / 60.0);
     hover(&mut rt, "owed-park-t-61");
+    let park_times: Vec<_> = rt
+        .elements()
+        .iter()
+        .filter(|e| e.path.contains("owed-park-t-61/"))
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert!(park_times.iter().any(|t| t == "12:00"), "{park_times:?}");
     assert_eq!(x_opacity(&rt, 216), None, "a hovered park draws no ×");
     assert_eq!(x_opacity(&rt, 215), Some(0.0));
     click(&mut rt, "needs-select");

@@ -184,6 +184,25 @@ fn the_standing_topic_is_the_conversation_and_a_split_thread_keeps_its_fold() {
 }
 
 #[test]
+fn an_older_standalone_message_shows_its_day_in_text_and_accessibility() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, &[(91, -1439, "coordinator", "Yesterday's message")]);
+    let rt = opened(&fake, PHONE);
+    let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.path.contains("message-91/") && e.text.as_deref() == Some("Tue 12:21")),
+        "{elements:?}"
+    );
+    assert!(
+        elements.iter().any(|e| e.path.contains("acts-91")
+            && e.accessible_name.as_deref() == Some("Coordinator, Tue 12:21")),
+        "{elements:?}"
+    );
+}
+
+#[test]
 fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     let fake = Arc::new(Fake::console());
     serve(&fake, THREE);

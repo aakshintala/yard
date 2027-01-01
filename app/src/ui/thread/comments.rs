@@ -65,6 +65,7 @@ pub(in crate::ui) fn view(t: &Thread, k: &Kit, device: &Device) -> El {
                     &mut None,
                     k,
                     device.phone,
+                    (device.now)(),
                 ))
                 .children(conversation::activity(r, (device.now)(), k));
         }

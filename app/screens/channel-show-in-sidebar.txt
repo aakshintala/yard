@@ -21,8 +21,8 @@ channel-list "" 0 77 390 616 bg=#e0e0e0 ink=#202020
 - "1 Dec" 181 607 28 12 bg=#e0e0e0 ink=#808080
 - "Reply" 23 648 29 12 bg=#e0e0e0 ink=#c02060
 - "Coordinator" 54 631 74 20 bg=#e0e0e0 ink=#202020
-- "13:40" 136 635 28 12 bg=#e0e0e0 ink=#808080
-- "to everyone" 172 635 62 12 bg=#e0e0e0 ink=#606060
+- "Tue 13:40" 136 635 51 12 bg=#e0e0e0 ink=#808080
+- "to everyone" 195 635 62 12 bg=#e0e0e0 ink=#606060
 - "Fixed by pinning the time zone." 54 655 320 22 bg=#e0e0e0 ink=#202020
 channel-recipient "New thread goes to flywheel" 12 697 366 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020

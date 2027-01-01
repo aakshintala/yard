@@ -41,26 +41,26 @@ confirm-D-132-1-no "" 110 501 116 24 bg=#e0e0e0 ink=#202020 label="Not what I sa
 - "Not what I said" 122 503 92 20 bg=#e0e0e0 ink=#202020
 - "Dismiss" 331 589 41 12 bg=#e0e0e0 ink=#202020
 - "Switchyard" 62 557 69 20 bg=#e0e0e0 ink=#202020
-- "Direct" 135 561 100 12 bg=#e0e0e0 ink=#606060
-- "needs you" 245 561 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 05:40" 310 561 64 12 bg=#e0e0e0 ink=#808080
+- "Direct" 135 561 133 12 bg=#e0e0e0 ink=#606060
+- "needs you" 279 561 55 12 bg=#e0e0e0 ink=#806000
+- "05:40" 343 561 31 12 bg=#e0e0e0 ink=#808080
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 579 312 40 bg=#e0e0e0 ink=#202020
 - "Replying to: May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 621 312 12 bg=#e0e0e0 ink=#606060
 - "Dismiss" 331 697 41 12 bg=#e0e0e0 ink=#202020
 - "Surveyor" 62 658 56 20 bg=#e0e0e0 ink=#202020
-- "Direct" 122 662 116 12 bg=#e0e0e0 ink=#606060
-- "needs you" 248 662 55 12 bg=#e0e0e0 ink=#806000
-- "2 Dec 13:35" 313 662 61 12 bg=#e0e0e0 ink=#808080
+- "Direct" 122 662 149 12 bg=#e0e0e0 ink=#606060
+- "needs you" 282 662 55 12 bg=#e0e0e0 ink=#806000
+- "13:35" 346 662 28 12 bg=#e0e0e0 ink=#808080
 - "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code." 62 680 312 40 bg=#e0e0e0 ink=#202020
 - "Replying to: When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 722 312 12 bg=#e0e0e0 ink=#606060
 - "About t-49: Renamed panes" 62 736 312 12 bg=#e0e0e0 ink=#606060
 - "Dismiss" 331 812 41 12 under the bar
 swipe-215-content "" 0 761 390 114 under the bar
 - "Flywheel" 62 773 56 20 under the bar
-- "Direct" 122 777 117 12 under the bar
-recent-needs-you-215 "" 242 776 67 14 under the bar
-- "needs you" 248 777 55 12 under the bar
-- "2 Dec 13:55" 313 777 61 12 under the bar
+- "Direct" 122 777 150 12 under the bar
+recent-needs-you-215 "" 276 776 67 14 under the bar
+- "needs you" 282 777 55 12 under the bar
+- "13:55" 347 777 27 12 under the bar
 - "t-38 parked twice on the same step: merge conflict after updating from main." 62 795 312 40 under the bar
 - "Replying to: t-38 parked twice on the same step: merge conflict after updating from main." 62 837 312 12 under the bar
 - "About t-38: Split the panes" 62 851 312 12 empty

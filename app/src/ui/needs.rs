@@ -501,18 +501,18 @@ fn entry(
     // The row itself, with `line` under it.
     let drawn = |line: Option<El>| match thread {
         Some(u) => latest_entry(u, Some(nav), k, !u.read, true, wide, line, now),
-        None => home::owed_entry(t, nav, line, k),
+        None => home::owed_entry(t, nav, line, k, now),
     };
     let plain = || row().w_full().px(16.0).py(8.0).gap(10.0).center_y();
     if d.selecting {
         if !t.dismissable() {
-            let parts = home::owed_parts(t, nav, true, true, None, k);
+            let parts = home::owed_parts(t, nav, true, true, None, k, now);
             return Some(plain().key(format!("owed-{id}")).children(parts));
         }
         let on = d.chosen.contains(&id);
         let parts = match thread {
             Some(u) => latest_parts(u, Some(nav), k, !u.read, true, wide, None, now),
-            None => home::owed_parts(t, nav, false, true, None, k).into(),
+            None => home::owed_parts(t, nav, false, true, None, k, now).into(),
         };
         return Some(
             plain()
@@ -723,7 +723,7 @@ fn latest_parts(
                     .color(k.c.warning.fg),
             )
     });
-    let time = text(super::when(u.last_at))
+    let time = text(crate::time::row(u.last_at, now, super::local))
         .font(k.ty.small)
         .color(k.c.text_faint)
         .shrink_by(0.0);
