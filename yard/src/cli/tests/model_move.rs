@@ -319,9 +319,43 @@ fn a_ruled_move_off_the_parked_list_is_refused() {
         &world,
         move_ruled,
         "model-z",
-        "the list rule: model-z is on no tier's fix list",
+        "the list rule: model-z is on no tier's fix list, which holds model-a, model-c",
     );
-    refused_by(&world, move_ruled, "model-b", "the list rule");
+    refused_by(
+        &world,
+        move_ruled,
+        "model-b",
+        "the list rule: model-b is on no tier's fix list, which holds model-a, model-c",
+    );
+}
+
+/// `--ruling-file` gives the same move as `--ruling`: the file's text, trimmed,
+/// is the decision, and the model is pinned in the same event.
+#[test]
+fn a_ruled_move_takes_its_ruling_from_a_file() {
+    let world = parked_on_fix("model-ruled-file");
+    let path = crate::testing::temp_path("model-ruled-file-ruling.txt");
+    std::fs::write(&path, "  use the stronger model\n").unwrap();
+    let path_text = path.to_str().unwrap().to_string();
+    let args = [
+        "unpark",
+        "t-1",
+        "--model",
+        "model-a",
+        "--by",
+        "surveyor",
+        "--ruling-file",
+        path_text.as_str(),
+    ];
+    let before = world.store.decisions(TicketId(1)).unwrap().len();
+    world.yard(&args).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let decisions = world.store.decisions(TicketId(1)).unwrap();
+    assert_eq!(decisions.len(), before + 1);
+    assert_eq!(decisions.last().unwrap().text, "use the stronger model");
+    let row = world.store.events(TicketId(1)).unwrap().pop().unwrap();
+    assert_eq!(row.payload["model"], "model-a");
+    assert_eq!(row.payload["ruling"], decisions.last().unwrap().name());
 }
 
 /// A ruled move to a fix entry of the build's family is refused while
