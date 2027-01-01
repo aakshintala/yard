@@ -169,6 +169,7 @@ fn view(s: &Viewer, cx: &mut Cx<Viewer>) -> El {
     let scroll = col()
         .w_full()
         .h_full()
+        .fill(k.c.bg_base)
         .pt(top)
         .pb(bottom)
         .scroll(ScrollSpec::default())
@@ -312,6 +313,42 @@ mod tests {
             .join("\n");
         assert!(seen.contains("second body"), "{seen}");
         assert!(!seen.contains("first body"), "{seen}");
+    }
+
+    #[test]
+    fn background_covers_the_window_in_both_system_themes() {
+        for (dark, expected) in [(false, [255, 255, 255, 255]), (true, [4, 4, 4, 255])] {
+            for entries in 0..3 {
+                let pages = match entries {
+                    0 => vec![],
+                    1 => vec![checked("page", br#"{"v":1,"title":"Page","parts":[]}"#)],
+                    _ => vec![Entry::Error("bad page".into())],
+                };
+                let viewer = Viewer::new(pages, zone);
+                let spec =
+                    AppSpec::<Viewer>::new("Page viewer", (390.0, 844.0), || unreachable!(), view);
+                let mut rt = App::new(spec)
+                    .init(move || viewer)
+                    .headless_runtime((390.0, 844.0), Env::new(dark, 1.0));
+                rt.set_safe_area([44.0, 10.0, 34.0, 10.0]);
+                for _ in 0..20 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let (w, h, pixels) = rt
+                    .capture_subtree_pixels("kit-root")
+                    .unwrap()
+                    .to_rgba()
+                    .unwrap();
+                for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                    let i = ((y * w + x) * 4) as usize;
+                    assert_eq!(
+                        &pixels[i..i + 4],
+                        &expected,
+                        "dark={dark}, entries={entries}, at {x},{y}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
