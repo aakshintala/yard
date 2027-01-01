@@ -45,6 +45,7 @@ impl LiveJobRunner {
 
     fn with_output_secrets(&self, mut secrets: Vec<String>) -> Vec<String> {
         secrets.extend(self.config.token.iter().cloned());
+        secrets.extend(self.sign_in.iter().cloned());
         let env: Vec<_> = check_env_values_from(
             self.config.check_env.iter().map(String::as_str),
             &self.config.path,
@@ -83,8 +84,16 @@ impl LiveJobRunner {
             sample_every: None,
             #[cfg(test)]
             parent_env: Vec::new(),
+            sign_in: None,
             own_env: super::process_env,
         }
+    }
+
+    /// This runner with the Claude token its jobs sign in with, for a role's
+    /// account on a target machine (role-machines.md section 4).
+    pub(crate) fn with_sign_in(mut self, token: Option<String>) -> LiveJobRunner {
+        self.sign_in = token;
+        self
     }
 
     /// This runner with `lookup` as the worker's own environment for a model
@@ -513,7 +522,12 @@ impl LiveJobRunner {
             .collect();
         // The supervisor, too, starts from an empty environment: what it
         // inherits is named, and what was set above is put back on top.
-        let parent = std::env::vars_os();
+        // Given as inherited, so that only Claude Code's jobs keep it.
+        let sign_in = self
+            .sign_in
+            .as_ref()
+            .map(|token| ("CLAUDE_CODE_OAUTH_TOKEN".into(), token.into()));
+        let parent = std::env::vars_os().chain(sign_in);
         // A test's made-up variables are put on the command as well, so one
         // that would be inherited shows in the supervisor.
         #[cfg(test)]

@@ -118,6 +118,7 @@ pub(crate) fn tick(
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_roles()?;
     tool_check::collect(store, config)?;
+    tool_check::old_sign_ins(store, config)?;
     let mut versions = tool_check::Versions::new();
     let mut started = Vec::new();
     for row in store.startable_activations()? {

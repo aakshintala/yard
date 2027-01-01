@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::role::{SIGN_IN_NAME, SignIn};
 use super::{Answer, Runner, failed, supervise, tool};
 use crate::ports::PortError;
 use crate::worker::protocol::TargetCheck;
@@ -153,8 +154,8 @@ impl Files {
         &self,
         check: &[String],
         file: &Path,
-        home: &Path,
-        path: &str,
+        (home, path): (&Path, &str),
+        sign_in: Option<SignIn>,
         ask: &Ask,
     ) -> Result<(), String> {
         let text = |error: std::io::Error| error.to_string();
@@ -196,7 +197,8 @@ impl Files {
             .stdin(Stdio::null())
             .stdout(report)
             .stderr(log)
-            .process_group(0);
+            .process_group(0)
+            .envs(sign_in.map(|sign_in| (SIGN_IN_NAME, sign_in.token)));
         let fd = alive.as_raw_fd();
         // SAFETY: only async-signal-safe calls, on a descriptor open across
         // the fork. The check keeps it, and with it the lock, for its life;
@@ -290,7 +292,15 @@ impl Runner {
                 ask.harness, ask.version
             ));
         }
-        files.start(&target.activation_check, &file, &target.home, path, ask)?;
+        // The check starts from an empty environment, as a session does.
+        let sign_in = self.sign_in()?.filter(|_| ask.harness == "claude");
+        files.start(
+            &target.activation_check,
+            &file,
+            (&target.home, path),
+            sign_in,
+            ask,
+        )?;
         Ok(TargetCheck::Running)
     }
 

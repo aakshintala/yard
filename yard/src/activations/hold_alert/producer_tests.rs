@@ -202,6 +202,7 @@ fn real_remote_refusals_keep_their_cause_in_the_waiting_alert() {
             login_unread: false,
             version: Some("1.0".into()),
             home: None,
+            sign_in_made: None,
         };
         match case {
             "missing" => report.found = false,

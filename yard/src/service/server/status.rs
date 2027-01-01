@@ -535,6 +535,9 @@ pub(crate) fn status(
             "display_name": crate::config::shown_host(name),
             "connected": connected,
             "role_hold": store.role_host_hold(name)?,
+            "claude_sign_in": store.machine_sign_in(name)?.map(|kept| json!({
+                "made": kept.made, "days": kept.days,
+            })),
             "role_members": role_members,
             "last_seen": shared.workers.last_ack(name),
             "role_readiness": if name != &config.service.host { "remote; see role holds and tool checks" } else { "local; see role holds and tool checks" },

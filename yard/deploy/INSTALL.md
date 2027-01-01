@@ -1229,7 +1229,8 @@ With `--confirm` it does these in order, on Linux or macOS:
 5. It adds `[roles.<name>.machines.<host>]` to the role's file on `yardd`'s machine, runs `yard config check`, then `yard config reload`.
    If either fails, it puts the old file back, and has `yardd` read it again if the reload was what failed.
 
-It signs in to nothing and does not place the role: it names each missing sign-in, and its threads stay where they are.
+If the machine's roles share a Claude sign-in (the next section), the role gets it before its runner starts.
+It signs in to nothing else and does not place the role: it names each missing sign-in, and its threads stay where they are.
 
 If it stops part way, set right what it names and run the same command again.
 It keeps what is finished and does the rest.
@@ -1246,6 +1247,34 @@ It refuses, before it changes anything, and names the section of this guide that
 - a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
 - a second machine that does not meet "Before you start".
 
+### Signing the roles in to Claude
+
+One Claude sign-in serves every role on the machine, those added later included.
+Make it as the owner, on any machine where you are signed in to Claude, then give it to `<host>` the same day, from `yard/` on `yardd`'s machine:
+
+```sh
+claude setup-token
+python3 deploy/role-machine.py sign-in <host>
+```
+
+The first prints a token that works for a year.
+The second asks for it without showing it, and writes it to `~/.config/yard/harness.env` in each role account there.
+Keep no other copy, and make a separate token for each machine.
+`--ssh`, `--policy` and `--config` are as for `add`.
+
+- Sessions use it from their next start; nothing is restarted, and a running session keeps the token it has.
+- An account that had its own Claude sign-in uses this one from then on.
+- To replace the token, run both commands again.
+  `check` and `yard doctor` show its age, counted from the day you ran `sign-in`, and the chief is told once when 30 days are left.
+- If it names a role that did not get it, set that right and run the second command again with the same token, or a new one if you no longer have it.
+- Other tools renew their own sign-in file, so each of those is signed in once in each role's account, as `add` and `check` say.
+
+To cut a lost or retired machine off, its token must stop working at Claude; a new token for the other machines is not needed, since each has its own.
+Claude Code's own documentation (code.claude.com/docs/en/authentication, read 2027-01-01) gives no way to revoke one token made with `claude setup-token`, and the command has none.
+Others report a list of authorization tokens in the settings on claude.ai where one can be deleted, and disagree on whether a deleted token stops working: UNVERIFIED.
+So do not count on it: ask Anthropic's support to revoke the token, and treat it as working until its year is over.
+On a machine you still have, remove its roles (below), then delete the copy kept for later roles: `sudo rm /etc/yard/role-machine/claude-sign-in`, or on a Mac `sudo rm /Library/Yard/config/role-machine/claude-sign-in`.
+
 ### Checking the role
 
 When a role will not start there, or after you change anything by hand, run this from `yard/` on `yardd`'s machine:
@@ -1255,7 +1284,7 @@ python3 deploy/role-machine.py check <host> --role <name>
 ```
 
 It changes nothing on either machine.
-Without `--role` it checks every role that has a mapping for the host.
+Without `--role` it checks every role that has a mapping for the host, and the age of the Claude sign-in they share.
 `--ssh`, `--policy` and `--config` are as for `add`.
 It prints one line for each thing the role needs: `ok`, or `FAIL` with what is wrong and the command or edit that fixes it.
 It exits 1 when any line is `FAIL`.
