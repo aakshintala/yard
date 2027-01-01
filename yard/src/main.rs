@@ -63,14 +63,15 @@ fn fiber_role_flag(role: bool, args: &[std::ffi::OsString]) -> Option<&str> {
     if !role {
         return None;
     }
-    args.iter().filter_map(|arg| arg.to_str()).find_map(|arg| {
+    args.iter().find_map(|arg| {
+        let arg = arg.as_encoded_bytes();
         ["--direct", "--config", "--backup"]
             .into_iter()
             .find(|flag| {
-                arg == *flag
+                arg == flag.as_bytes()
                     || arg
-                        .strip_prefix(flag)
-                        .is_some_and(|rest| rest.starts_with('='))
+                        .strip_prefix(flag.as_bytes())
+                        .is_some_and(|rest| rest.starts_with(b"="))
             })
     })
 }
