@@ -113,6 +113,8 @@ pub struct Facts {
     pub sizes: Vec<(String, Option<f64>)>,
     /// What each start costs beside its hours, in dollars.
     pub start_charge: f64,
+    /// The command that opens a terminal on a machine, before its id.
+    pub terminal: String,
 }
 /// Current service prices; absent values mean the service did not state them.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +142,9 @@ pub trait Rental: Send + Sync {
     fn price(&self, size: &str) -> Result<Option<f64>>;
     fn price_details(&self, size: &str) -> Result<Price>;
     fn facts(&self) -> Facts;
+    /// The longest deadline this account may ask for now, in seconds: less
+    /// than [`Facts::max_deadline_seconds`] on a free trial.
+    fn longest_deadline(&self) -> Result<Option<u64>>;
     fn run(
         &self,
         id: &str,

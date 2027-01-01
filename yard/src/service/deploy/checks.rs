@@ -41,18 +41,14 @@ pub(super) fn review_worker_counts(store: &Store) -> Result<bool, StoreError> {
 
 /// The hosts whose rented machine sleeps or is on its way there: a deploy
 /// leaves them out without anyone naming them, and wakes none.
-pub(super) fn asleep(
-    config: &Config,
-    store: &Store,
-    shared: &Shared,
-) -> Result<Vec<String>, StoreError> {
-    rented_where(config, store, shared, |machine| machine.wanted == ASLEEP)
+pub(crate) fn asleep(config: &Config, store: &Store) -> Result<Vec<String>, StoreError> {
+    rented_where(config, store, |machine| machine.wanted == ASLEEP)
 }
 
 /// The hosts whose rented machine is on its way up: a deploy waits for their
 /// workers as for any host's.
-fn waking(config: &Config, store: &Store, shared: &Shared) -> Result<Vec<String>, StoreError> {
-    let mut hosts = rented_where(config, store, shared, |machine| {
+fn waking(config: &Config, store: &Store) -> Result<Vec<String>, StoreError> {
+    let mut hosts = rented_where(config, store, |machine| {
         machine.wanted == UP && machine.setup_step.is_none() && machine.leaving_step.is_none()
     })?;
     let mut down = BTreeSet::new();
@@ -67,14 +63,13 @@ fn waking(config: &Config, store: &Store, shared: &Shared) -> Result<Vec<String>
     Ok(hosts)
 }
 
-/// None while renting is not ready: a deploy then treats every host alike.
+/// The rented hosts whose machine `is` what the caller asks.
 fn rented_where(
     config: &Config,
     store: &Store,
-    shared: &Shared,
     is: impl Fn(&RentedMachine) -> bool,
 ) -> Result<Vec<String>, StoreError> {
-    if !shared.renting() || !config.hosts.values().any(|host| host.rented.is_some()) {
+    if !config.hosts.values().any(|host| host.rented.is_some()) {
         return Ok(Vec::new());
     }
     let machines = store.live_rented_machines()?;
@@ -177,7 +172,7 @@ impl Checks<'_> {
             self.without,
             self.config.own_repo(),
         )? {
-            let asleep = asleep(self.config, self.store, self.shared)?;
+            let asleep = asleep(self.config, self.store)?;
             if !self.store.leave_out_asleep(deploy.id, &asleep)? {
                 return Ok(deploy);
             }
@@ -217,8 +212,8 @@ impl Checks<'_> {
                 return Err(self.refused(format!("{host} runs no worker to leave out")));
             }
         }
-        let mut away = asleep(config, self.store, shared)?;
-        away.extend(waking(config, self.store, shared)?);
+        let mut away = asleep(config, self.store)?;
+        away.extend(waking(config, self.store)?);
         let (_, down) = crate::service::daemon::workers_up(config, shared);
         let review_down = (review && shared.workers.get(REVIEW_WORKER).is_none())
             .then(|| REVIEW_WORKER.to_string());

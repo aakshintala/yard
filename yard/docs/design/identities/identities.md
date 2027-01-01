@@ -160,7 +160,7 @@ Every command below is refused over the network for role and admin identities, b
 | `state check` (contracts.md, Migrations) | | yes | yes | | | |
 | `state rebuild` (contracts.md, Migrations; `yardd` only) | | yes | the role with `chief = true` only | | | |
 | `host forget` (worker.md) | | yes | yes | | | |
-| `host rent`, `host sleep`, `host delete`, `host list` (machines.md section 5; refused over the network; until renting is turned on all but `host list` answer "Renting machines isn't ready yet") | | yes | the role with `chief = true` only | | | |
+| `host rent`, `host sleep`, `host delete`, `host list` (machines.md section 5; refused over the network) | | yes | the role with `chief = true` only | | | |
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | | | |

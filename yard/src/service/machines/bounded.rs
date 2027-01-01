@@ -119,6 +119,9 @@ impl Rental for Bounded {
         self.call(move |rental| rental.price_details(&size))
     }
     /// Fixed in the adapter: no service is asked.
+    fn longest_deadline(&self) -> Result<Option<u64>> {
+        self.call(|rental| rental.longest_deadline())
+    }
     fn facts(&self) -> Facts {
         self.rental.facts()
     }

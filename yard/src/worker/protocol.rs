@@ -29,6 +29,9 @@ pub const BUILD: &str = match option_env!("YARD_BUILD") {
     None => "unknown",
 };
 
+/// The same commit with all its digits; none when the build can't say.
+pub(crate) const COMMIT: Option<&str> = option_env!("YARD_COMMIT");
+
 /// What a `register` that names no build is shown as.
 pub(crate) const UNKNOWN_BUILD: &str = "unknown";
 

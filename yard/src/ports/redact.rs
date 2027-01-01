@@ -43,17 +43,29 @@ impl KnownConfig for Known {
     /// The values for yardd's config: the token files it loads, the App
     /// keys, `YARD_TOKEN`, the configured hosts and the console's origin.
     fn from_config(config: &Config) -> Known {
-        let mut files: Vec<&PathBuf> = Vec::new();
+        let mut files: Vec<PathBuf> = Vec::new();
         for github in config.github.iter() {
-            files.extend(github.agents.key_path.as_ref());
-            files.extend(github.reviewer.key_path.as_ref());
+            files.extend(github.agents.key_path.clone());
+            files.extend(github.reviewer.key_path.clone());
         }
-        files.extend(config.client.token_file.as_ref());
+        files.extend(config.client.token_file.clone());
         files.extend(
             config
                 .hosts
                 .values()
-                .filter_map(|host| host.worker_token.as_ref()),
+                .filter_map(|host| host.worker_token.clone()),
+        );
+        files.extend(
+            config
+                .rentals
+                .values()
+                .filter_map(|rental| rental.key_file()),
+        );
+        files.extend(
+            config
+                .network
+                .iter()
+                .filter_map(|network| network.key_file()),
         );
         let mut secrets: Vec<String> = Vec::new();
         for text in files
