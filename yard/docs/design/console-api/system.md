@@ -43,6 +43,10 @@ The look: `mocks/mac/mock-fuel.html`, with Fuel.
 System answers three things in order: is anything wrong, what is it doing, what runs out first.
 Every line of the page starts at one left edge.
 From 900px it is a card beside the left column, at most 860px wide.
+The Machines tab shows a rented host's state as asleep, waking or up, and its current month's cost against its limit; it gives the disk's retention date when known.
+A rented host recorded down is shown as disconnected, not as waking.
+An asleep host is not a fault and is excluded from connected and missing counts wherever they are shown.
+A missing rental field from an older yardd leaves the existing host presentation unchanged.
 
 | Part | Rule |
 |---|---|

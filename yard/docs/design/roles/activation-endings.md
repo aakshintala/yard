@@ -111,7 +111,7 @@ When it starts:
 - On demand: `yard status --note <repo>` (contracts.md), from a role, the owner or admin.
   It starts the activation and prints its id (`A-<id>`); when that is the preparation run (below), it says so and that the note follows it.
   It does not wait for the post or print it: the post shows in the channel, or, after a settled end with nothing to say, nothing does.
-- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a ticket, `visible` or not.
+- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; or the merge of a ticket, `visible` or not. A question or alert to the owner is not activity: the owner sees it as a card, and it starts no note.
   A note is not started while the repo's last one, or a preparation run, is queued or running.
   A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it.
   What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210402_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again.
@@ -154,7 +154,7 @@ Every item is listed unless the byte limit below leaves it out:
 | Section | What it lists |
 |---|---|
 | Header | The repo, the time, and when the last note started (or that this is the first) |
-| Owed to the owner (cards and parks) | Parks the owner takes, with their park line, and each question or alert waiting on the owner (console-api.md, Needs you), with its body in one line: a question's title, context, options and recommendation, up to 800 bytes about one of the repo's tickets or from its role about none |
+| Owed to the owner (parks) | Parks the owner takes, with their park line. Questions and alerts to the owner are left out: the owner sees them as cards (console-api.md, Needs you) (The status note) |
 | Merge holds | Each held ticket, who held it, since when and why |
 | Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause; marked "stopped by the owner" when it is a `stopped` park whose stop the owner or admin made, not a role or `yardd`; and, when an owner's decision on its ticket that still holds was recorded after the park began, with that decision's first line, or, for a record for another recorder only, its id and recorder and none of its words (D-1452-1). An answer that is pending, used, expired, ended, replaced or retracted does not mark it (identities.md section 4a) |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |

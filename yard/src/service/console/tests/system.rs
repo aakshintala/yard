@@ -11,6 +11,103 @@ use crate::ports::job_runner::JobKind;
 use crate::store::{Reason, ReviewKind, Waiting};
 use crate::types::{JobId, PrNumber, ReviewId};
 
+#[test]
+fn api_system_reads_rented_machine_state_and_spending_without_a_service_call() {
+    use crate::store::machines::{MachineCost, MachineWatch, RentedMachine};
+    let world = world("system-rental", Duration::from_secs(5));
+    let mut config = (*world.live.get()).clone();
+    config.rentals.insert(
+        "boat".into(),
+        crate::config::rentals::Rental {
+            kind: "boat".into(),
+            key_path: Some("unused-key".into()),
+            key_credential: None,
+        },
+    );
+    world.live.replace(config.clone(), toml::Table::new());
+    let mut machine = RentedMachine {
+        id: 0,
+        host: "lane-host".into(),
+        service: "boat".into(),
+        service_id: Some("fake".into()),
+        label: "fake".into(),
+        wanted: "asleep".into(),
+        why: "idle".into(),
+        setup_step: None,
+        leaving_step: None,
+        question: "yes".into(),
+        size: "default".into(),
+        hourly_price: 1.0,
+        storage_price: 2.0,
+        plan: "fake".into(),
+        monthly_limit: 40.0,
+        gone: false,
+    };
+    machine.id = world.store.create_rented_machine(&machine).unwrap();
+    world
+        .store
+        .put_machine_watch(
+            machine.id,
+            &MachineWatch {
+                stopped_at: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let rental = || {
+        let value: Value = serde_json::from_str(body(&owner_get(&world, "/api/system"))).unwrap();
+        value["hosts"][0]["rental"].clone()
+    };
+    assert_eq!(
+        rental(),
+        json!({"state": "asleep", "spent_usd": 2.0, "limit_usd": 40.0, "disk_kept_until": "1970-01-15"})
+    );
+    for spent in [39.0, 40.0] {
+        world
+            .store
+            .put_machine_cost(
+                machine.id,
+                &MachineCost {
+                    month: "1970-01".into(),
+                    service_cost: Some(spent),
+                    told: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(rental()["spent_usd"], json!(spent));
+    }
+    machine.wanted = "up".into();
+    world.store.update_rented_machine(&machine).unwrap();
+    assert_eq!(rental()["state"], "up");
+    config.hosts.get_mut("lane-host").unwrap().rented = Some(
+        toml::from_str("rental = 'boat'\nsize = 'default'\nmonthly_limit_usd = 40.0").unwrap(),
+    );
+    world.live.replace(config, toml::Table::new());
+    assert_eq!(rental()["state"], "waking");
+    world
+        .store
+        .put_machine_watch(
+            machine.id,
+            &MachineWatch {
+                down_since: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(rental()["state"], "down");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _far = listener.accept().unwrap().0;
+    assert!(world.shared.workers.insert(Arc::new(
+        crate::ports::job_runner::remote::Connection::new("lane-host", near)
+    )));
+    assert_eq!(rental()["state"], "up");
+    machine.hourly_price = 0.0;
+    machine.monthly_limit = 0.0;
+    world.store.update_machine_yes(&machine).unwrap();
+    assert_eq!(rental()["spent_usd"], Value::Null);
+}
+
 fn ticket(world: &World, title: &str, blocked_by: &[TicketId]) -> TicketId {
     crate::store::testing::ticket(&world.store, title, blocked_by).id
 }

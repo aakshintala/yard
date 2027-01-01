@@ -395,7 +395,17 @@ fn column(k: &Kit) -> El {
 
 fn machine(n: usize, h: &Host, k: &Kit) -> El {
     let watch = !h.past.is_empty() || h.serves_none.is_some();
-    let (said, state) = if h.connected {
+    let (said, state) = if h.asleep() {
+        (
+            format!("{}, asleep", h.shown()),
+            row().child(text("Asleep").font(k.ty.small).color(k.c.text_muted)),
+        )
+    } else if h.waking() {
+        (
+            format!("{}, waking", h.shown()),
+            row().child(text("Waking").font(k.ty.small).color(k.c.text_muted)),
+        )
+    } else if h.connected {
         (
             format!(
                 "{}{}, {}, {}",
@@ -438,7 +448,7 @@ fn machine(n: usize, h: &Host, k: &Kit) -> El {
                         .wrap(),
                 )
                 .children(
-                    h.connected.then(|| {
+                    (h.connected && !h.asleep()).then(|| {
                         mark(if watch { Mark::Watch } else { Mark::Good }, k).shrink_by(0.0)
                     }),
                 )
