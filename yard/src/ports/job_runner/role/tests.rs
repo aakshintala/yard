@@ -32,8 +32,11 @@ fn remote_mark_waits_for_disconnected_worker() {
         }),
     };
     fs::write(dir.join(MARK), serde_json::to_vec(&mark).unwrap()).unwrap();
-    let (unreachable, error) = RoleAccount::marked_events(&dir, key, 0).unwrap_err();
-    assert!(unreachable, "a disconnected worker should wait, not report: {error}");
+    let (unreachable, error) = RoleAccount::marked_events(&dir, key, 0, None).unwrap_err();
+    assert!(
+        unreachable,
+        "a disconnected worker should wait, not report: {error}"
+    );
 }
 
 #[test]

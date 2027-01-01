@@ -42,6 +42,7 @@ mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod release_waits;
+mod remote_role_logs;
 mod reserve;
 mod role_host_now;
 mod role_logs;

@@ -80,6 +80,7 @@ impl Dispatcher {
         let config = self.config.clone();
         let clock = self.clock.clone();
         let work = self.shared.work.clone();
+        let workers = self.shared.workers.clone();
         let unreadable = self.unreadable_marks.clone();
         match std::thread::Builder::new()
             .name("role-session-logs".into())
@@ -110,14 +111,25 @@ impl Dispatcher {
                                 continue;
                             }
                         };
-                        if failed_sockets.contains(&socket) {
+                        let remote = match crate::ports::job_runner::role::marked_route(&path) {
+                            Ok(route) => route.is_some(),
+                            Err(error) => {
+                                eprintln!("yardd: reading the runner mark of {key}: {error}");
+                                continue;
+                            }
+                        };
+                        if !remote && failed_sockets.contains(&socket) {
                             continue;
                         }
-                        if let Err((unreachable, error)) = pull(&store, &key, &path) {
-                            if unreachable {
+                        if let Err((unreachable, error)) = pull(&store, &key, &path, &workers) {
+                            if unreachable && !remote {
                                 failed_sockets.insert(socket);
                             }
-                            eprintln!("yardd: storing the runner session log of {key}: {error}");
+                            if !unreachable || !remote {
+                                eprintln!(
+                                    "yardd: storing the runner session log of {key}: {error}"
+                                );
+                            }
                         }
                     }
                     store
@@ -135,14 +147,19 @@ impl Dispatcher {
     }
 }
 
-fn pull(store: &Store, key: &str, dir: &std::path::Path) -> Result<(), (bool, String)> {
+fn pull(
+    store: &Store,
+    key: &str,
+    dir: &std::path::Path,
+    workers: &crate::ports::job_runner::remote::Workers,
+) -> Result<(), (bool, String)> {
     let store_error = |error: crate::store::StoreError| (false, error.to_string());
     if store.session_log_whole(key).map_err(store_error)? {
         return Ok(());
     }
     let mut next = store.log_next(key).map_err(store_error)?;
     loop {
-        let (batch, ended) = RoleAccount::marked_events(dir, key, next)?;
+        let (batch, ended) = RoleAccount::marked_events(dir, key, next, Some(workers))?;
         let expected = next + batch.lines.len() as u64;
         next = store
             .log_append(key, next, &batch.lines)
