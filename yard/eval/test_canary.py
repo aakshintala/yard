@@ -368,7 +368,7 @@ class Role(unittest.TestCase):
             stopped_at = None
 
             def __init__(self, root, yard, yardd, *_):
-                self.paths, self.rows = (yard, yardd), []
+                self.paths, self.rows, self.posts = (yard, yardd), [], []
                 db = sqlite3.connect(os.path.join(root, "yard.db"))
                 db.execute("CREATE TABLE compactions (activation)")
                 db.close()
@@ -381,6 +381,7 @@ class Role(unittest.TestCase):
                 pass
 
             def post(self, *args):
+                self.posts.append(args)
                 return 1
 
             def cli(self, *args):
@@ -405,13 +406,130 @@ class Role(unittest.TestCase):
                        "program_dir": "/candidate", **limits}
             with self.subTest(limits=limits), \
                  mock.patch.object(checks, "Factory", Factory), \
+                 mock.patch.object(checks, "step_result", return_value=("passed", "")), \
                  mock.patch.object(checks, "build_bins", side_effect=AssertionError("built the checkout")), \
                  mock.patch.object(checks, "forget_sessions"):
                 report = checks.judge("claude", "m", checks.observe(request))
                 self.assertEqual(made[-1].paths, ("/candidate/yard", "/candidate/yardd"))
                 self.assertEqual(len(made[-1].rows), activations)
+                if activations == 3:
+                    self.assertEqual(len(made[-1].posts[-1]), 1)
+                    self.assertIn("This is a test of a long session", made[-1].posts[-1][0])
                 self.assertEqual(report.get("stopped_at"), stopped)
                 self.assertEqual(report["tokens"]["input"], 60 * activations)
+
+    def test_observe_retries_only_skips_and_respects_limits(self):
+        checks = canary.role_check
+
+        def run_case(mode, **limits):
+            made = []
+            clock = [0]
+
+            class Factory:
+                stopped_at = None
+
+                def __init__(self, root, *_):
+                    self.root, self.rows, self.topics, self.calls = root, [], {}, []
+                    self.nonce = None
+                    with open(os.path.join(root, "roles", "check.md")) as f:
+                        self.codeword = f.read().split("Your codeword is ")[1].split(".")[0]
+                    db = sqlite3.connect(os.path.join(root, "yard.db"))
+                    db.execute("CREATE TABLE compactions (activation)")
+                    db.close()
+                    made.append(self)
+
+                def start(self):
+                    pass
+
+                def stop(self):
+                    pass
+
+                def post(self, text, reply_to=None):
+                    if reply_to is None:
+                        topic = len(self.topics) + 1
+                        self.topics[topic] = [text]
+                        return topic
+                    self.topics[reply_to].append(text)
+                    if "--text " in text and "--fyi asker" in text:
+                        self.nonce = text.split("--text ")[1].split()[0]
+                    return reply_to
+
+                def cli(self, *args):
+                    if args[0] == "read":
+                        return {"root": {}, "replies": ([{"body": self.nonce, "sender": "check"}]
+                                                           if self.nonce else [])}
+                    return self.rows
+
+                def activate(self, topic):
+                    posts = self.topics[topic]
+                    if posts[0].startswith("This is a test of a long session"):
+                        kind = "compaction"
+                    elif posts[-1] == checks.SECOND:
+                        kind = "resume" if len(self.calls) == 1 else "retry_resume"
+                    elif "one random word" in posts[-1] and "codeword" not in posts[-1]:
+                        kind = "retry_first"
+                    else:
+                        kind = "first"
+                    self.calls.append(kind)
+                    row = {"id": len(self.rows) + 1, "tokens_in": 60, "tokens_out": 40,
+                           "model": "m", "declared": True}
+                    self.rows.append(row)
+                    turn = {"said": "", "tools": [], "denied": [], "error": "",
+                            "tokens_in": 60, "tokens_out": 40, "version": "1", "resumed": False}
+                    if kind == "first":
+                        turn["said"] = ("wrong" if mode == "failed" else self.codeword) + " TOOLS=Bash INSTRUCTIONS=none"
+                        turn["denied"] = ["marker denied"]
+                    elif kind == "retry_first":
+                        turn["said"] = "PICKED=albatross" if mode != "twice" else "no word"
+                    elif kind in ("resume", "retry_resume"):
+                        turn.update(said="RECALL=albatross", resumed=True)
+                        if mode == "time" and kind == "resume":
+                            clock[0] = 100
+                    else:
+                        turn.update(said="done", compacted=mode != "unavailable")
+                        if mode == "unavailable":
+                            turn["error"] = "API Error: 529 overloaded"
+                        elif mode != "failed":
+                            db = sqlite3.connect(os.path.join(self.root, "yard.db"))
+                            db.execute("INSERT INTO compactions VALUES (?)", (row["id"],))
+                            db.commit()
+                            db.close()
+                    return row, turn
+
+            request = {"driver": "claude", "program": "tool", "model": "m", "deadline_secs": 30,
+                       "program_dir": "/candidate", **limits}
+            with mock.patch.object(checks, "Factory", Factory), \
+                 mock.patch.object(checks, "PARTS", 1), \
+                 mock.patch.object(checks, "PART_BYTES", 60), \
+                 mock.patch.object(checks.time, "monotonic", side_effect=lambda: clock[0]), \
+                 mock.patch.object(checks, "forget_sessions"), redirect_stderr(io.StringIO()):
+                report = checks.judge("claude", "m", checks.observe(request))
+            return report, made[0].calls
+
+        report, calls = run_case("pass")
+        self.assertEqual(calls, ["first", "resume", "retry_first", "retry_resume", "compaction"])
+        self.assertEqual(report["result"], "passed")
+        self.assertTrue(report["steps"][1]["retried"])
+        self.assertEqual([s["result"] for s in report["steps"]], ["passed"] * 7)
+        report, calls = run_case("twice")
+        self.assertEqual(report["result"], "not_run")
+        self.assertTrue(report["steps"][1]["retried"])
+        self.assertEqual(calls.count("retry_first"), 1)
+        for mode, expected in (("failed", "failed"), ("unavailable", "unavailable")):
+            report, calls = run_case(mode)
+            self.assertEqual(report["steps"][6]["result"], expected)
+            self.assertNotIn("retried", report["steps"][6])
+            self.assertEqual(calls.count("compaction"), 1)
+            if mode == "failed":
+                self.assertEqual(report["steps"][0]["result"], "failed")
+                self.assertNotIn("retried", report["steps"][0])
+                self.assertTrue(report["steps"][1]["retried"])
+        for mode, limits in (("pass", {"max_tokens": 200}), ("time", {"total_secs": 50})):
+            report, calls = run_case(mode, **limits)
+            self.assertNotIn("retry_first", calls)
+            self.assertEqual(report["steps"][1]["result"], "not_run")
+            self.assertNotIn("retried", report["steps"][1])
+            self.assertIn(report["stopped_at"], ("time", "tokens"))
 
     def test_a_tool_that_does_everything_passes_and_the_report_names_it(self):
         code, report = self.check(seen_everything())
@@ -472,6 +590,36 @@ class Role(unittest.TestCase):
         self.assert_step(6, lambda f: f["turns"]["first"].update(tools=[]), "not_run", "not_run")
         self.assert_step(7, lambda f: f["turns"]["compaction"].update(compacted=False),
                          "not_run", "not_run")
+
+    def test_retry_changes_only_a_skipped_result(self):
+        facts = seen_everything()
+        facts["turns"]["compaction"].update(compacted=False)
+        facts["retries"] = {"compaction": ("passed", "")}
+        self.assertEqual(self.check(facts)[1]["result"], "passed")
+        facts["retries"]["compaction"] = ("not_run", "still skipped")
+        self.assertEqual(self.check(facts)[1]["result"], "not_run")
+        facts["turns"]["compaction"].update(compacted=True)
+        facts["compaction_rows"] = 0
+        facts["retries"]["compaction"] = ("passed", "")
+        failed = self.check(facts)[1]["steps"][6]
+        self.assertEqual(failed["result"], "failed")
+        self.assertNotIn("retried", failed)
+
+    def test_incomplete_steps_keep_the_sessions_evidence(self):
+        facts = seen_everything()
+        facts["turns"]["first"].update(said="PICKED=albatross\nfirst explanation")
+        facts["turns"]["resume"].update(said="resume explanation", resumed=False)
+        facts["turns"]["compaction"].update(
+            said="compaction explanation", compacted=False, tokens_in=12345,
+            tools=[{"name": "Bash", "text": "cat /tmp/fill/part-00.txt"},
+                   {"name": "Bash", "text": "cat /tmp/fill/part-01.txt"}])
+        report = self.check(facts)[1]
+        self.assertIn("resume explanation", report["steps"][1]["detail"])
+        self.assertIn("first explanation", report["steps"][4]["detail"])
+        detail = report["steps"][6]["detail"]
+        self.assertIn("compaction explanation", detail)
+        self.assertIn("12345", detail)
+        self.assertIn("2 cat", detail)
 
     def test_a_tool_with_no_activation_launch_is_reported_as_unable_to_run_a_role(self):
         code, report = self.check({}, driver="fiber")

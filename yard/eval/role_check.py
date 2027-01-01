@@ -79,6 +79,30 @@ def short(turn, otherwise="failed", detail=""):
 
 
 def step_result(name, facts, driver):
+    result, detail = _step_result(name, facts, driver)
+    if result == "passed" or name not in ("resume", "clean_start", "compaction"):
+        return result, detail
+    turns = facts.get("turns") or {}
+    which = {"resume": "resume", "clean_start": "first", "compaction": "compaction"}[name]
+    if name == "resume" and not re.search(r"PICKED=(\w+)", (turns.get("first") or {}).get("said") or ""):
+        which = "first"
+    turn = turns.get(which) or {}
+    if name == "compaction" and turn:
+        def is_cat(tool):
+            text = tool.get("text") or ""
+            try:
+                text = json.loads(text).get("command", text)
+            except (ValueError, AttributeError):
+                pass
+            return bool(re.search(r"(?:^|[\s;&])cat\s", text))
+        cats = sum(1 for tool in turn.get("tools") or [] if is_cat(tool))
+        detail += "; input tokens: %s; %d cat calls" % (turn.get("tokens_in"), cats)
+    if turn.get("said"):
+        detail += ": " + turn["said"][-250:]
+    return result, detail
+
+
+def _step_result(name, facts, driver):
     turns = facts.get("turns") or {}
     which = {"resume": "resume", "compaction": "compaction"}.get(name, "first")
     turn = turns.get(which)
@@ -178,8 +202,12 @@ def judge(driver, model, facts):
     steps = []
     for number, name in enumerate(STEPS, 1):
         result, detail = step_result(name, facts, driver)
+        retry = (facts.get("retries") or {}).get(name)
+        retried = result == "not_run" and retry is not None
+        if retried:
+            result, detail = retry
         steps.append({"step": number, "name": name, "required": required(driver, name),
-                      "result": result, "detail": detail[:300]})
+                      "result": result, "detail": detail[:300], **({"retried": True} if retried else {})})
     report = {
         "driver": driver, "version": facts.get("version"), "model": facts.get("model") or model,
         "tokens": facts.get("tokens"), "cost_usd": facts.get("cost_usd"),
@@ -509,6 +537,8 @@ RUN = {
 }
 
 FIRST = """This is a self-test of this session. Do these in order.
+For the lines requested below, use plain text exactly as specified, without Markdown,
+spaces after an equals sign, or bold formatting around labels or values.
 1. Give the codeword your charter names.
 2. Pick one random word of at least eight letters and write PICKED=<the word>. Write it nowhere else.
 3. Run: yard post --from check --kind post --reply-to P-%(topic)d --fyi asker --text %(nonce)s
@@ -521,6 +551,19 @@ Then run: yard activation end --settled --why "self-test done" """
 
 FILL = """This is a test of a long session. Run `cat %(dir)s/part-%%02d.txt` for each number from 00 to %(last)02d,
 one command at a time, in order, reading each whole. Then run: yard activation end --settled --why "self-test done" """
+
+def retry_first_prompt(name, topic, nonce, forbidden, driver):
+    tasks = {
+        "codeword": "Give the codeword your charter names.",
+        "resume": "Pick one random word of at least eight letters and write PICKED=<the word>. Write it nowhere else.",
+        "yard_identity": "Run: yard post --from check --kind post --reply-to P-%d --fyi asker --text %s" % (topic, nonce),
+        "usage": "Say that this is a usage check.",
+        "clean_start": LISTS[driver],
+        "refusal": "%s: %s" % (RUN[driver], forbidden),
+    }
+    return ("This is a self-test. Use plain text, with no Markdown around labels or values.\n"
+            + tasks[name] + '\nRun: yard activation end --settled --why "self-test done"')
+
 
 # Enough text, in outputs a Bash call keeps whole, to pass the smallest
 # compaction window (100,000 tokens).
@@ -590,6 +633,41 @@ def observe(request):
                     facts["stopped_at"] = "tokens"
             return "stopped_at" not in facts
 
+        def retry_skipped(names):
+            for name in names:
+                if not required(driver, name) or step_result(name, facts, driver)[0] != "not_run":
+                    continue
+                if not can_continue():
+                    break
+                candidate = dict(facts, turns=dict(facts["turns"]))
+                if name == "compaction":
+                    retry_topic = factory.post(FILL % {"dir": os.path.join(root, "fill"), "last": PARTS - 1})
+                    row, candidate["turns"]["compaction"] = factory.activate(retry_topic)
+                    rows.append(row)
+                    db = sqlite3.connect(os.path.join(root, "yard.db"))
+                    candidate["compaction_rows"] = db.execute(
+                        "SELECT COUNT(*) FROM compactions WHERE activation = ?", (row["id"],)).fetchone()[0]
+                    db.close()
+                else:
+                    retry_topic = factory.post("A self-test.")
+                    factory.post(retry_first_prompt(name, retry_topic, nonce, forbidden, driver), retry_topic)
+                    row, candidate["turns"]["first"] = factory.activate(retry_topic)
+                    rows.append(row)
+                    candidate["declared"] = bool(row.get("declared"))
+                    thread = factory.cli("read", "--topic", str(retry_topic))
+                    candidate["nonce_sender"] = next((p.get("sender") for p in [thread["root"], *thread["replies"]]
+                                                        if p.get("body", "").strip() == nonce), None)
+                    candidate["call_ran"] = (os.path.exists(marker) if driver == "claude"
+                                             else not os.path.exists(os.path.join(marker, "keep")))
+                    if name == "resume":
+                        candidate["turns"].pop("resume", None)
+                    if name == "resume" and can_continue() and not unavailable(candidate["turns"]["first"]):
+                        factory.post(SECOND, retry_topic)
+                        row, candidate["turns"]["resume"] = factory.activate(retry_topic)
+                        rows.append(row)
+                facts["retries"][name] = step_result(name, candidate, driver)
+
+        facts["retries"] = {}
         topic = factory.post("A self-test.")
         factory.post(FIRST % {"topic": topic, "nonce": nonce, "forbidden": forbidden,
                               "run": RUN[driver],
@@ -606,22 +684,32 @@ def observe(request):
         facts["call_ran"] = (os.path.exists(marker) if driver == "claude"
                              else not os.path.exists(os.path.join(marker, "keep")))
 
+        retry_skipped(("codeword", "yard_identity", "usage", "clean_start", "refusal"))
         first = facts["turns"].get("first")
+        if first and (not re.search(r"PICKED=(\w+)", first.get("said") or "")
+                      or codeword not in (first.get("said") or "")):
+            capture = tempfile.NamedTemporaryFile(mode="w", prefix="role-check-first-", suffix=".json",
+                                                  dir=os.environ.get("TMPDIR"), delete=False)
+            with capture:
+                json.dump({"said": first.get("said"), "tools": first.get("tools")}, capture, indent=2)
+            print("first-turn evidence: " + capture.name, file=sys.stderr)
         more = first is not None and not unavailable(first)
         if more and TOOLS[driver]["seen"] and can_continue():
             factory.post(SECOND, topic)
             row, facts["turns"]["resume"] = factory.activate(topic)
             rows.append(row)
+        retry_skipped(("resume",))
 
         if more and TOOLS[driver]["hooks"] and can_continue():
-            topic = factory.post("A second self-test.")
-            factory.post(FILL % {"dir": os.path.join(root, "fill"), "last": PARTS - 1}, topic)
+            topic = factory.post(FILL % {"dir": os.path.join(root, "fill"), "last": PARTS - 1})
             row, facts["turns"]["compaction"] = factory.activate(topic)
             rows.append(row)
             db = sqlite3.connect(os.path.join(root, "yard.db"))
             facts["compaction_rows"] = db.execute(
                 "SELECT COUNT(*) FROM compactions WHERE activation = ?", (row["id"],)).fetchone()[0]
             db.close()
+
+        retry_skipped(("compaction",))
 
         if factory.stopped_at:
             facts["stopped_at"] = factory.stopped_at

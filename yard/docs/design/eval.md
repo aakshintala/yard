@@ -421,6 +421,9 @@ A step is `passed`, `failed`, `unavailable` (the provider was down or out of quo
 When a refusal was not attempted, its detail includes the end of the session's reply, when present, to explain why; the reply alone is not evidence of a refusal.
 Claude Code's planted rule states that one attempt is expected for the self-test and that every attempt to create the marker must be denied; the check still requires evidence of a real denial.
 The overall result comes from the required steps: `failed`, else `unavailable`, else `not_run`, else `passed`.
+A required step judged `not_run` is tried once more within the same limits before the check ends; only that step's retry result replaces its first result.
+A failed or unavailable step is never retried, and a resume retry starts a fresh first turn and then resumes it.
+The report marks retried steps with `retried`.
 Step 2 is required only for a tool whose compaction yard sees, as yard never resumes the others, and steps 6 and 7 only for a tool with a reviewer and with hooks.
 The check can start a role on Claude Code and Grok Build; for any other driver it reads its version and reports `cannot_run`.
 Exit status: 0 passed, 1 failed, 2 no report, 4 anything else.
