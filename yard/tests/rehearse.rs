@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use yard::ports::clock::SystemClock;
@@ -472,6 +472,8 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
 #[cfg(target_os = "linux")] // Progress is read from /proc (rehearse/progress.rs).
 #[test]
 fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
+    use std::sync::{LazyLock, OnceLock};
+
     let yard = Yard::new("rehearse-late-start", 1, |text| text);
     back_up(&yard, "yard-1766000000000.db.zst", "");
     // The watch's time is one second for each child the start says has ended,
