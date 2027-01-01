@@ -15,15 +15,18 @@ use yard::types::Tier;
 
 use crate::{hermetic, restarts::harness::Yard};
 
-/// The newest migration but one, with its index, has not run, and the ticket
-/// state was kept by an older build.
-const BEHIND: &str = "DROP INDEX owner_ticket_changes_at;
-     DELETE FROM migrations WHERE name = '202612301201_owner_ticket_activity';
-     UPDATE ticket_state_version SET version = 0;";
+/// The ticket state was kept by an older build.
+const BEHIND: &str = "UPDATE ticket_state_version SET version = 0;";
 
 /// An hourly backup of a store with one ticket, changed by `sql`. Returns
 /// the backup's path.
 fn back_up(yard: &Yard, name: &str, sql: &str) -> PathBuf {
+    back_up_with_fold(yard, name, sql, false)
+}
+
+/// When requested, keep the newest pre-squash fixture's migration records so
+/// the backup must fold them, even when no SQL migrations follow the baseline.
+fn back_up_with_fold(yard: &Yard, name: &str, sql: &str, fold: bool) -> PathBuf {
     let made = yard.root.join("tmp/made.db");
     let store = Store::open(&made, Arc::new(SystemClock)).unwrap();
     let ticket = store
@@ -47,6 +50,35 @@ fn back_up(yard: &Yard, name: &str, sql: &str) -> PathBuf {
         .unwrap();
     drop(store);
     let conn = rusqlite::Connection::open(&made).unwrap();
+    if fold {
+        let before = rusqlite::Connection::open(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("store/src/store/testdata/pre_squash.db"),
+        )
+        .unwrap();
+        let generation: i64 = before
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .unwrap();
+        conn.execute("DELETE FROM migrations WHERE name = '0000_baseline'", [])
+            .unwrap();
+        let mut records = before
+            .prepare("SELECT name, applied_at FROM migrations")
+            .unwrap();
+        let rows = records
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .unwrap();
+        for row in rows {
+            let (name, applied_at) = row.unwrap();
+            conn.execute(
+                "INSERT OR IGNORE INTO migrations (name, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![name, applied_at],
+            )
+            .unwrap();
+        }
+        conn.pragma_update(None, "application_id", generation)
+            .unwrap();
+    }
     conn.execute_batch(sql).unwrap();
     conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
         .unwrap();
@@ -134,7 +166,7 @@ fn a_good_build_passes_and_reaches_nothing_of_the_install() {
     let console = std::net::TcpListener::bind(yard.listen()).unwrap();
     let socket = std::os::unix::net::UnixListener::bind(&yard.config.service.socket).unwrap();
 
-    let backup = back_up(
+    let backup = back_up_with_fold(
         &yard,
         "yard-1766000000000.db.zst",
         &format!(
@@ -147,6 +179,7 @@ fn a_good_build_passes_and_reaches_nothing_of_the_install() {
              INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, bound_to, added_at)
                 VALUES ('https://127.0.0.1:1/push', 'key', 'auth', 'phone', 'here', 1);"
         ),
+        true,
     );
     // Store::open refuses both pending SQL migrations and pending folds.
     let check = yard.root.join("tmp/pending-check.db");
