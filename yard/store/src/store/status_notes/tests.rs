@@ -176,6 +176,32 @@ fn a_note_is_due_only_after_its_period_and_only_with_pack_activity() {
 }
 
 #[test]
+fn ticketless_role_questions_start_at_most_one_scheduled_note() {
+    let (store, _) = activating();
+    let mut routing = crate::store::testing::routing();
+    routing.activating = store.routing.activating.clone();
+    for repo in ["example/a", "example/b", "example/c", "example/d"] {
+        routing.repo_roles.insert(repo.to_string(), ROLE.to_string());
+    }
+    let store = store.with_routing(routing);
+    for title in ["First question?", "Second question?"] {
+        let body = json!({
+            "topic": "widgets", "keep_list": false, "title": title,
+            "context": ["A decision is needed."], "options": [
+                {"key": "A", "label": "Yes", "recommended": true}],
+            "recommendation": "Yes."
+        }).to_string();
+        store.new_post(&crate::store::NewPost {
+            sender: ROLE.to_string(), addressee: Some(OWNER.to_string()),
+            kind: crate::store::PostKind::Question, ticket: None,
+            reply_to: None, body,
+        }).unwrap();
+    }
+    let queued = store.queue_due_status(4).unwrap();
+    assert!(queued.len() <= 1, "expected at most one note, got {}", queued.len());
+}
+
+#[test]
 fn a_merge_hold_counts_as_activity() {
     let (store, clock) = activating();
     let since = Through::default();
