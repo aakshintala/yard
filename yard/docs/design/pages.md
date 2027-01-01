@@ -317,15 +317,17 @@ The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-f
 It builds release with `page-viewer` (through a slot only when `YARD_JOB` is set), opens both bundled samples separately, then zero and ten pages, and records device, OS, frame logs and RSS after 15 seconds for each process.
 It writes only the report and build output, uses no sign-in or ordinary app preferences, and stops only its own windows.
 
-With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback.
+With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback on the Mac, or `on_ready` on iOS after its first drawn frame.
 It includes file reading, checking, constructing the view, layout and rendering/submission, but excludes process launch and GPU prewarm.
 For ten pages the viewer scrolls top to bottom, 40 points per drawn frame, requesting frames at 60 Hz.
-It logs every interval between successive drawn callbacks with its ending offset.
+On the Mac it logs every interval between successive drawn callbacks with its ending offset.
+On iOS the `ui_frame_poll` signal instead times from frame to frame on the UI thread: a poll at the requested offset completes a step, while an unchanged offset requests it again without counting a step.
+These polls do not measure what reached the screen.
 The first interval is reported apart and left out of the slowest, median, count and budget comparison.
 An offset that matches neither the last requested target nor the previous offset, within 0.5 points, marks the run disturbed by other scrolling; a disturbed run is repeated and is not scored as a hit or a miss.
-These intervals include timer/vsync scheduling and draw/submission, not verified on-screen scanout.
-The pinned toolkit is Rune, which offers this callback; no gpui API is used.
-The after-presented signal did not fire in the earlier simulator run, so the submission-side signal is used rather than waiting for it.
+These intervals include timer/vsync scheduling and UI-thread work, not verified on-screen scanout.
+The pinned toolkit is Rune; its iOS driver does not call the frame-drawn callback, so the phone uses ready and poll signals instead.
+The after-presented signal did not fire in the earlier simulator run.
 
 The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth.
 A frame-budget hit is not proof of zero physical dropped frames.
@@ -337,13 +339,17 @@ RSS without completed draw/scroll callbacks does not establish the memory target
 
 On a Mac with Xcode and a paired, trusted and unlocked iPhone, install the inspection copy with `python3 app/install.py iphone --page-viewer`.
 It uses the normal identifier, profile and entitlements and installs over the existing app without uninstalling it; reinstall the ordinary copy with `python3 app/install.py iphone` afterwards.
-Keep the phone awake and do not touch it while measuring; each case replaces the running instance of this bundle.
+The measured viewer uses Rune's keep-awake while it runs; the ordinary app and unmeasured viewer do not.
+Do not touch the phone while measuring; each case replaces the running instance of this bundle.
 Find its devicectl device identifier with `xcrun devicectl list devices` and use the configured iPhone bundle identifier.
 Run `python3 app/measure_viewer_phone.py DEVICE BUNDLE --with-pages-bytes N --without-pages-bytes N --size-method 'describe both builds and exports' > report.txt` from the repo root.
 The runner launches each bundled sample alone, then zero and ten pages; it captures the console for 25 seconds per case, and records the frame logs, the app's own 15-second RSS, and the same targets as the Mac report.
 An exit, launch error, locked device, missing callback, incomplete scroll, invalid or duplicate memory event is named or marked unmeasured, not scored as a figure.
 A disturbed scroll is repeated, not scored; a frame budget hit is not proof of scanout or zero physical dropped frames.
 The runner does not install, uninstall or access the normal app's data, but it does terminate an existing process with the same identifier before each launch.
+
+On 2026-12-31, test copy `f32afcbc9334` recorded three rounds of RSS in decimal MB: report page 62.9, 62.4, 62.7; spending page 70.7, 70.6, 70.5; no pages 52.0, 51.5, 51.4; ten pages 75.5, 74.8, 75.2; ten minus none 23.5, 23.3, 23.8.
+Scrolling did not complete, so those memory differences do not score the target.
 
 The size inputs are actual comparable per-device download-size estimates in bytes from the same distribution/export method, not the installed bundle size, the inspection binary size, or a zip made by this runner.
 To make the comparison without adding a shipped setting, build the ordinary release at the measured revision and a temporary source-only variant of that same revision without page drawing, using the same toolchain, signing, version, device thinning and distribution export for both.

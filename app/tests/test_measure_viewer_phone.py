@@ -27,8 +27,8 @@ class PhoneReport(unittest.TestCase):
                 self.assertIsNone(phone.memory(output))
 
     def test_report_calculates_rss_and_size_only_from_valid_cases(self):
-        draw = line(event="first_draw", signal="frame_drawn", ms=42)
-        scroll = line(event="scroll", signal="frame_drawn", disturbed=False,
+        draw = line(event="first_draw", signal="ui_frame_poll", ms=42)
+        scroll = line(event="scroll", signal="ui_frame_poll", disturbed=False,
                       intervals=[{"ms": 20, "offset": 40}, {"ms": 15, "offset": 80}])
         args = ["runner", "phone-id", "bundle-id", "--with-pages-bytes", "5000",
                 "--without-pages-bytes", "4000", "--size-method", "two release exports"]
@@ -41,9 +41,31 @@ class PhoneReport(unittest.TestCase):
             ]) as launch, contextlib.redirect_stdout(out):
                 phone.main()
             self.assertIn(expected, out.getvalue())
+            self.assertIn("time from frame to frame on the UI thread, not what reached the screen", out.getvalue())
+            self.assertIn("UI-thread ready signal", out.getvalue())
+            if last:
+                self.assertIn("UI-thread frame polls", out.getvalue())
             self.assertIn("added: 1000 bytes", out.getvalue())
             self.assertIn("two release exports", out.getvalue())
             self.assertEqual([c.args[2:] for c in launch.call_args_list], [(1, 0), (1, 1), (0, 0), (10, 0)])
+
+    def test_phone_signal_requires_one_valid_line(self):
+        valid = line(event="first_draw", signal="ui_frame_poll", ms=42)
+        self.assertEqual(phone.figure(valid, "first_draw", phone.PHONE_SIGNAL), 42)
+        for output in ("", valid + "\n" + valid,
+                       line(event="first_draw", signal="frame_drawn", ms=42),
+                       line(event="first_draw", signal="ui_frame_poll", ms=-1)):
+            with self.subTest(output=output):
+                self.assertIsNone(phone.figure(output, "first_draw", phone.PHONE_SIGNAL))
+        scroll = line(event="scroll", signal="ui_frame_poll", disturbed=False,
+                      intervals=[{"ms": 20, "offset": 40}, {"ms": 16, "offset": 80}])
+        self.assertIsNotNone(phone.figure(scroll, "scroll", phone.PHONE_SIGNAL))
+        for output in ("", scroll + "\n" + scroll,
+                       line(event="scroll", signal="ui_frame_poll", disturbed=False, intervals=[]),
+                       line(event="scroll", signal="frame_drawn", disturbed=False,
+                            intervals=[{"ms": 20, "offset": 40}, {"ms": 16, "offset": 80}])):
+            with self.subTest(output=output):
+                self.assertIsNone(phone.figure(output, "scroll", phone.PHONE_SIGNAL))
 
     def test_absent_download_comparison_is_unmeasured(self):
         out = io.StringIO()
