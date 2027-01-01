@@ -100,6 +100,7 @@ pub(crate) fn is_guard_refusal(result: &str) -> bool {
     text.contains("user denied permission")
         || text.contains("the user doesn't want to proceed")
         || text.contains("permission check failed for command")
+        || text.contains("denied by the claude code auto mode classifier")
 }
 
 /// Read either harness spelling of a command, including wrapped JSON input.
@@ -969,6 +970,16 @@ mod tests {
         assert_eq!(line["text"], long);
         assert!(line.get("removed").is_none());
         assert!(log.line(&harness::Event::Session("s".into()), 1).is_none());
+    }
+
+    #[test]
+    fn ordinary_permission_error_is_not_a_guard_refusal() {
+        assert!(!is_guard_refusal(
+            "cp: cannot create file: Permission denied"
+        ));
+        assert!(is_guard_refusal(
+            "Permission for this action was denied by the Claude Code auto mode classifier. Reason: denied"
+        ));
     }
 
     #[test]

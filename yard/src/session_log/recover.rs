@@ -206,14 +206,23 @@ mod tests {
         let result = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: denied";
         let call = serde_json::json!({"type":"assistant","message":{"id":"m", "content":[{"type":"tool_use","id":"t", "name":"Bash", "input":{"command": command}}]}});
         let reply = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":result}]}});
-        std::fs::write(dir.join(format!("{session}.jsonl")), format!("{call}\n{reply}\n")).unwrap();
+        std::fs::write(
+            dir.join(format!("{session}.jsonl")),
+            format!("{call}\n{reply}\n"),
+        )
+        .unwrap();
         let stored = StoredTool {
             name: "Bash".into(),
             input: input[..2000].into(),
             result: result.into(),
             left_out: input.len() - 2000,
         };
-        assert_eq!(transcript(root.path(), session, &stored, &LogRules::default(), vec![]).unwrap().command, command);
+        assert_eq!(
+            transcript(root.path(), session, &stored, &LogRules::default(), vec![])
+                .unwrap()
+                .command,
+            command
+        );
     }
 
     #[test]
