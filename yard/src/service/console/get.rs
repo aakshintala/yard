@@ -18,6 +18,8 @@ macro_rules! routes {
 
 routes! {
     Home => "/",
+    WebSettings => "/settings",
+    WebSettingsScript => "/settings.js",
     Association => "/.well-known/apple-app-site-association",
     Enrol => "/enrol",
     EnrolScript => "/enrol.js",
@@ -148,6 +150,14 @@ impl Console {
             Route::Pages => self.pages(),
             Route::Page => self.page(path.strip_prefix(PAGES).unwrap_or_default()),
             Route::Home => Answer::asset("text/html; charset=utf-8", HOME),
+            Route::WebSettings => Answer::asset(
+                "text/html; charset=utf-8",
+                include_str!("../../../console/settings.html"),
+            ),
+            Route::WebSettingsScript => Answer::asset(
+                "text/javascript; charset=utf-8",
+                include_str!("../../../console/settings.js"),
+            ),
             Route::Association => self.app_site_association(),
             Route::Enrol => Answer::asset("text/html; charset=utf-8", ENROL),
             Route::EnrolScript => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
