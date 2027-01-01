@@ -32,6 +32,9 @@ pub enum Reason {
     Host,
     /// The rented host its worktree is on is asleep or starting.
     HostWaking,
+    /// The rented host's money for the month is used up, or its price can't be
+    /// paid now.
+    HostSpend,
     NoTools,
     Paused,
     Sweep,
@@ -54,7 +57,7 @@ pub enum Reason {
 
 impl Reason {
     #[cfg(any(test, feature = "test-support"))]
-    pub const ALL: [Reason; 28] = [
+    pub const ALL: [Reason; 29] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
@@ -67,6 +70,7 @@ impl Reason {
         Reason::Cpu,
         Reason::Host,
         Reason::HostWaking,
+        Reason::HostSpend,
         Reason::NoTools,
         Reason::Paused,
         Reason::Sweep,
@@ -100,6 +104,7 @@ impl Reason {
             Reason::Cpu => "cpu",
             Reason::Host => "host",
             Reason::HostWaking => "host_waking",
+            Reason::HostSpend => "host_spend",
             Reason::NoTools => "no_tools",
             Reason::Paused => "paused",
             Reason::Sweep => "sweep",
