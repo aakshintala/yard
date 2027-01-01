@@ -671,6 +671,7 @@ pub fn main() -> Result<(), ServiceError> {
         clock: clock.clone(),
         lanes: lanes.clone(),
         busy: Default::default(),
+        stores: Default::default(),
         work: shared.work.clone(),
     };
     named_thread("deliverer", move || deliverer.run());

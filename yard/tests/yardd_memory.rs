@@ -718,6 +718,9 @@ fn yardd_stays_within_its_memory_limit_while_waits_and_slot_takes_are_held() {
     let socket = root.join("yardd.sock");
     // Claimed by lane-host's dispatcher, so it runs a pass over each.
     let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    // On a busy host the 22 passes can keep it waiting longer than the
+    // default of 5 seconds.
+    db.busy_timeout(Duration::from_secs(30)).unwrap();
     db.execute_batch(
         "INSERT INTO claims (ticket_id, holder, claimed_at, expires_at)
              SELECT id, 'run@lane-host', created_at, 9999999999999

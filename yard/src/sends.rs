@@ -27,12 +27,14 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::cli::Reads;
 use crate::config::Config;
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::ports::job_runner::JobHandle;
+use crate::service::reads::SharedReads;
 use crate::service::work_log::WorkLog;
-use crate::store::{Store, StoreError, author_side, frame};
+use crate::store::{QueuedSend, Store, StoreError, author_side, frame};
 use crate::types::TicketId;
 
 /// The lines every brief carries about messages from yard (harness.md
@@ -115,41 +117,57 @@ pub(crate) fn deliver_job(
 
 /// Give the job its pending messages in order. A missing remote reply leaves
 /// its durable in-flight marker intact until acknowledgement reconciliation;
-/// it must not be treated as undelivered when completion arrives first.
-fn deliver_durable_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), StoreError> {
+/// it must not be treated as undelivered when completion arrives first. The
+/// store is not held while `send` waits for the supervisor.
+fn deliver_durable_job(store: &impl Reads, job: &str, send: &SendFn<'_>) -> Result<(), StoreError> {
     let mut done = BTreeSet::new();
     loop {
         let Some(next) = store
-            .pending_sends()?
+            .read(|store| store.pending_sends())??
             .into_iter()
             .find(|pending| pending.job == job && !done.contains(&pending.id))
         else {
             return Ok(());
         };
         done.insert(next.id);
-        let reconciles = store.remote_role_send(&next)?;
-        if !(reconciles && store.send_uncertain(next.id)?) && !store.send_target_runs(&next)? {
-            store.answer_send(next.id, harness::Sent::Ended)?;
+        let ready = store.read(|store| ready_to_send(store, &next))??;
+        let Some((handle, reconciles)) = ready else {
             continue;
-        }
-        let handle = JobHandle(store.send_handle(&next)?);
-        store.mark_sending(next.id, true)?;
-        match send(next.ticket, &handle, next.id, &next.text) {
-            Ok(answer) => store.answer_send(next.id, answer)?,
+        };
+        let answer = match send(next.ticket, &handle, next.id, &next.text) {
+            Ok(answer) => answer,
             Err(PortError::HostDown { .. }) => {
                 // Only remote role sends have receipts to reconcile. Lane
                 // and local sends must remain available to the next brief.
                 if !reconciles {
-                    store.mark_sending(next.id, false)?;
+                    store.read(|store| store.mark_sending(next.id, false))??;
                 }
                 return Ok(());
             }
             Err(error) => {
                 eprintln!("yardd: sending {} to {job}: {error}", next.item);
-                store.answer_send(next.id, harness::Sent::Ended)?;
+                harness::Sent::Ended
             }
-        }
+        };
+        store.read(|store| store.answer_send(next.id, answer))??;
     }
+}
+
+/// Mark `next` as being sent, and give its job's handle and whether a lost
+/// reply is reconciled later. `None` when its job ended first, which answers
+/// it `ended`.
+fn ready_to_send(
+    store: &Store,
+    next: &QueuedSend,
+) -> Result<Option<(JobHandle, bool)>, StoreError> {
+    let reconciles = store.remote_role_send(next)?;
+    if !(reconciles && store.send_uncertain(next.id)?) && !store.send_target_runs(next)? {
+        store.answer_send(next.id, harness::Sent::Ended)?;
+        return Ok(None);
+    }
+    let handle = JobHandle(store.send_handle(next)?);
+    store.mark_sending(next.id, true)?;
+    Ok(Some((handle, reconciles)))
 }
 
 /// `text` as the session is given it: one marked as not for it
@@ -183,6 +201,10 @@ pub(crate) struct Deliverer {
     pub(crate) lanes: Arc<dyn crate::service::Lanes>,
     /// The jobs a thread is delivering to now.
     pub(crate) busy: Arc<Mutex<BTreeSet<String>>>,
+    /// The one connection its threads share: each connection keeps its own
+    /// parsed copy of the schema, and a send can wait long on a worker
+    /// (t-3530).
+    pub(crate) stores: Arc<SharedReads>,
     /// Where its threads' CPU is counted.
     pub(crate) work: Arc<WorkLog>,
 }
@@ -243,24 +265,24 @@ impl Deliverer {
             {
                 continue;
             }
-            let (config, clock, lanes, busy, work) = (
+            let (config, clock, lanes, busy, stores, work) = (
                 self.config.get(),
                 self.clock.clone(),
                 self.lanes.clone(),
                 self.busy.clone(),
+                self.stores.clone(),
                 self.work.clone(),
             );
             crate::service::named_thread("deliver-job", move || {
                 let _cpu = work.cpu_span("message delivery");
-                let sent = Self::store(&config, &clock).and_then(|store| {
-                    deliver_durable_job(&store, &job, &|ticket, handle, delivery, text| {
-                        lanes.send_durable(
-                            ticket,
-                            handle,
-                            delivery,
-                            &as_sent(&config.jobs.briefs, text),
-                        )
-                    })
+                let store = stores.under(config.clone(), &clock);
+                let sent = deliver_durable_job(&store, &job, &|ticket, handle, delivery, text| {
+                    lanes.send_durable(
+                        ticket,
+                        handle,
+                        delivery,
+                        &as_sent(&config.jobs.briefs, text),
+                    )
                 });
                 if let Err(error) = sent {
                     eprintln!("yardd: sending to {job}: {error}");
@@ -341,7 +363,7 @@ mod tests {
     }
 
     /// Lanes that note what is sent to a job.
-    struct Noting(std::sync::mpsc::Sender<String>);
+    struct Noting(std::sync::mpsc::SyncSender<String>);
 
     impl crate::service::Lanes for Noting {
         fn pass(
@@ -398,12 +420,13 @@ mod tests {
         store
             .deploy_step(deploy.id, crate::store::DeployStep::Workers)
             .unwrap();
-        let (sent, received) = std::sync::mpsc::channel();
+        let (sent, received) = std::sync::mpsc::sync_channel(1);
         let deliverer = Deliverer {
             config: config.into(),
             clock,
             lanes: Arc::new(Noting(sent)),
             busy: Default::default(),
+            stores: Default::default(),
             work: Default::default(),
         };
 
@@ -415,6 +438,65 @@ mod tests {
         deliverer.tick().unwrap();
         let text = received.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(text.contains("Use the blue one."), "{text}");
+    }
+
+    /// Each connection keeps its own parsed copy of the schema, so sends that
+    /// wait on a worker hold none each (t-3530).
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn sends_waiting_on_a_worker_hold_no_connection_each() {
+        const JOBS: usize = 8;
+        let dir = crate::testing::temp_path("yard-sends-connections");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&config, clock.clone()).unwrap();
+        for n in 0..JOBS {
+            let ticket = ticket(&store, &format!("widget {n}"), &[]).id;
+            running(&store, ticket, JobKind::Build);
+            store.new_post(&note(ticket, "Use the blue one.")).unwrap();
+        }
+        let database = std::fs::canonicalize(&config.database).unwrap();
+        let open = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == database))
+                .count()
+        };
+        // A send waits until the test takes its text.
+        let (sent, received) = std::sync::mpsc::sync_channel(0);
+        let deliverer = Deliverer {
+            config: config.into(),
+            clock,
+            lanes: Arc::new(Noting(sent)),
+            busy: Default::default(),
+            stores: Default::default(),
+            work: Default::default(),
+        };
+        deliverer.tick().unwrap();
+        let sends = store.pending_sends().unwrap();
+        assert_eq!(sends.len(), JOBS);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !sends.iter().all(|s| store.send_uncertain(s.id).unwrap()) {
+            assert!(std::time::Instant::now() < deadline, "not every send began");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // The test's own, the shared one, and the tick's, which SQLite may
+        // close late.
+        let open = open();
+        assert!(open <= 3, "{open} connections with {JOBS} sends waiting");
+
+        for _ in 0..JOBS {
+            received.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+        while !store.pending_sends().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "not every send ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn decision(ticket: TicketId, body: &str) -> NewPost {

@@ -1135,13 +1135,16 @@ impl<R: JobRunner> ReviewRouter<'_, R> {
     /// carries a launch's nonce, else where it started. Where a call goes,
     /// never a grant.
     fn by_key(&self, key: &str) -> &dyn JobRunner {
-        match key_kind(key) {
-            Some(kind) if reviews(kind) && self.store.to_review_worker(key).unwrap_or(true) => {
-                &self.review
-            }
-            _ => self.lanes,
+        match at_review_worker(self.store, key) {
+            true => &self.review,
+            false => self.lanes,
         }
     }
+}
+
+/// Whether the job under `key` runs on the review worker.
+pub(crate) fn at_review_worker(store: &Store, key: &str) -> bool {
+    key_kind(key).is_some_and(|kind| reviews(kind) && store.to_review_worker(key).unwrap_or(true))
 }
 
 impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
