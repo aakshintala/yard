@@ -226,6 +226,9 @@ pub struct Rehearsal {
     pub free: fn(&Path) -> Option<u64>,
     /// Removes the rehearsal's directory; none is fine.
     pub remove: fn(&Path) -> std::io::Result<()>,
+    /// Reads the progress of one thread of this process, as
+    /// [`progress::thread`] does; a test puts its own in its place.
+    pub watch_thread: fn(i32, i32) -> Vec<(i32, u64)>,
 }
 
 /// What is known of a rehearsal while it runs.
@@ -253,6 +256,7 @@ impl Rehearsal {
             grace: GRACE,
             free: |path| crate::local_effects::free_bytes(path),
             remove,
+            watch_thread: progress::thread,
         }
     }
 
@@ -417,7 +421,7 @@ impl Rehearsal {
             return Some(self.cut_off(Reason::Stopped, during));
         }
         let pid = std::process::id() as i32;
-        let over = patience.over(Instant::now(), || progress::thread(pid, tid));
+        let over = patience.over(Instant::now(), || (self.watch_thread)(pid, tid));
         over.map(|over| self.stuck_off(over, during))
     }
 

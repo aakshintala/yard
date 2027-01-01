@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use yard::ports::clock::SystemClock;
@@ -438,6 +438,49 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
         "{}",
         failure.detail
     );
+}
+
+#[test]
+fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
+    let yard = Yard::new("rehearse-late-start", 1, |text| text);
+    back_up(&yard, "yard-1766000000000.db.zst", "");
+    // Starts a short-lived process every 50 ms for about 1.2 s, then passes:
+    // it moves all the while, and ends past a 1 s limit.
+    let churn = yard.root.join("churn");
+    script(
+        &churn,
+        "#!/bin/sh\ni=0\nwhile [ $i -lt 24 ]; do sleep 0.05; i=$((i+1)); done\necho '\"passed\"'\n",
+    );
+    let mut late = rehearsal(&yard);
+    late.yardd = churn;
+    late.limit = Duration::from_secs(1);
+
+    let report = late.run(&AtomicBool::new(false));
+
+    assert!(report.passed, "{:?}", report.failure.map(|f| f.detail));
+}
+
+#[test]
+fn a_slow_preparation_that_keeps_moving_is_not_cut_at_the_limit() {
+    let yard = Yard::new("rehearse-slow-prep", 1, |text| text);
+    back_up(&yard, "yard-1766000000000.db.zst", "");
+    let passes = yard.root.join("passes");
+    script(&passes, "#!/bin/sh\necho '\"passed\"'\n");
+    // The disk check takes 1.2 s, past the 500 ms limit. Its thread's progress
+    // is a new reading each time, as a busy host's would be.
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let mut slow = rehearsal(&yard);
+    slow.yardd = passes;
+    slow.limit = Duration::from_millis(500);
+    slow.free = |_| {
+        std::thread::sleep(Duration::from_millis(1200));
+        Some(u64::MAX)
+    };
+    slow.watch_thread = |_, _| vec![(1, READS.fetch_add(1, Ordering::SeqCst))];
+
+    let report = slow.run(&AtomicBool::new(false));
+
+    assert!(report.passed, "{:?}", report.failure.map(|f| f.detail));
 }
 
 #[test]

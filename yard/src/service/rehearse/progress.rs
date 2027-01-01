@@ -171,3 +171,20 @@ fn parse(text: &str) -> Option<(i32, i32, u64)> {
     let system: u64 = fields.get(12)?.parse().ok()?;
     Some((pid, parent, user + system))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::tree;
+
+    #[test]
+    fn a_watchers_own_main_thread_is_left_out_of_what_counts_as_progress() {
+        let mut child = crate::testing::command("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as i32;
+        let counted = tree(pid, false);
+        let left_out = tree(pid, true);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(counted.iter().any(|&(seen, _)| seen == pid));
+        assert!(left_out.iter().all(|&(seen, _)| seen != pid));
+    }
+}
