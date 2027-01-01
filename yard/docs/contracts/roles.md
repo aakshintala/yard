@@ -102,7 +102,7 @@ Otherwise config load, placement and route binding refuse it with the first of t
 The `[role.target]` boundary is opt-in; when absent, the local runner and shared-account paths remain in use.
 "Placement commands and moves" below says when a remote placement is accepted.
 
-- `deploy/provision-role.py` runs only as machine administrator.
+- `deploy/provision-role.py` runs only as machine administrator, by hand or through `deploy/role-machine.py`.
   It creates a fresh `yard-role-<name>` account and private 0700 home/job/temp/session/clone/ worktree directories, never adopts an existing account, copies a login or installs a tool.
   Linux uses a distinct systemd unit; macOS installs a system LaunchDaemon with a hidden account and private group, not staff/admin.
 - The root-owned mapping records role, uid/gid, home, socket and service peer uid.

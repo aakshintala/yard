@@ -1169,7 +1169,7 @@ It adds both services to the helper's `services` and puts the gate on them, so a
 This sets up a second machine for one role ([role-machines.md section 4](../docs/design/role-machines.md#4-accounts-and-access)).
 `yardd` accepts that machine for the role only when all of these hold, and otherwise refuses it with the reason and never picks another machine:
 
-- the role has an account mapping for the host, `[roles.<name>.machines.<host>]` (below);
+- the role has an account mapping for the host, `[roles.<name>.machines.<host>]`, which the command below writes;
 - `[identity] enforce = "on"`;
 - the role's model runs on a tool that passes its job's environment to its commands.
   Claude does; Fiber does not.
@@ -1181,9 +1181,21 @@ Before you start:
 - The second machine needs a worker and runner for that host ("A lane host with `yardd` elsewhere", section 9).
   Its `[hosts.<host>]` table may set `lanes = 0` and `builds = 0` if it runs no tickets.
   `yardd` needs `[service] worker_listen` for that worker to connect to.
-- `--service-user` below is the user that worker runs as, `yard-worker` in section 9.
-- The role needs `activation_check` under `[role.target]` in its runner's `.toml` on the second machine.
-  Provisioning writes `[]` there unless `--activation-check` is given (below), and the role is held until the command is set.
+- The second machine needs `/usr/local/bin/yardd` beside `/usr/local/bin/yard`, from the same build, root's and writable by nobody else.
+  No service runs it there: the check of the role's tool starts one of its own for a moment.
+  A lane host set up by hand has none, so copy it there; `yard-update.py` keeps it up to date from then on.
+- No home, login or token on the second machine may be readable by every account there; the command names each one that is.
+- You need SSH to the second machine as a user with sudo there, and sudo on `yardd`'s machine.
+  Yard gets neither: the command runs as you, and leaves no key or sudo rule behind.
+- Put the role's approved policy on `yardd`'s machine, in `/etc/yard/role-policy/<name>/`: `settings.json`, the tool settings its sessions run with, and `system.md`, its fixed brief.
+  Both are root's and writable by nobody else, and so is every folder above them.
+  Yard writes both for each session of the role, in `.activations/<name>/policy/<job key>/` beside its charter, and removes them when the session ends.
+  Copy them from a running session, read them, and install what you approve:
+
+  ```sh
+  sudo install -d -m 0755 /etc/yard/role-policy /etc/yard/role-policy/<name>
+  sudo install -m 0644 settings.json system.md /etc/yard/role-policy/<name>/
+  ```
 - `yardd` needs a `.activations` folder beside the role's charter file that its user can write.
   `roles.d` is already `yard`'s; for a charter in a folder `yard` cannot write, such as `/etc/yard`, make it: `sudo install -d -o yard -g yard -m 0750 <charter folder>/.activations`.
 
@@ -1191,122 +1203,114 @@ Existing local roles and the shared account keep their setup.
 Do not copy conversations, homes or logins to the new machine.
 Every provisioning step requires administrator/owner approval.
 
-`deploy/provision-role.py` runs as root on Linux or macOS. It refuses to adopt
-an existing account or overwrite a mapping. It creates a dedicated account,
-private home and jobs/tmp/session/clones/worktrees (0700), a runner socket
-accessible only to that account and the selected service peer, and protected
-root-owned configuration and policy. It installs no tool or login and grants
-no sudo, admin, worker token, store or signing access. Explicit repo credentials
-and tool logins require a separate owner grant. A harness that requires the
-person's unlocked Keychain or desktop remains unavailable, not a fallback to
-that person's login.
+### Adding the role
 
-Prepare root-owned non-writable parent directories: `/etc/yard` and `/var/lib`
-on Linux; `/Library/Yard`, `/Library/Yard/config`, `/Library/Yard/run` on a Mac.
-The service peer must already have its own non-root account. Supply **existing**
-protected locations: every owner home, another role's home, the store, keys
-and worker tokens. A missing location is not proof of protection. On a worker
-without a local store/key, use administrator-created private canary files for
-those probes, never copy the actual store or key onto that worker. All actual
-sensitive locations on that machine must also be included. For the first role,
-create a separate private administrator-owned canary directory for the
-other-role-home probe; replace it with the real second role home when present.
-These probes check actual reads as the role account; world-readable owner files
-must be protected by the administrator before provisioning can pass.
-
-From `yard/`, replace the example paths with the approved machine-local ones:
+From `yard/` on `yardd`'s machine, as its administrator and not with `sudo`:
 
 ```sh
-sudo python3 deploy/provision-role.py --role <name> --service-user yard-worker \
-  --owner-home <protected-owner-home> --other-role-home <protected-other-role-home> \
-  --store <protected-store-or-canary> --key <protected-key-or-canary> \
-  --worker-token <protected-worker-token> --settings <approved-settings.json> \
-  --system <approved-fixed-brief.md>
+python3 deploy/role-machine.py add <host> --role <name>
+python3 deploy/role-machine.py add <host> --role <name> --confirm
 ```
 
-Provisioning requires `--activation-check` with the command that checks a harness's tool, as a JSON list; without it the script refuses before creating the account because the role would otherwise be held:
+The first makes every check, prints what it would do and changes nothing.
+The second does it.
+Give `--role` more than once to add several roles with one restart of the worker.
+`--ssh <destination>` says how your SSH reaches the machine when that is not the host's name in `yard.toml`.
+The command asks for your sudo password on each machine when sudo wants one, and does not keep it.
 
-```sh
-  --activation-check '["/usr/bin/python3", "-I", "<checkout>/yard/eval/canary.py", "role"]'
-```
+With `--confirm` it does these in order, on Linux or macOS:
 
-The role's runner runs it in the role's account before the role starts on a new version of its tool (`docs/design/harness.md`, "When a tool updates").
-Its program must be an absolute path, and that program and every absolute path in the list must exist, be root-owned and not be writable by others.
-The role's account must be able to read the checkout, and the check needs `cargo` on the runner's `PATH` and the role's own sign-in to the tool.
-It is written as `activation_check` under `[role.target]` in the runner's `.toml`.
+1. On the second machine, as root, it makes the account `yard-role-<name>`, its private home, its policy and its runner's configuration, through `deploy/provision-role.py`.
+2. It starts the role's runner, now and at every boot, and waits until it listens.
+3. It restarts that machine's worker once, if the worker has to pick up a new group; its jobs go on.
+4. It asks each tool the role's models reach whether it is signed in there.
+5. It adds `[roles.<name>.machines.<host>]` to the role's file on `yardd`'s machine, runs `yard config check`, then `yard config reload`.
+   If either fails, it puts the old file back, and has `yardd` read it again if the reload was what failed.
+
+It signs in to nothing and does not place the role: it names each missing sign-in, and its threads stay where they are.
+
+If it stops part way, set right what it names and run the same command again.
+It keeps what is finished and does the rest.
+It notes what it made in `role-machine/<name>.json` under `/etc/yard`, or under `/Library/Yard/config` on a Mac.
+An account of that name without this note is never adopted, and neither is one made by hand with `provision-role.py`.
+An unfinished attempt is cleared and made afresh only while its home is empty.
+
+It refuses, before it changes anything, and names the section of this guide that helps:
+
+- a host that has no worker, is rented, or is `yardd`'s own;
+- a role with no `account` of its own on `yardd`'s machine;
+- `[identity] enforce` that is not `"on"`;
+- a role whose models run on a tool that is not supported away from `yardd`'s machine;
+- a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
+- a second machine that does not meet "Before you start".
+
+### What the account may reach
+
+`deploy/provision-role.py` runs as root there.
+It creates a dedicated account, private home and jobs/tmp/session/clones/worktrees (0700), a runner socket accessible only to that account and the worker's user, and protected root-owned configuration and policy.
+It installs no tool or login and grants no sudo, admin, worker token, store or signing access.
+Explicit repo credentials and tool logins require a separate owner grant.
+A harness that requires the person's unlocked Keychain or desktop remains unavailable, not a fallback to that person's login.
+
+It tries to read each protected place as the role, and fails if one can be read.
+`role-machine.py` names them: root's home and each person's, the lane's and worker's homes, the worker's token, other roles' homes, and `/etc/yard/credentials` where there is one.
+A worker machine has no store or signing key, so private files of root's in `role-canaries` beside the configuration stand in for them; the real ones are never copied there.
+A sensitive place elsewhere on that machine is yours to protect.
+
+The configuration is `/etc/yard/target-role-<name>.toml`, with the mapping in the `.json` beside it; on a Mac both are under `/Library/Yard/config`.
+The role's runner reads that `.toml` and no other copy.
+The mapping binds the role to the machine's uid/gid, private home, runner socket and worker uid.
+Uids need not agree across machines.
+
+On Linux the runner is `yard-target-role-runner@<name>`.
+On a Mac it is the **system-domain LaunchDaemon** `com.yard.target-role.<name>`, not the person's LaunchAgent.
+Both start with an empty login environment and the role's own HOME/PATH.
+The runner also discards inherited environment at startup and verifies its actual account, private directories, protected configuration and policy.
+No staff/admin group, Keychain, browser session, connector or SSH agent is inherited.
+
+`activation_check` under `[role.target]` in the `.toml` is the command that checks a tool in the role's account before the role starts on a new version of it (`docs/design/harness.md`, "When a tool updates").
+`role-machine.py` installs the check with all it reads in `role-check/<digest>` beside the configuration and sets the command.
+Each version of it has its own folder, which is never changed: a role added later may bring another, and the earlier roles keep theirs.
+It needs the role's own sign-in to the tool.
 For an older account provisioned without it, the administrator adds that line and restarts the runner.
 Until then a role placed there is held, and the reason says so, unless `[jobs] activation_check = []` disables the version and pass requirement.
+
 On yardd's machine, for an activated role with a target machine mapping, yardd's startup and config-reload checks create `.activations/<role>` beside its charter and verify it is writable.
 `yard doctor` checks whether the directory can be made or written without creating it, even when run as root.
 A failure names the path; repair its permissions for yardd before starting or reloading.
 
-Repeat `--owner-home`, `--other-role-home`, `--key` and `--worker-token` for
-additional protected locations. Settings and fixed brief come from the trusted
-service/administrator, never the role. Provisioning prints the mapping file and
-policy digest, never credential contents. On Linux these are
-`/etc/yard/target-role-<name>.json` and the adjacent `.toml`; on a Mac they are
-under `/Library/Yard/config`. The mapping binds stable role identity to the
-machine's uid/gid, private home, runner socket and service peer uid. Uids need
-not agree across machines. It is administrator-controlled, not a placement
-setting. Partial provisioning fails closed and may leave an account/files for
-an administrator to inspect; the installer never automatically deletes them.
-
-Restart the service peer to pick up its membership in the role's private socket
-group. On Linux, `sudo systemctl daemon-reload` then
-`sudo systemctl enable --now yard-target-role-runner@<name>`. On a Mac, use
-`sudo launchctl bootstrap system /Library/LaunchDaemons/com.yard.target-role.<name>.plist`.
-This is a **system-domain LaunchDaemon**, not the person's LaunchAgent. Both
-start with an empty login environment and the role's own HOME/PATH. The runner
-also discards inherited environment at startup and verifies its actual account,
-private directories, protected configuration and policy. No staff/admin group,
-Keychain, browser session, connector or SSH agent is inherited.
-
-Before any use, and again after account/group/file changes, run:
+After account, group or file changes on the second machine, check the account there again:
 
 ```sh
 sudo python3 deploy/provision-role.py --check <protected-mapping.json>
 ```
 
-It refuses changed uid/gid/home, group sharing, login shell/password, sudo,
-nonprivate directories, missing protected evidence, or any protected read that
-succeeds. No production account or login was exercised by the hermetic tests;
-run this native check on each approved Linux/Mac target before rollout.
+It refuses changed uid/gid/home, group sharing, login shell/password, sudo, nonprivate directories, missing protected evidence, or any protected read that succeeds.
+The tests use fake machines, so the first run on each kind of machine is also its real check.
 
-Install a new approved policy without editing an existing bundle:
+Install a new approved policy there without editing an existing bundle:
 
 ```sh
 sudo python3 deploy/provision-role.py --install-policy <protected-mapping.json> \
   --settings <approved-settings.json> --system <approved-fixed-brief.md>
 ```
 
-The printed lowercase SHA-256 identifies settings then fixed brief, each prefixed
-by its u64 big-endian byte length. Files live in the root-owned policy directory
-under `<digest>/settings.json` and `<digest>/system.md`, mode 0444. Neither files
-nor parents may be role-writable or symlinks. A `role_launch` order must name the
-mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git
-calls are refused.
+Then set the digest it prints as the mapping's `policy_digest` on `yardd`'s machine and run `yard config reload`; `add` does not change the policy of a role already added.
+The printed lowercase SHA-256 identifies settings then fixed brief, each prefixed by its u64 big-endian byte length.
+Files live in the root-owned policy directory under `<digest>/settings.json` and `<digest>/system.md`, mode 0444.
+Neither files nor parents may be role-writable or symlinks.
+A `role_launch` order must name the mapped role and that digest; wrong peer uid, role, digest or ordinary lane/git calls are refused.
 
 ### Placing the role there
 
-1. Sign the tool in as the role's account on the second machine, with a login the owner approved for it.
+1. Sign each tool the command named in as the role's account on the second machine, with a login the owner approved for it.
    The program must be on the runner's `PATH`, `/usr/local/bin:/usr/bin:/bin`.
 
    ```sh
    (cd / && sudo -u yard-role-<name> -H <harness> login)
    ```
 
-2. On `yardd`'s host, add to the role's table in `yard.toml` what provisioning printed: the account, its uid and the runner socket are in the mapping file, and the digest is its `policy_digest`.
-   Then restart `yardd`.
-
-   ```toml
-   [roles.<name>.machines.<host>]
-   account = "yard-role-<name>"
-   uid = 993
-   runner = "/run/yard-role-<name>/runner.sock"
-   policy_digest = "<policy digest>"
-   ```
-
-3. Place the role, as an admin or the owner.
+2. Place the role, as an admin or the owner.
    `role host` sets where its new threads start, and `role move` moves one existing thread.
 
    ```sh

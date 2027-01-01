@@ -217,6 +217,29 @@ def check_command(text):
     return argv
 
 
+def install_service(mapping, config, service):
+    """Let the service peer (a user name) reach the runner's socket, and install
+    what starts the runner. Each part already in place is left as it is."""
+    name, home = mapping["account"], mapping["home"]
+    if sys.platform == "linux":
+        run("usermod", "-aG", name, service)
+        unit = Path(__file__).parent / "systemd/yard-target-role-runner@.service"
+        destination = Path("/etc/systemd/system/yard-target-role-runner@.service")
+        # The template is shared; do not overwrite an administrator's unit.
+        if not destination.exists():
+            write_root(destination, unit.read_bytes(), mode=0o644)
+    else:
+        run("dseditgroup", "-o", "edit", "-a", service, "-t", "user", name)
+        daemon = dict(Label="com.yard.target-role." + mapping["role"], UserName=name, GroupName=name,
+                      ProgramArguments=["/usr/bin/env", "-i", "HOME=" + home,
+                                        "PATH=/usr/local/bin:/usr/bin:/bin", "/usr/local/bin/yard",
+                                        "runner", "--confined", "--config", str(config)],
+                      WorkingDirectory=home, Umask=0o077, RunAtLoad=True, KeepAlive=True)
+        destination = Path("/Library/LaunchDaemons") / (daemon["Label"] + ".plist")
+        if not destination.exists():
+            write_root(destination, plistlib.dumps(daemon), mode=0o644)
+
+
 def provision(args):
     role = args.role
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", role) or role in ("owner", "admin", "all", "yardd"):
@@ -278,22 +301,7 @@ def provision(args):
     write_root(config, text.encode(), account.pw_gid)
     # The trusted worker reads this mapping; keep writes administrator-only.
     write_root(mapping_file, (json.dumps(mapping, indent=2) + '\n').encode(), service.pw_gid)
-    if platform == "linux":
-        run("usermod", "-aG", name, service.pw_name)
-        unit = Path(__file__).parent / "systemd/yard-target-role-runner@.service"
-        destination = Path("/etc/systemd/system/yard-target-role-runner@.service")
-        # The template is shared; do not overwrite an administrator's unit.
-        if not destination.exists():
-            write_root(destination, unit.read_bytes(), mode=0o644)
-    else:
-        run("dseditgroup", "-o", "edit", "-a", service.pw_name, "-t", "user", name)
-        daemon = dict(Label="com.yard.target-role." + role, UserName=name, GroupName=name,
-                      ProgramArguments=["/usr/bin/env", "-i", "HOME=" + str(home),
-                                        "PATH=/usr/local/bin:/usr/bin:/bin", "/usr/local/bin/yard",
-                                        "runner", "--confined", "--config", str(config)],
-                      WorkingDirectory=str(home), Umask=0o077, RunAtLoad=True, KeepAlive=True)
-        write_root(Path("/Library/LaunchDaemons") / (daemon["Label"] + ".plist"),
-                   plistlib.dumps(daemon), mode=0o644)
+    install_service(mapping, config, service.pw_name)
     print(json.dumps(dict(mapping=str(mapping_file), policy_digest=key,
                           status="installed; restart service peer for group membership, then enable runner")))
 
@@ -302,6 +310,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", type=Path, help="check an installed protected mapping only")
     parser.add_argument("--install-policy", type=Path, help="install a policy for an existing mapping")
+    parser.add_argument("--install-service", type=Path,
+                        help="finish the group and service of an existing mapping")
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--system", type=Path)
     parser.add_argument("--role")
@@ -316,10 +326,11 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error("run as the machine administrator (root)")
-    if args.check and args.install_policy:
-        parser.error("choose check or policy installation")
-    if args.check or args.install_policy:
-        file = args.check or args.install_policy
+    chosen = [file for file in (args.check, args.install_policy, args.install_service) if file]
+    if len(chosen) > 1:
+        parser.error("choose check, policy or service installation")
+    if chosen:
+        file = chosen[0]
         protected(file)
         mapping = json.loads(file.read_text())
         check_account(mapping)
@@ -327,6 +338,9 @@ def main():
             if not args.settings or not args.system:
                 parser.error("policy installation needs --settings and --system")
             print(install_policy(mapping, args.settings, args.system))
+        elif args.install_service:
+            install_service(mapping, file.with_suffix(".toml"),
+                            pwd.getpwuid(mapping["service_uid"]).pw_name)
         else:
             print("ok: account mapping, private directories, groups, sudo and protected read probes")
     else:
