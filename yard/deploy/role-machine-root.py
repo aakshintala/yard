@@ -7,6 +7,7 @@ it stays installed. It runs on the system's python3, which is 3.9 on a Mac.
 `serve(call, machine)` answers one call. Each operation that changes something
 can be repeated: it looks at what is there and does only the rest.
 """
+import datetime
 import grp
 import hashlib
 import json
@@ -33,6 +34,29 @@ ROOT_PATH = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 SIGN_INS = (".claude/.credentials.json", ".codex/auth.json", ".fiber/credentials", ".pi/agent/auth.json",
             ".grok/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token-unified",
             ".config/yard/harness.env")
+# What of harness.env `sign-in` writes: the token Claude Code reads, and the day
+# it came here. src/worker/runner/role/sign_in.rs reads both.
+TOKEN, MADE = "CLAUDE_CODE_OAUTH_TOKEN", "YARD_CLAUDE_SIGN_IN_MADE"
+# Puts what it is given on stdin in the file, in one step, and keeps the file's
+# other lines. It runs as the role: a link in its home reaches nothing of root's.
+KEEP = r"""umask 077
+folder=$1/.config/yard file=$1/.config/yard/harness.env
+mkdir -p "$folder" || exit 1
+if [ -d "$file" ]; then echo "$file is a folder"; exit 1; fi
+new=$(mktemp "$folder/.harness.env.XXXXXX") || exit 1
+trap 'rm -f "$new"' EXIT
+if [ -f "$file" ]; then
+  grep -v -e '^%s=' -e '^%s=' "$file" > "$new" || [ $? = 1 ] || exit 1
+fi
+cat >> "$new" && mv -f "$new" "$file"
+""" % (TOKEN, MADE)
+# Runs a command with the token in the file, if there is one. It is read by the
+# role itself, so it is in no argument and not in what comes back.
+WITH_TOKEN = r"""token=$(sed -n 's/^%s=//p' "$1" 2>/dev/null | tail -n 1)
+if [ -n "$token" ]; then %s=$token; export %s; fi
+shift
+exec "$@"
+""" % (TOKEN, TOKEN, TOKEN)
 CHILDREN = ("jobs", "tmp", "session", "clones", "worktrees")
 # The sections of INSTALL.md that say how to set right what a check refuses.
 WORKER_GUIDE = {"linux": 'A lane host with `yardd` elsewhere', "darwin": "11. The Mac as a lane host"}
@@ -49,15 +73,17 @@ class Machine:
     def real(self, name):
         return os.path.realpath(name)
 
-    def run(self, argv, env=None, user=None, cwd="/", timeout=900):
-        """The exit code and what was printed; code 127 for no such program."""
+    def run(self, argv, env=None, user=None, cwd="/", timeout=900, given=None):
+        """The exit code and what was printed; code 127 for no such program.
+        `given` is what it reads on stdin."""
         who = {}
         if user:
             who = dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[])
         try:
             done = subprocess.run(argv, cwd=cwd, env=env or {"PATH": ROOT_PATH}, text=True,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, timeout=timeout, **who)
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
+                                  **(dict(stdin=subprocess.DEVNULL) if given is None else dict(input=given)),
+                                  **who)
         except FileNotFoundError as error:
             return 127, str(error)
         except subprocess.TimeoutExpired:
@@ -94,6 +120,9 @@ class Machine:
     def sleep(self, seconds):
         time.sleep(seconds)
 
+    def today(self):
+        return datetime.datetime.now(datetime.timezone.utc).date()
+
 
 class Refused(Exception):
     """Something this command will not do. Its text is for the administrator."""
@@ -120,6 +149,8 @@ class Places:
         # This command's own folders.
         self.notes = self.etc + "/role-machine"
         self.note = self.notes + "/" + role + ".json"
+        # The Claude sign-in every role here uses. Not *.json: those are notes.
+        self.sign_in = self.notes + "/claude-sign-in"
         self.check = self.etc + "/role-check"
         self.canaries = self.etc + "/role-canaries"
         # Every place INSTALL.md names for a role's runner settings, on either
@@ -635,10 +666,28 @@ class Target:
             elif len(argv) == 1:
                 found[name] = "cannot be asked"
             else:
+                # Only Claude Code's sign-in is shared through harness.env.
+                file = str(self.m.path(self.at.home + "/.config/yard/harness.env"))
+                with_token = ("/bin/sh", "-c", WITH_TOKEN, "sh", file) if name == "claude" else ()
                 found[name] = {0: "signed in", 124: "did not answer"}.get(
-                    ask("/usr/bin/env", *argv), "not signed in")
+                    ask(*with_token, "/usr/bin/env", *argv), "not signed in")
         return found
 
+    def take_sign_in(self):
+        """Give the role the Claude sign-in this machine's roles share. False
+        when `sign-in` was never run here: the account is then left alone."""
+        path = self.m.path(self.at.sign_in)
+        if not path.exists():
+            return False
+        lines, user = path.read_text(), self.m.user(self.at.account)
+        mapping = self.mapping()
+        if user is None or mapping is None or user.pw_uid != mapping["uid"]:
+            raise Refused("the account %s is not the one its mapping names" % self.at.account)
+        code, said = self.m.run(["/bin/sh", "-c", KEEP, "sh", str(self.m.path(self.at.home))],
+                                env={"PATH": ROLE_PATH}, user=user, timeout=60, given=lines)
+        if code != 0:
+            raise Refused("the sign-in could not be written in %s: %s" % (self.at.home, said.strip()))
+        return True
 
     # ---- Removing. The note goes last, so an unfinished removal is gone on with.
 
@@ -744,6 +793,44 @@ class Target:
             shutil.rmtree(str(m.path(at.home)))
         self.forget_account()
         m.path(at.note).unlink()
+
+
+# ---- The Claude sign-in every role on the other machine uses.
+
+def sign_in(machine, token):
+    """Keep the token for roles added later, and give it to each role here now.
+    No runner restarts: each session reads its account's file as it starts."""
+    if machine.platform not in WORKER_GUIDE:
+        raise Refused("only Linux and macOS are supported")
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token):
+        raise Refused("that is not a token")
+    here = Target(machine, "", {})
+    at, made = here.at, machine.today().isoformat()
+    if not machine.path(at.etc).is_dir():
+        raise Refused("%s is not there: set up the worker and add a role first" % at.etc)
+    here.folder(at.notes, 0o700)
+    here.write(at.sign_in, "%s=%s\n%s=%s\n" % (TOKEN, token, MADE, made), 0o600, replace=True)
+    given, failed = [], []
+    for path in sorted(machine.path(at.etc).glob("target-role-*.json")):
+        role = path.name[len("target-role-"):-len(".json")]
+        try:
+            Target(machine, role, {}).take_sign_in()
+            given.append(role)
+        except (Refused, OSError, ValueError, KeyError) as error:
+            failed.append([role, str(error)])
+    return dict(made=made, given=given, failed=failed)
+
+
+def sign_in_age(machine):
+    """The day the shared sign-in was made and its age in days, never the token."""
+    path = machine.path(Places(machine.platform).sign_in)
+    if not path.exists():
+        return None
+    made = re.search(r"(?m)^%s=(\d{4}-\d\d-\d\d)$" % MADE, path.read_text())
+    if not made:
+        raise Refused("the shared sign-in names no day; run `sign-in` again")
+    day = datetime.date(*map(int, made.group(1).split("-")))
+    return dict(made=made.group(1), days=(machine.today() - day).days)
 
 
 # ---- yardd's own machine.
@@ -866,11 +953,12 @@ def serve(call, machine=None):
     machine = machine or Machine()
     op, args = call["op"], call.get("args", {})
     local = dict(config_files=config_files, approved=approved, swap=swap, proposed=proposed,
-                 yardd_runs=yardd_runs, yard=yard, activations=activations)
+                 yardd_runs=yardd_runs, yard=yard, activations=activations,
+                 sign_in=sign_in, sign_in_age=sign_in_age)
     try:
         if op in local:
             return {"ok": local[op](machine, **args)}
-        if op not in ("facts", "prepare", "provision", "start", "restart_worker", "logins",
+        if op not in ("facts", "prepare", "provision", "start", "restart_worker", "logins", "take_sign_in",
                       "inspect", "check_works", "removal", "stop_runner", "sign_out", "clean", "delete"):
             raise Refused("unknown call " + op)
         return {"ok": getattr(Target(machine, call["role"], call.get("files", {})), op)(**args)}

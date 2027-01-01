@@ -199,7 +199,8 @@ As built (t-3484), `deploy/role-machine.py add <host> --role <name>` adds a role
 - It installs the activation check with all it reads, under a folder named by the digest of its files, and the role's command names that folder.
   A role added later with another version gets its own folder, so the roles already there keep the check they have.
 - Its `yard` commands go to yardd's own socket (`YARD_URL=socket`), even when `[client] url` names the network API.
-- It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to none.
+- It gives the role the Claude sign-in the machine's roles share, when there is one (below).
+  It reports which tools are not signed in as the role's account, and which cannot be asked, and signs in to nothing else.
 - It does not place the role: `yard role host` and `yard role move` do that, as before.
 
 As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells the administrator whether that setup still agrees.
@@ -215,6 +216,25 @@ As built (t-3485), `deploy/role-machine.py check <host> [--role <name>]` tells t
   Such a change waiting for a restart is its own failure, and no copy is called disposable until it is settled.
   Any other copy of that role's settings in a place the guide names is a failure: an administrator once edited a copy the service does not read, and nothing said so.
 - Repairs are printed, never made, and it signs in to nothing.
+- Without `--role` it also says when the machine's shared Claude sign-in was made and how old it is, and fails once its year is over.
+
+As built (t-3458), the roles on one machine away from yardd's share one Claude sign-in, which `deploy/role-machine.py sign-in <host>` gives them.
+Each role's own sign-in on each machine was the owner's work, role by role: five roles on four machines made 20.
+
+- The sign-in is a token the owner makes with `claude setup-token`, good for a year.
+  The command asks for it at a hidden prompt and sends it over SSH on the program's input, so it is in no argument, output or log, and no file on yardd's machine.
+- It is written to `~/.config/yard/harness.env` (0600) in each role account there, by a program running as that account, which keeps the file's other lines.
+  A root-only copy (0600) in the folder of `add`'s notes, `role-machine/claude-sign-in`, is what `add` gives a role added later.
+- The role's runner reads that file each time it starts a session or asks Claude Code whether it is signed in, and takes the token from it and no other name.
+  So a new token needs no restart: the next session has it, and a running one keeps the token it started with.
+- `remove` deletes the role's copy; the root-only copy stays for the roles still there.
+- The day `sign-in` was run is kept beside the token as the day it was made.
+  The runner reports that day, never the token, with its answer about the tool; yardd keeps the newest day for each machine.
+  `yard doctor` shows the age, and the chief gets one alert for each sign-in when 30 days of its year are left.
+- One token for each machine, not one for all, so that a lost or retired machine can be cut off without the others.
+- Only Claude Code: another tool's sign-in is a file the tool renews itself, and copies of it would break each other, so those stay one per account.
+- An account signed in its own way keeps working until `sign-in` is run for its machine.
+  The lanes' sign-in and the roles on yardd's own machine are not part of this.
 
 As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete-files]` takes the setup away again.
 
@@ -233,7 +253,7 @@ As built (t-3486), `deploy/role-machine.py remove <host> --role <name> [--delete
   The account and group are deleted only after that, because the system may give the group's number to another group.
   The note records the restart as due before the membership changes, so an interrupted removal still makes it.
 - Each step can be repeated, and its own note on that machine goes last, so the same command finishes an interrupted removal.
-- The tool check and canaries every role there shares stay, and so does the Linux unit template.
+- The tool check, canaries and Claude sign-in every role there shares stay, and so does the Linux unit template.
 
 **Separate option, not allowed without the owner's yes:** running in the person's own user would expose every file that user can read, their Keychain when unlocked, browser/tool logins, SSH agents and keys, connectors and any admin powers.
 A prompt or sandbox claim is not equivalent to a separate account.
@@ -304,6 +324,8 @@ A probe that needs provider access follows that design's unavailable handling.
 
 Refuse launch when the harness is missing, not logged in, unsupported, refused on that host or its required safety check has not passed.
 Never install a tool, copy a login, open an authentication flow or substitute another host/account silently.
+Claude Code's login is one for each machine, shared by its roles because the owner ran `sign-in` for it (section 4); the check still asks in each role's own account, with the token that account's next session would get.
+Every other tool is logged in once per account.
 Resume is allowed only on the original route and when normal harness resume conditions hold; otherwise a fresh brief is used on that same machine.
 
 ## 8. Limits

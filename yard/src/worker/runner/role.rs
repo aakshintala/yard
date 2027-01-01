@@ -10,7 +10,9 @@ use serde::{Deserialize, Deserializer};
 
 use super::peer_uid;
 
+mod sign_in;
 mod target;
+pub(super) use sign_in::{SignIn, TOKEN as SIGN_IN_NAME};
 pub(crate) use target::TargetAccount;
 
 /// `[role]` in a role runner's config. Every key is required.

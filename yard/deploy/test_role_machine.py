@@ -5,6 +5,7 @@ and stand-ins for the system's commands. The scripts themselves are real,
 provision-role.py included.
 """
 import contextlib
+import datetime
 import importlib.util
 import io
 import json
@@ -97,6 +98,7 @@ class Machine(ROOT.Machine):
         self.loaded = None  # And one its unit names since, not given to the runner yet.
         self.edited, self.disabled = "no", ""
         self.processes = ""  # What the role's account still runs.
+        self.day = datetime.date(2027, 1, 1)
         self.held = set()  # The groups the running worker started with.
 
     # ---- Its disk.
@@ -202,7 +204,10 @@ class Machine(ROOT.Machine):
                     file.write_bytes(file.read_bytes().replace(str(self.root).encode(), b""))
         return out.getvalue()
 
-    def run(self, argv, env=None, user=None, cwd="/", timeout=900):
+    def today(self):
+        return self.day
+
+    def run(self, argv, env=None, user=None, cwd="/", timeout=900, given=None):
         line = " ".join(argv)
         try:
             if "provision-role.py" in line:
@@ -214,6 +219,16 @@ class Machine(ROOT.Machine):
                     raise ValueError("the running worker still holds the group")
         except (ValueError, OSError) as error:
             return 1, str(error)
+        if argv[0] == "/bin/sh" and argv[2] == ROOT.KEEP:
+            self.wrote_as = user.pw_name
+            done = subprocess.run(argv, input=given, env=env, text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+            return done.returncode, done.stdout
+        if argv[0] == "/bin/sh" and argv[2] == ROOT.WITH_TOKEN:
+            # The tool is a stand-in that is signed in when it has a token.
+            ask = [*argv[:5], "/bin/sh", "-c", 'test -n "$CLAUDE_CODE_OAUTH_TOKEN"']
+            kept = subprocess.run(ask, env={"PATH": env["PATH"]}).returncode == 0
+            return 0 if kept or argv[6] in self.signed_in else 1, ""
         if argv[0] == "/bin/sh" and "command -v" not in argv[2]:
             bit = 0o001 if "-x" in argv[2] else 0o004
             return 0 if Path(argv[-1]).stat().st_mode & bit else 1, ""
@@ -599,6 +614,7 @@ class RoleMachineTests(unittest.TestCase):
         _, said = self.add()
         self.assertIn("claude: not signed in", said)
         self.assertIn("sudo -u yard-role-alpha -H claude login", said)
+        self.assertIn("python3 deploy/role-machine.py sign-in far", said)
         self.assertIn("pi: not installed", said)
         self.assertFalse([line for line in self.far.ran if line.endswith(" login")])
 
