@@ -371,6 +371,15 @@ mod tests {
     }
 
     #[test]
+    fn fiber_protected_paths_folder_is_accepted() {
+        let home = Home::new("protected-paths");
+        for file in ["active.lock", "baseline.json", "baseline.lock"] {
+            home.write(&format!(".fiber/projects/p/protected-paths/{file}"), "");
+        }
+        assert_eq!(check(&home.0, MODEL), Ok(()));
+    }
+
+    #[test]
     fn doctors_check_passes_a_hub_that_answers_and_refuses_a_stale_socket() {
         let home = Home::new("answers");
         let said = || crate::fiber::check_role_home(&home.0, MODEL);
