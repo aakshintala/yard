@@ -637,7 +637,7 @@ Commands, for the chief of staff and admin only, and refused over the network as
 | `yard host rent <name>` | Files the `spend` question, or goes on with a setup that stopped |
 | `yard host sleep <name>` | Puts it to sleep now, once its jobs end; `--now` ends them. Refused while the host is being set up or is leaving |
 | `yard host delete <name>` | Files the `deletion` question |
-| `yard host list` | Every rented host: wanted, state, reason, spent, limit, disk kept until |
+| `yard host list` | Every rented host: id at its service (`-` until made), wanted, state, reason, spent, limit, disk kept until |
 
 There is no `wake`: a ticket wakes a machine, and nothing else needs one.
 
