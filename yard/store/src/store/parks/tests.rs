@@ -1723,7 +1723,7 @@ fn the_kept_stop_is_the_one_the_history_gives() {
             (stop.seq, reason.clone(), start.seq, start.at)
         })
     };
-    let migration = include_str!("../migrations/202612301300_ticket_stops.sql");
+    let migration = include_str!("../testdata/squashed/202612301300_ticket_stops.sql");
     let (_, fill) = migration.split_once("-- The stops open now.").unwrap();
     let fill = &fill[fill.find("INSERT").unwrap()..];
     for (name, payload) in history {

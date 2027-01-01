@@ -201,19 +201,12 @@ fn open_intent_survives_restart_and_columns_exclude_secrets() {
 #[test]
 fn migration_on_copy_preserves_existing_data() {
     let dir = testing::temp_path("rented-upgrade");
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("source.db");
+    let source = testing::store_from_before(&dir);
     let path = dir.join("copy.db");
-    let s = Store::open(&source, Arc::new(SystemClock)).unwrap();
-    s.new_ticket(&testing::new_ticket("preserved", &[]))
+    let conn = rusqlite::Connection::open(&source).unwrap();
+    conn.execute("VACUUM INTO ?1", [path.to_str().unwrap()])
         .unwrap();
-    s.conn
-        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
-        .unwrap();
-    drop(s);
-    let s = Store::open(&path, Arc::new(SystemClock)).unwrap();
-    s.conn.execute_batch("DROP TABLE machine_host_capacity; DROP TABLE machine_costs; DROP TABLE machine_runs; DROP TABLE machine_ops; DROP TABLE rented_machines; DELETE FROM migrations WHERE name = '202612311202_rented_machines';").unwrap();
-    drop(s);
+    drop(conn);
     let s = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
     assert_eq!(s.list_tickets().unwrap().len(), 1);
     let id = s.create_rented_machine(&machine()).unwrap();

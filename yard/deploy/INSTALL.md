@@ -853,7 +853,11 @@ Once `[client] url` is set, the other `sudo -u yard env YARD_CONFIG=/etc/yard/ya
    Yard notices by itself, makes its last checks and tells you the host is set up.
    `yardcmd host list` then says `connected`, and the host takes tickets from then on, and none before.
 
-10. From day to day you do nothing. Yard puts the machine to sleep after `idle_minutes` with nothing to do, wakes it for a ticket, stops it before the month's cost passes the limit, and leaves a sleeping machine out of a deploy and updates it when it wakes. To do it by hand:
+10. From day to day you do nothing. Yard puts the machine to sleep after `idle_minutes` with nothing to do, wakes it for a ticket, stops it before the month's cost passes the limit, and leaves a sleeping machine out of a deploy and updates it when it wakes.
+    In the boat.dev trial, a start from a full stop took 80 to 150 seconds, while a stop of under about ten minutes resumed from memory in about 30 seconds.
+    After a full stop, files appear on a temporary disk while the real disk downloads, then the real disk replaces it.
+    Yard makes the lane user's service and runner wait for that swap, up to 480 seconds, before starting: a socket, or anything else tied to a file opened before the swap, must be opened afterwards, or it remains tied to the retired disk.
+    To do it by hand:
 
     ```sh
     yardcmd host list                     # state, and what this month has cost

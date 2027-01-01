@@ -2,7 +2,13 @@ activation_cap_alerts:
 
 activation_host:
 Integer(1)|Text("control")|Integer(0)|Integer(0)|
+activation_hosts:
+Text("control")|Integer(0)|Integer(0)|Null|Null|
+activation_placements:
+
 activation_role_restarts:
+
+activation_skills:
 
 activations:
 
@@ -18,7 +24,17 @@ alert_records:
 
 alert_work:
 
+app_approvals:
+
+app_notification_devices:
+
 app_reports:
+
+app_requests:
+
+app_speed_days:
+
+app_waiting_notifications:
 
 archive:
 
@@ -62,11 +78,15 @@ check_receipts:
 
 check_sightings:
 
+check_sweep_repos:
+
+check_worktrees_left:
+
 ci_ends:
 
 claims:
 
-closed_unstamped:
+closed_order:
 
 commitment_listings:
 
@@ -136,11 +156,15 @@ holds:
 
 host_build_starts:
 
+host_labels:
+
 host_serves_none_since:
 
 host_workers:
 
 issue_imports:
+
+issue_marks:
 
 issue_polls:
 
@@ -164,9 +188,23 @@ lesson_scopes:
 
 lessons:
 
+live_pages:
+
 live_roots:
 
 lookups:
+
+machine_costs:
+
+machine_host_capacity:
+
+machine_ops:
+
+machine_runs:
+
+machine_sign_ins:
+
+machine_watch:
 
 main_failed:
 
@@ -177,6 +215,8 @@ merge_attempts:
 merge_holds:
 
 merge_locks:
+
+merge_ready:
 
 milestone_events:
 
@@ -196,6 +236,8 @@ owner_enrolments:
 
 owner_writes:
 
+park_reminders:
+
 park_untils:
 
 park_untils_held:
@@ -204,19 +246,31 @@ pause:
 
 pictures:
 
+placement_fault_cursor:
+Integer(1)|Integer(0)|
+placement_fault_holds:
+
+placement_fault_windows:
+
 post_events:
 
 post_names:
 
+post_pages:
+
 post_pickups:
 
 post_recipients:
+
+post_skills:
 
 post_waits:
 
 posts:
 
 pr_written:
+
+push_delivery:
 
 push_settings:
 Integer(1)|Integer(1)|Integer(1)|Integer(0)|
@@ -236,13 +290,23 @@ recent_keys:
 
 refusals:
 
+release_compared:
+
+release_waits:
+
 reminder_batch_members:
 
 reminder_batches:
 
+rented_machines:
+
 repo_pauses:
 
+repo_ticket_labels:
+
 reports:
+
+request_days:
 
 review_posts:
 
@@ -260,15 +324,33 @@ role_batch_members:
 
 role_batches:
 
+role_defaults:
+
+role_hand_placements:
+
+role_host_alert_notes:
+
+role_lost_jobs:
+
 role_marks:
 
+role_move_stops:
+
+role_moves:
+
 role_names:
+
+role_placements:
+
+role_routes:
 
 role_status:
 
 role_thread_totals:
 
 round_alerts:
+
+run_posts:
 
 runs:
 
@@ -284,6 +366,8 @@ Integer(10)|Blob([0, 0, 0, 0, 0, 0, 0])|
 search_text_docsize:
 
 search_text_idx:
+
+send_skills:
 
 sends:
 
@@ -306,6 +390,8 @@ session_events_fts_docsize:
 
 session_events_fts_idx:
 
+session_log_complete:
+
 session_posts:
 
 session_runs:
@@ -325,6 +411,8 @@ slot_waits:
 slots:
 
 small_pictures:
+
+speed_figures:
 
 stale_quarantine:
 
@@ -356,9 +444,21 @@ ticket_blocks_from:
 Integer(1)|Integer(1000)|
 ticket_comments:
 
+ticket_counted_members:
+
+ticket_counted_state:
+
 ticket_note_sequences:
 
 ticket_notes:
+
+ticket_state:
+
+ticket_state_members:
+
+ticket_state_version:
+Integer(1)|Integer(3)|Integer(0)|
+ticket_stops:
 
 ticket_waits:
 
@@ -367,6 +467,8 @@ ticket_waits_cut:
 tickets:
 
 tokens:
+
+tool_checks:
 
 tools_deployed:
 
@@ -407,4 +509,6 @@ yardd_outage:
 yardd_runs:
 
 yardd_samples:
+
+yardd_work:
 

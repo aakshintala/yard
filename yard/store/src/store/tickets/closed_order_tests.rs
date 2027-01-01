@@ -127,7 +127,9 @@ fn migration_backfills_last_event_by_sequence_and_unstamped_tickets() {
     store.conn.execute_batch("DROP TRIGGER closed_order_inserted; DROP TRIGGER closed_order_closed; DROP TRIGGER closed_order_reopened; DROP TRIGGER closed_order_repo_changed; DROP TRIGGER closed_order_stamped; DROP TABLE closed_order; CREATE TABLE closed_unstamped (ticket_id INTEGER PRIMARY KEY) STRICT; CREATE TRIGGER closed_unstamped_closed AFTER UPDATE OF state ON tickets BEGIN SELECT 1; END; CREATE TRIGGER closed_unstamped_inserted AFTER INSERT ON tickets BEGIN SELECT 1; END; CREATE TRIGGER closed_unstamped_reopened AFTER UPDATE OF state ON tickets BEGIN SELECT 1; END; CREATE TRIGGER closed_unstamped_stamped AFTER INSERT ON events BEGIN SELECT 1; END;").unwrap();
     store
         .conn
-        .execute_batch(include_str!("../migrations/202612302000_closed_order.sql"))
+        .execute_batch(include_str!(
+            "../testdata/squashed/202612302000_closed_order.sql"
+        ))
         .unwrap();
     assert_eq!(ids(&store, None), [a, b]);
     let at: i64 = store
