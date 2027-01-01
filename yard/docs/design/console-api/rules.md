@@ -65,6 +65,13 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
   An over-limit tick boundary logs resident and allocator accounting before and after trimming; other threads may allocate between those readings.
   With glibc, `yardd` also fixes the allocator's mmap and trim thresholds at 128 KiB as it starts, since left to move it kept hundreds of MB it had freed.
   `yard doctor` prints `yardd`'s memory now and its peak since start, `warn` over a limit, and exits 0 for it: on Linux now is `RssAnon` and the peak `VmHWM`, which counts file pages too (about 33 MB on the live service); on a Mac both are the footprint.
+- Held connections (t-3302): what holds the added memory is store connections, about 1.1 MB each from opening, kept by everything that runs or waits: dispatcher passes, `wait`s and slot takes.
+  A pass held two, its own and the one its GitHub adapter logged calls through.
+  The adapter now opens the database only to write a call and closes it again, and every connection's page cache is capped at 512 KiB, not SQLite's 2,000 KiB.
+  The memory test holds 22 passes (the live host's lanes), 14 slot takes and 8 `wait`s at once: before, the fixture's `yardd` held 151 and 161 MiB in two runs (median of 20 readings), and after, 125 and 130 MiB.
+  With 28 slot takes, more than the live job cap lets wait, it held 151 to 165 MiB with the fix and an allocator pool cap that was dropped, so a load above the configured caps is **not shown** to fit.
+  The live service is **not yet measured** with the fix.
+  Twenty connections that had each read 1,499 tickets of the fixture's store held 60 MB in use before the page cap and 29 MB with it.
 - Allocator diagnosis (t-2752): on Linux with glibc, `yard status --history` also prints each sample's allocator in-use bytes (including mmap allocations and thread caches), free bytes and arena count; its JSON adds `allocator: {in_use_bytes, free_bytes, arenas}`.
   Other platforms and samples taken before this instrumentation have `allocator: null`; a failed arena-count read has `arenas: null`.
   `yard status --json` gives the current accounting at `memory.allocator`.
