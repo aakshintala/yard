@@ -70,7 +70,9 @@ fn set_step(rt: &mut Runtime<State>, step: u32) {
 
 fn settle<S: 'static>(rt: &mut Runtime<S>) {
     for _ in 0..60 {
-        if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+        // The walk reads layout and text metrics, not pixels. Keep the full layout, motion and
+        // visibility pipeline, without rasterizing strokes and glyphs at every scroll step.
+        if !rt.step_headless(1.0 / 60.0) && rt.wake_deadline().is_none() {
             break;
         }
     }
