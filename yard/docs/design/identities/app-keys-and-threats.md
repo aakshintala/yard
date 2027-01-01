@@ -99,7 +99,8 @@ The `workflows` permission: roles, not lanes.
 - A `gh-token` carries `workflows` only for a role whose config grants it (`may = ["workflows"]`, section 1), and only when asked for: `yard gh-token --repo <r> --workflows`.
   A grant holder gets the conductor's set plus `workflows`; anyone else sending the flag is refused; without the flag nobody gets `workflows`.
   Conductor and lane tokens never carry it.
-- `yard gh-token --repo <r> --read-only` narrows the caller's set to `contents` read, which any actor that gets a token may ask for and none gets wider by asking; with `--workflows` it is refused.
+- `yard gh-token --repo <r> --read-only` gives `contents` read only, and is refused with `--workflows`.
+  A role may ask for any configured repo, even one that does not name it; other actors remain limited to their existing repos.
   A lane host's worker asks it for the token its runner fetches a tools commit with (worker.md section 9), so a token with the conductor's set never reaches where jobs run.
 - A ticket whose push changes a workflow parks at push with the new reason `workflow_edit`, for the roles holding the grant.
   One of them pushes the branch with its own token and unparks; the change then goes through the PR, CI and review like any other.
@@ -280,7 +281,8 @@ The App itself holds: `contents`, `pull_requests`, `issues`, `actions` and `stat
 | The chief | Every configured repo | write | write | read | read | none |
 | Role or chief with the `workflows` grant, asking with `--workflows` | As its row above | write | write | read | read | write |
 | Admin | Every configured repo | write | write | read | read | none |
-| Any of these, asking with `--read-only` | As its row above | read | none | none | none | none |
+| Role or chief, asking with `--read-only` | Every configured repo | read | none | none | none | none |
+| Any other holder above, asking with `--read-only` | As its row above | read | none | none | none | none |
 | `yardd`, working token | One each | write | write | read | read | write, if the installation has it |
 | `yardd`, posting token | One each | none | none | none | **write** | none |
 
