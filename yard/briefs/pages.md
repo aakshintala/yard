@@ -8,7 +8,7 @@ To send a page with a message or question, give `--page` the unfilled file, besi
 
 The page is checked and filled once with your role's rights, and its figures never change after. The post is refused, and nothing is written, if the page is invalid, any query or part fails, or the filled page is over 512 KiB: run `yard page fill` to see which part failed. Say the point in the post's text too: the Mac app draws the page under it (above the options of a question), while `yard read`, notifications and the iPhone app show the page as plain text after it. A lane cannot post a page.
 
-Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend. Count runs with no recorded cost separately; do not assume they cost nothing.
+Figures are snapshots, not formulas. Money is US dollars and must be labelled **list price**, not actual invoice spend; the page's note may label it once for the whole page. Count runs with no recorded cost separately; do not assume they cost nothing.
 
 To keep a page for later use, run `yard page put <name> page.json`: it is checked and kept under that name, and no query runs. Put the same name again to replace it, `yard page remove <name>` to remove it, and `yard page list` to see every page with its role and revision. A name is lowercase letters, digits and `-`, starting with a letter, at most 64 characters. You can change only your own pages; a name another role holds is refused, so choose another. Admin may remove any page. The owner opens a kept page under Pages in the Mac app; its queries run with your query rights, only while it is open and at most once a minute. The spend dashboard, ready to publish, is in `spend-page.md` beside this file.
 
@@ -24,6 +24,8 @@ The top level has `v: 1`, `title`, optional `note`, optional `queries` (names to
 - `table`: `id`, `columns` (objects with `id`, `title`, optional `kind`, `width`, `format`), and either `rows` or `from: {"query":"name"}`. Written rows are objects keyed by column id, or arrays of cells in column order. Each column id must occur in the query result. Optional `search` and `sort` are true or false; `sort` lets the reader press a header to sort, so order the first view in SQL. `filters` and `totals` are lists of column ids; a total needs `kind: "number"`. `group` is one column id. A column kind is `text` or `number`.
 - `timeline`: `items` (objects with text `when`, `title`, optional nested `parts`) or `from` with `query`, `when`, `title` column names.
 - `diff`: `id`, optional `path`, `old`, `new`. `graph`: `id`, `nodes` (each `id`, `title`, optional `subtitle`) and `edges` (each `from`, `to`, optional `label`); endpoints must name nodes. No positions.
+
+In the app, the first text column takes spare table width; other columns keep their base widths, and consecutive single-table sections may share two columns when they fit.
 
 Use written figures or a query in a part, never both. `format` is `money`, `number`, `percent` (0–100), `duration` (milliseconds), or `time` (epoch milliseconds). NULL is an empty table cell and an error in a chart. Query columns must exist even for an empty result. Empty charts, tables and timelines are fine.
 

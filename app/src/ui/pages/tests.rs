@@ -95,7 +95,7 @@ fn new_figures_keep_the_search_and_scroll_and_a_failure_keeps_the_old_ones_with_
     fake.serve(COST, cost(5000, |_| ()));
     a_minute_on(&mut rt);
     assert!(
-        shows(&rt, "5199") && !shows(&rt, "run-20"),
+        shows(&rt, "5,199") && !shows(&rt, "run-20"),
         "{:?}",
         texts(&rt)
     );
@@ -108,7 +108,7 @@ fn new_figures_keep_the_search_and_scroll_and_a_failure_keeps_the_old_ones_with_
         }),
     );
     a_minute_on(&mut rt);
-    assert!(shows(&rt, "5199"));
+    assert!(shows(&rt, "5,199"));
     assert!(
         shows(&rt, "Not refreshed: too slow. These figures are from"),
         "{:?}",
@@ -123,7 +123,7 @@ fn new_figures_keep_the_search_and_scroll_and_a_failure_keeps_the_old_ones_with_
         }),
     );
     a_minute_on(&mut rt);
-    assert!(shows(&rt, "no longer a role here") && !shows(&rt, "5199"));
+    assert!(shows(&rt, "no longer a role here") && !shows(&rt, "5,199"));
 }
 
 /// `yardd` runs a page's queries when it is read, so a page nobody looks at must not be read.
@@ -220,5 +220,12 @@ fn the_list_and_an_open_page_are_drawn() {
     compare(&mut rt, "pages");
     click(&mut rt, "pages-open-cost");
     until(&mut rt, settled);
+    assert_eq!(
+        rt.elements()
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Tickets now"))
+            .count(),
+        1
+    );
     compare(&mut rt, "pages-open");
 }

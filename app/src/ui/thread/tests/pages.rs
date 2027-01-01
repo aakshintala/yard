@@ -77,6 +77,7 @@ fn a_page_is_drawn_under_its_message_and_above_a_questions_buttons() {
     let mut rt = drawn(&fake, TALL);
     assert_eq!(count(&rt, "in the plain form"), 0, "{:?}", texts(&rt));
     assert_eq!(count(&rt, "$12.50"), 2);
+    assert_eq!(count(&rt, "Weekly spend"), 2);
     assert_eq!(count(&rt, "Switchyard · Figures from 3 Dec 10:40"), 1);
     assert_eq!(count(&rt, "Design · Figures from 3 Dec 10:40"), 1);
     // A part that cannot be drawn says so in its place, and the parts after it are drawn.

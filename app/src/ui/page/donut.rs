@@ -4,7 +4,7 @@ use rune::shape::Shape;
 use rune::{El, col, el, row};
 use rune_kit::Kit;
 
-use super::{figure, plain, weak, wrapped};
+use super::{figure_with_money, plain, weak, wrapped};
 use crate::client::page::{Bar, Format};
 use crate::profile::Zone;
 
@@ -29,6 +29,8 @@ pub(super) fn draw(slices: &[Bar], format: Option<Format>, zone: Zone, k: &Kit) 
     let mut angle = -std::f64::consts::FRAC_PI_2;
     let mut legend = col().w_full().min_w(0.0).gap(4.0).role("list");
     let mut labels = Vec::new();
+    let whole =
+        matches!(format, Some(Format::Money)) && slices.iter().any(|s| s.value.abs() >= 100.0);
     for (i, slice) in slices.iter().enumerate() {
         let share = slice.value / max / total;
         // Each arc is at most a half circle, including the single-slice case.
@@ -51,7 +53,7 @@ pub(super) fn draw(slices: &[Bar], format: Option<Format>, zone: Zone, k: &Kit) 
         let label = format!(
             "{}: {} ({}%)",
             slice.name,
-            figure(slice.value, format, zone),
+            figure_with_money(slice.value, format, zone, whole),
             plain(share * 100.0)
         );
         labels.push(label.clone());

@@ -270,7 +270,13 @@ pub(super) fn view(st: &State, k: &Kit, back: bool, device: &Device) -> El {
     let kept = &st.live_pages;
     let off = off(st);
     let open = kept.open.as_ref().filter(|_| !off);
-    let title = open.map_or("Pages", |o| &o.name);
+    let title = open.map_or("Pages", |o| {
+        if o.drawn.is_some() {
+            &kept.view.page().title
+        } else {
+            &o.name
+        }
+    });
     let mut head = card::bar(device)
         .flex_wrap()
         .children(back.then(|| icons::back(k)))
@@ -284,7 +290,28 @@ pub(super) fn view(st: &State, k: &Kit, back: bool, device: &Device) -> El {
                 .build(k)
                 .key("pages-all")
         }))
-        .child(card::title(title, device, k).key("pages-title"))
+        .child(if open.is_some() {
+            text(title.to_owned())
+                .font(super::theme::page_title(k))
+                .color(k.c.text_base)
+                .wrap()
+                .role("heading")
+                .key("pages-title")
+        } else {
+            card::title(title, device, k).key("pages-title")
+        })
+        .children(open.and_then(|o| {
+            o.live.as_ref().map(|live| {
+                let owner = home::name(&live.role);
+                let status = match o.drawn {
+                    Some((_, Some(at))) => {
+                        format!("{owner} · Figures from {}", ago(at, (device.now)()))
+                    }
+                    _ => owner,
+                };
+                line(status, k).key("pages-status")
+            })
+        }))
         .child(el().grow(1.0));
     if !off {
         head = head.child(
@@ -317,7 +344,7 @@ pub(super) fn view(st: &State, k: &Kit, back: bool, device: &Device) -> El {
             row().w_full().justify_center().child(
                 col()
                     .w_full()
-                    .max_w(792.0)
+                    .max_w(1232.0)
                     .min_w(0.0)
                     .px(16.0)
                     .py(16.0)
@@ -379,16 +406,6 @@ fn one(st: &State, open: &Open, k: &Kit, device: &Device) -> (Vec<El>, El, Strin
     let kept = &st.live_pages;
     let key = format!("pages-scroll-{}", open.name);
     let mut notes = Vec::new();
-    if let Some(live) = &open.live {
-        let owner = home::name(&live.role);
-        let status = match open.drawn {
-            Some((_, Some(at))) => {
-                format!("{owner} · Figures from {}", ago(at, (device.now)()))
-            }
-            _ => owner,
-        };
-        notes.push(line(status, k).px(16.0).pb(8.0).key("pages-status"));
-    }
     if kept.error.is_some() {
         notes.push(note("Could not read this page.", k));
     }
@@ -408,7 +425,7 @@ fn one(st: &State, open: &Open, k: &Kit, device: &Device) -> (Vec<El>, El, Strin
         )
     } else if open.drawn.is_some() {
         let width = (device.pane[0] - 32.0).max(0.0);
-        PageView::view(st, page, page_mut, k, width, device.zone, None)
+        PageView::view(st, page, page_mut, k, width, device.zone, None, false)
     } else if kept.error.is_some() || live.is_some_and(|l| !l.filling && l.failure.is_some()) {
         col()
     } else {
