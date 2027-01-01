@@ -145,12 +145,12 @@ fn drawing_marks_only_channel_children_hidden_by_the_header() {
     let drawing = crate::ui_tests::drawing(&mut rt);
     let hidden = drawing
         .lines()
-        .find(|line| line.starts_with("mark-owner \"\" 387 58 16 16 "))
+        .find(|line| line.starts_with("mark-owner \"\" 387 40 16 16 "))
         .unwrap();
     assert!(hidden.ends_with("under the header"), "{hidden}");
     let visible = drawing
         .lines()
-        .find(|line| line.starts_with("mark-owner \"\" 317 122 28 28 "))
+        .find(|line| line.starts_with("mark-owner \"\" 317 104 28 28 "))
         .unwrap();
     assert!(
         visible.contains("bg=") && visible.contains("ink="),
@@ -163,7 +163,7 @@ fn drawing_marks_only_channel_children_hidden_by_the_header() {
     assert!(title.contains("bg=") && title.contains("ink="), "{title}");
     let above = drawing
         .lines()
-        .find(|line| line.starts_with("mark-owner \"\" 317 -307 "))
+        .find(|line| line.starts_with("mark-owner \"\" 317 -325 "))
         .unwrap();
     assert!(above.ends_with("empty"), "{above}");
 }

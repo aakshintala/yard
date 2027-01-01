@@ -3,7 +3,7 @@
 //! after it fails, and once it is removed or missing. A press opens the picture at full size, or
 //! reads a failed one again. Every other file is a row under them, as on a post.
 
-use rune::{El, SurfaceFit, Tx, col, el, row};
+use rune::{El, IntersectionSpec, SurfaceFit, Tx, col, el, row};
 use rune_kit::Kit;
 
 use super::{File, TILES, file_row, open, removable, want};
@@ -87,11 +87,17 @@ fn square(origin: &str, at: At, f: &File, k: &Kit) -> El {
         .focusable(true)
         .label(label)
         .help(help)
-        .on_visible(move |st: &mut State, on: bool, _: &mut Tx| {
-            if on {
-                want(st, &seen, id);
-            }
-        })
+        // Read just before the square enters the channel list, even at a clipped edge.
+        .on_intersection(
+            IntersectionSpec::new()
+                .root("channel-list")
+                .root_margin_all(SIDE),
+            move |st: &mut State, entry, _: &mut Tx| {
+                if entry.is_intersecting {
+                    want(st, &seen, id);
+                }
+            },
+        )
         .on_press(move |st: &mut State| {
             if failed {
                 want(st, &pressed, id);

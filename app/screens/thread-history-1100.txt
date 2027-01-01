@@ -44,23 +44,27 @@ channel "" 301 36 318 676 bg=#c0c0c0 ink=#202020
 - "#General" 317 52 74 21 bg=#c0c0c0 ink=#202020
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
 channel-shelf "" 559 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
-channel-list "" 301 89 318 426 bg=#c0c0c0 ink=#202020
-- "2 Dec" 445 243 30 12 bg=#c0c0c0 ink=#606060
-- "Reply" 324 320 29 12 bg=#e0e0e0 ink=#a0a0a0
-- "Y" 327 275 8 12 bg=#a0a0a0 ink=#202020
-- "Yard" 355 267 28 20 bg=#e0e0e0 ink=#a0a0a0
-- "Reply" 324 444 29 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 317 402 28 28 bg=#a0a0a0 ink=#202020
-- "Y" 327 410 8 12 bg=#a0a0a0 ink=#202020
-- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 426 248 45 bg=#e0e0e0 ink=#202020
-tick-70 "" 452 457 8 8 bg=#a0a0a0 ink=#2060a0 label="Picked up by Surveyor, 12:31"
-mark-owner "" 409 479 16 16 bg=#a0a0a0 ink=#202020
-- "Y" 413 481 8 12 bg=#a0a0a0 ink=#202020
-- "1 reply" 431 481 34 12 bg=#c0c0c0 ink=#2060a0
-- "Last reply 12:48" 471 481 83 12 bg=#c0c0c0 ink=#606060
+channel-list "" 301 89 318 408 bg=#c0c0c0 ink=#202020
+- "2 Dec" 445 225 30 12 bg=#c0c0c0 ink=#606060
+- "Reply" 324 302 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "Y" 327 257 8 12 bg=#a0a0a0 ink=#202020
+- "Yard" 355 249 28 20 bg=#c0c0c0 ink=#202020
+- "needs you" 397 253 55 12 bg=#c0a0a0 ink=#604000
+- "12:58" 466 253 28 12 bg=#c0c0c0 ink=#606060
+- "to you" 501 253 32 12 bg=#c0c0c0 ink=#404040
+- "Reply" 324 426 29 12 bg=#e0e0e0 ink=#a0a0a0
+mark-owner "" 317 384 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 327 392 8 12 bg=#a0a0a0 ink=#202020
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 408 248 45 bg=#e0e0e0 ink=#202020
+tick-70 "" 452 439 8 8 bg=#e0e0e0 ink=#e0e0e0 label="Picked up by Surveyor, 12:31"
+mark-owner "" 409 461 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 413 463 8 12 bg=#a0a0a0 ink=#202020
+- "1 reply" 431 463 34 12 bg=#c0c0c0 ink=#2060a0
+- "Last reply 12:48" 471 463 83 12 bg=#c0c0c0 ink=#606060
 new-replies "" 335 101 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 364 103 96 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 492 103 81 20 bg=#c0c0c0 ink=#202020
+channel-recipient "New thread goes to flywheel" 313 501 294 12 bg=#c0c0c0 ink=#404040
 compose "" 313 519 294 182 bg=#c0c0c0 ink=#202020
 compose-text "" 315 609 290 34 bg=#c0c0c0 ink=#606060
 compose-send "" 549 642 44 44 bg=#808080 ink=#c0c0c0 label="Send"

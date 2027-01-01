@@ -44,29 +44,31 @@ channel "" 301 36 322 756 bg=#c0c0c0 ink=#202020
 - "#General" 317 52 74 21 bg=#c0c0c0 ink=#202020
 channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
 channel-shelf "" 563 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
-channel-list "" 301 89 322 506 bg=#c0c0c0 ink=#202020
-- "Reply" 324 400 29 12 bg=#c0c0c0 ink=#c0c0c0
-- "Y" 327 355 8 12 bg=#a0a0a0 ink=#202020
-- "Yard" 355 347 28 20 bg=#c0c0c0 ink=#202020
-- "needs you" 397 351 55 12 bg=#c0a0a0 ink=#604000
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 371 252 67 bg=#e0e0e0 ink=#202020
-- "Y" 413 448 8 12 bg=#a0a0a0 ink=#202020
-- "2 replies" 431 448 44 12 under the picker ink=#2f7fe3ff
-- "Reply" 324 524 29 12 bg=#c0c0c0 ink=#c0c0c0
-mark-owner "" 317 482 28 28 bg=#a0a0a0 ink=#202020
-- "Y" 327 490 8 12 bg=#a0a0a0 ink=#202020
-- "You" 355 482 24 20 bg=#c0c0c0 ink=#202020
-- "12:30" 387 486 28 12 bg=#c0c0c0 ink=#606060
-- "to surveyor, flywheel" 423 486 108 12 under the shadow ink=#606369ff
-- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 506 252 45 under the shadow ink=#1a1c1fff
-tick-70 "" 452 537 8 8 bg=#c0c0c0 ink=#2060a0 label="Picked up by Surveyor, 12:31"
-mark-owner "" 409 559 16 16 bg=#a0a0a0 ink=#202020
-- "Y" 413 561 8 12 bg=#a0a0a0 ink=#202020
-- "1 reply" 431 561 34 12 bg=#c0c0c0 ink=#2060a0
-- "Last reply 12:48" 471 561 83 12 bg=#c0c0c0 ink=#606060
+channel-list "" 301 89 322 488 bg=#c0c0c0 ink=#202020
+- "2 Dec" 447 305 30 12 bg=#e0e0e0 ink=#406060
+- "Reply" 324 382 29 12 bg=#c0c0c0 ink=#c0c0c0
+- "Y" 327 337 8 12 bg=#a0a0a0 ink=#202020
+- "Yard" 355 329 28 20 bg=#c0c0c0 ink=#202020
+- "needs you" 397 333 55 12 bg=#c0a0a0 ink=#604000
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 353 252 67 under the picker ink=#1a1c1fff
+- "Y" 413 430 8 12 bg=#a0a0a0 ink=#202020
+- "2 replies" 431 430 44 12 bg=#e0e0e0 ink=#202020
+- "Reply" 324 506 29 12 bg=#c0c0c0 ink=#c0c0c0
+mark-owner "" 317 464 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 327 472 8 12 bg=#a0a0a0 ink=#202020
+- "You" 355 464 24 20 bg=#c0c0c0 ink=#202020
+- "12:30" 387 468 28 12 bg=#c0c0c0 ink=#606060
+- "to surveyor, flywheel" 423 468 108 12 bg=#e0e0e0 ink=#202020
+- "Nothing has merged since noon. What's stuck?\u{a0}\u{e000}" 355 488 252 45 under the shadow ink=#1a1c1fff
+tick-70 "" 452 519 8 8 bg=#c0c0c0 ink=#2060a0 label="Picked up by Surveyor, 12:31"
+mark-owner "" 409 541 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 413 543 8 12 bg=#a0a0a0 ink=#202020
+- "1 reply" 431 543 34 12 bg=#c0c0c0 ink=#2060a0
+- "Last reply 12:48" 471 543 83 12 bg=#c0c0c0 ink=#606060
 new-replies "" 337 101 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
 - "1 unread thread" 366 103 96 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 494 103 81 20 bg=#c0c0c0 ink=#202020
+channel-recipient "New thread goes to flywheel" 313 581 298 12 bg=#c0c0c0 ink=#404040
 compose "" 313 599 298 182 bg=#c0c0c0 ink=#202020
 compose-text "" 315 689 294 34 bg=#c0c0c0 ink=#606060
 compose-send "" 553 722 44 44 bg=#808080 ink=#c0c0c0 label="Send"
