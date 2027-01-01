@@ -379,7 +379,7 @@ pub struct UnparkArgs {
     pub(crate) overrides: bool,
     /// The decision, `D-<ticket>-<n>`: a team decision on this ticket,
     /// ratified by a role other than the one that made it, whose text
-    /// holds the refused command byte for byte.
+    /// holds the refused command as a post masks it, byte for byte.
     #[arg(long, requires = "override")]
     #[serde(default)]
     pub(crate) decision: Option<String>,

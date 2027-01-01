@@ -609,7 +609,7 @@ impl Store {
 
     /// The decision an override names, checked: on this ticket, a team
     /// decision ratified by a role other than the one that made it, not
-    /// retracted, and its text holding `command` byte for byte.
+    /// retracted, and its text holding the post-masked `command` byte for byte.
     fn override_decision(
         &self,
         ticket: TicketId,
@@ -692,7 +692,8 @@ impl Store {
                 )));
             }
         }
-        if !decision.text.contains(command) {
+        let masked_command = self.redacted(command)?;
+        if !decision.text.contains(&masked_command) {
             return Err(refuse(format!(
                 "{name}'s text does not hold the refused command byte for byte: `{command}`"
             )));
@@ -1134,7 +1135,9 @@ mod tests {
     fn override_accepts_a_command_masked_as_in_a_post() {
         let (store, _) = store();
         let store = store.with_redactor(crate::values::redact::Known::new(
-            vec![], None, vec!["lane-host".to_string()],
+            vec![],
+            None,
+            vec!["lane-host".to_string()],
         ));
         let id = ticket(&store, "one", &[]).id;
         let command = "cd /home/someone/work && echo lane-host";
@@ -1142,8 +1145,52 @@ mod tests {
         let masked = store.redacted(command).unwrap();
         assert_eq!(masked, "cd ~/work && echo [host]");
         let decision = decide(&store, id, &masked, "surveyor", Some("flywheel"));
-        let released = store.unpark_override(id, &request("flywheel", &decision, false), &clean(), || Ok(())).unwrap();
+        let released = store
+            .unpark_override(id, &request("flywheel", &decision, false), &clean(), || {
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(released.payload["override"]["command"], command);
+    }
+
+    #[test]
+    fn masked_overrides_keep_the_recorded_command_and_refuse_other_changes() {
+        for (command, text, altered) in [
+            (
+                "cd /home/alice/project && cargo test",
+                "cd ~/project && cargo test",
+                "cd ~/project && cargo best",
+            ),
+            (
+                "ssh lane-host status",
+                "ssh [host] status",
+                "ssh [host] states",
+            ),
+        ] {
+            let (store, _) = store();
+            let store = store.with_redactor(crate::values::redact::Known::new(
+                vec![],
+                None,
+                vec!["lane-host".to_string()],
+            ));
+            let id = ticket(&store, "one", &[]).id;
+            park(&store, id, command);
+            let wrong = decide(&store, id, altered, "surveyor", Some("flywheel"));
+            let why = refusal(store.unpark_override(
+                id,
+                &request("flywheel", &wrong, false),
+                &clean(),
+                || Ok(()),
+            ));
+            assert!(why.contains("does not hold the refused command byte for byte"));
+            let decision = decide(&store, id, text, "surveyor", Some("flywheel"));
+            let released = store
+                .unpark_override(id, &request("flywheel", &decision, false), &clean(), || {
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(released.payload["override"]["command"], command);
+        }
     }
 
     #[test]

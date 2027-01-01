@@ -374,7 +374,8 @@ A lane's own permissions do not change.
 
 A refusal of a command that is not kept for the owner may be overridden (parks.md section 2, the `denied` row):
 
-- `yard unpark <ticket> --override --decision <D-name>` is accepted only when that decision is recorded on the ticket, has been ratified by a role other than the one that recorded it (never a lane), and its text contains the park's recorded `command` byte for byte.
+- `yard unpark <ticket> --override --decision <D-name>` is accepted only when that decision is recorded on the ticket, has been ratified by a role other than the one that recorded it (never a lane), and its text contains the park's recorded `command`, masked as a role's post would mask it, byte for byte.
+  The comparison masks the recorded command, but the retry always carries the original recorded command, never the decision's text.
   It is refused otherwise, naming what is missing.
 - A linked ticket decision post qualifies when it was posted major and its addressed role ratified it, including an existing ratification; an objection, retraction or replacement disqualifies it, as does a minor post even if later promoted by a ratification.
 - The job's next brief carries the decision, its ratification and the command, and tells the job to run that command once, word for word.
