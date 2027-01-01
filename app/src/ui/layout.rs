@@ -56,6 +56,8 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub(crate) fn view(st: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(any(target_os = "ios", test))]
+    daily_speed::capture(st);
     display_names::set(home::nav_now(st));
     super::skills::set(st);
     mark::set_retired(home::nav_now(st));

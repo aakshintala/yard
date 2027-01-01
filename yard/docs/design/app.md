@@ -27,8 +27,8 @@ What is timed:
 - `app.scroll.frames` counts the intervals between drawn frames in which the list of Home, a channel, a Direct page or a thread moved, and `app.scroll.over_16_7` those longer than 16.7 ms.
   A gap over 250 ms is a finger held still, not a slow frame.
 - On the Mac, Rune's drawn-frame callback supplies these figures.
-  On iOS, Rune calls `on_ready` after the first drawn frame: it supplies `start_ms`, and `content_ms` only if that first frame already shows the read.
-  iOS leaves out later `content_ms`, all screen-opening times and `app.scroll.*`: its poll can follow an idle gap or run without drawing, and does not prove that the preceding frame was drawn.
+  On iOS, Rune calls `on_ready` after the first drawn frame to supply `start_ms`, and its frame observation reports subsequent drawn frames for content, openings and scrolling.
+  Only confirmed drawn frames count; a poll or an idle gap is not a drawing.
 - Frame callbacks measure submission, not screen scanout: the app has drawn the frame and handed it to the system, and the display shows it a little later.
 - A 60 Hz display draws every 16.7 ms, so small jitter puts ordinary frames over the line; compare the share between days, and do not read it as frames lost.
 

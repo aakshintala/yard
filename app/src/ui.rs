@@ -354,6 +354,15 @@ pub(crate) fn app_with(
         app = app.on_frame_drawn(move |_| timing.borrow_mut().drawn());
     }
     let ordinary = daily_speed::wanted(&flags);
+    #[cfg(target_os = "ios")]
+    let speed_frames = std::rc::Rc::new(std::cell::RefCell::new(daily_speed::Frames::default()));
+    #[cfg(target_os = "ios")]
+    if ordinary {
+        let frames = speed_frames.clone();
+        app = app.on_frame_observation_when(rune::FrameGate::new(true), move |event| {
+            frames.borrow_mut().observe(event);
+        });
+    }
     if ordinary && !cfg!(target_os = "ios") {
         app = app.on_frame_drawn(|rt| daily_speed::drawn(&rt.state));
     }
@@ -377,6 +386,10 @@ pub(crate) fn app_with(
         }
         if ordinary {
             st.speed = Some(daily_speed::Tracker::new(&st).into());
+            #[cfg(target_os = "ios")]
+            {
+                st.speed_frames = Some(speed_frames);
+            }
             crate::platform::on_reports(move |found| {
                 reports.update(move |st, _| daily_speed::reported(st, &found));
             });
