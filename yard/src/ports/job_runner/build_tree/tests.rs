@@ -162,7 +162,7 @@ fn run(dir: &Path, target: &Path) -> String {
 fn build(dir: &Path, target: &Path) -> (Prepared, String) {
     let prepared = prepare(dir, dir, target, &env()).unwrap();
     let said = run(dir, target);
-    built(dir, target).unwrap();
+    ended(dir, target, 0).unwrap();
     (prepared, said)
 }
 
@@ -439,7 +439,7 @@ fn a_directory_outside_git_is_left_alone() {
         prepare(&root, &root, &target, &[]).unwrap(),
         Prepared::NoTree
     );
-    built(&root, &target).unwrap();
+    ended(&root, &target, 0).unwrap();
     assert!(!target.join(RECORD).exists());
     assert!(target.join("debug").exists());
 }
@@ -487,7 +487,7 @@ fn a_build_that_edits_its_sources_records_the_tree_it_began_with() {
     prepare(&one, &one, &target, &env()).unwrap();
     let main = one.join("src/main.rs");
     fs::write(&main, "fn main() { println!(\"edited\"); }\n").unwrap();
-    built(&one, &target).unwrap();
+    ended(&one, &target, 0).unwrap();
     assert!(target.join(RECORD).exists());
     assert!(!target.join(".yard-tree.pending").exists());
     // Put back, the sources are the tree the build began with: nothing to clean.

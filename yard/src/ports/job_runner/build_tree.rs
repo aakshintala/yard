@@ -15,8 +15,9 @@
 //! cargo it runs itself (t-1259). The path counts because a crate may compile
 //! it in (`env!("CARGO_MANIFEST_DIR")`), which cargo does not see change
 //! (t-1526). The record is removed for the build and written
-//! again by [`built`] only after a build that passed, so a build that failed
-//! or was killed half way leaves no record, and the next build cleans.
+//! again by [`ended`] only after a command that ended by itself: one that
+//! passed, or one that failed and left the tree as it was (t-3506). A build
+//! that was killed half way leaves no record, and the next build cleans.
 //! Each cargo run here is made in its manifest's directory, so rustup picks
 //! the toolchain the workspace's build uses (t-1381). A clean is run a second
 //! time under the `RUSTUP_TOOLCHAIN` this process inherited, which the build
@@ -33,11 +34,11 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 /// The file in the target directory naming the tree its workspace crates
-/// were last built from, by a build that passed, and on a second line the
+/// were last built from, by a command that ended by itself, and on a second line the
 /// directory they were built in.
 pub(crate) const RECORD: &str = ".yard-tree";
-/// The record of the build running now, renamed to [`RECORD`] once it
-/// passes.
+/// The record of the build running now, renamed to [`RECORD`] once
+/// [`ended`] keeps it.
 const PENDING: &str = ".yard-tree.pending";
 /// The scratch index the tree id is computed with.
 const INDEX: &str = ".yard-tree.index";
@@ -104,7 +105,7 @@ pub(crate) fn pairs(entries: &[String]) -> Vec<(String, String)> {
 /// with `env` added. Crates that can be neither cleaned nor have their build
 /// records removed, or a workspace that cannot be read, remove `target` whole.
 /// The record is
-/// removed, and this build's is kept as pending for [`built`].
+/// removed, and this build's is kept as pending for [`ended`].
 pub(crate) fn prepare(
     tree_dir: &Path,
     build_dir: &Path,
@@ -150,12 +151,38 @@ pub(crate) fn prepare(
     Ok(prepared)
 }
 
-/// After a build into `target` that passed: what [`prepare`] kept, its tree the one
-/// taken before the build and compared against, becomes the directory's record.
-/// It is not taken again after the build: a check may edit its own sources, and
-/// the next check at the same head must still find the directory built for it.
-/// Nothing when no build was prepared.
-pub(crate) fn built(_tree_dir: &Path, target: &Path) -> io::Result<()> {
+/// After a command built into `target` and ended by itself with `code`:
+/// what [`prepare`] kept, its tree the one taken before the command and
+/// compared against, becomes the directory's record, or nothing does.
+///
+/// A pass keeps it without taking the tree again: a check may edit its own
+/// sources, and the next check at the same head must still find the directory
+/// built for it. A failure keeps it only when the tree of `tree_dir` is still
+/// that one. A code in [`SIGNALLED`] keeps none. Nothing when no build was
+/// prepared.
+pub(crate) fn ended(tree_dir: &Path, target: &Path, code: i32) -> io::Result<()> {
+    match code {
+        0 => built(target),
+        code if SIGNALLED.contains(&code) => Ok(()),
+        _ => {
+            let Some(pending) = fs::read_to_string(target.join(PENDING)).ok() else {
+                return Ok(());
+            };
+            match tree_id(tree_dir, &target.join(INDEX)) {
+                Ok(Some(tree)) if pending.lines().next() == Some(tree.as_str()) => built(target),
+                _ => Ok(()),
+            }
+        }
+    }
+}
+
+/// The codes a shell reports for a child a signal killed: 128 plus the
+/// signal's number, 1 to 64. A command that exits with one by itself cannot be
+/// told apart, so it is read as killed.
+const SIGNALLED: std::ops::RangeInclusive<i32> = 129..=192;
+
+/// Make the pending record the directory's.
+fn built(target: &Path) -> io::Result<()> {
     match fs::rename(target.join(PENDING), target.join(RECORD)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,

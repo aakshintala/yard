@@ -594,7 +594,7 @@ fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliE
 
 /// The cargo target directory `env` names in the slot's, with where the
 /// command builds (the slot's copy of `top`, or `top`): what [`record_built`]
-/// records the tree of after a build that passed.
+/// records the tree of after a command that ended by itself.
 fn tree_to_record(
     env: &[String],
     copy: Option<&SlotCopy>,
@@ -605,10 +605,11 @@ fn tree_to_record(
     Some((target, build_dir))
 }
 
-/// After a command that passed: record the tree it built (D-1171-1).
-fn record_built(to_record: Option<&(PathBuf, PathBuf)>) {
+/// After a command that ended by itself with `code`: record the tree it
+/// built, when [`build_tree::ended`] keeps it (D-1171-1).
+fn record_built(to_record: Option<&(PathBuf, PathBuf)>, code: i32) {
     if let Some((target, build_dir)) = to_record
-        && let Err(error) = build_tree::built(build_dir, target)
+        && let Err(error) = build_tree::ended(build_dir, target, code)
     {
         eprintln!("yard slot-guard: recording the tree built: {error}");
     }
@@ -692,6 +693,8 @@ fn worktrees_root_of(top: &Path, repo: &str) -> Result<PathBuf, CliError> {
 pub(crate) enum Ended {
     /// It exited on its own, with this code.
     Exited(i32),
+    /// A signal the guard did not send ended it.
+    Signalled,
     /// It ran past the timeout and was killed.
     TimedOut,
     /// The caller died and it was killed.
@@ -702,6 +705,7 @@ impl Ended {
     pub(crate) fn code(self) -> i32 {
         match self {
             Ended::Exited(code) => code,
+            Ended::Signalled => 1,
             Ended::TimedOut => EXIT_TIMEOUT,
             Ended::CallerGone => EXIT_CALLER_GONE,
         }

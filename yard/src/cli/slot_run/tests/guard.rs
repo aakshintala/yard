@@ -122,7 +122,7 @@ fn late_granted_slot_keeps_command_after_directory_preparation() {
                 true
             },
             ended: &|| {},
-            built: &|| {},
+            built: &|_| {},
             free: &|| {},
             late: &|| {
                 out_of_time_at(
@@ -178,7 +178,7 @@ fn a_directory_made_past_the_cap_runs_nothing_and_exits_75() {
                 true
             },
             ended: &|| {},
-            built: &|| {},
+            built: &|_| {},
             free: &|| note("free"),
             late: &|| true,
             dir: &|| None,
@@ -401,7 +401,7 @@ fn a_guard_that_cannot_be_recorded_claims_nothing_runs_nothing_and_frees() {
                 true
             },
             ended: &|| {},
-            built: &|| {},
+            built: &|_| {},
             free: &|| note("free"),
             late: &|| false,
             dir: &|| None,
@@ -413,10 +413,10 @@ fn a_guard_that_cannot_be_recorded_claims_nothing_runs_nothing_and_frees() {
 }
 
 /// Through the guard's own steps, as `guard_with` wires them: the tree is
-/// recorded in the slot's target directory only after a command that
-/// passed, and the next run of another tree cleans first.
+/// recorded in the slot's target directory after a command that passed, or
+/// that failed and left the files as they were.
 #[test]
-fn the_guard_records_the_tree_built_only_after_a_pass() {
+fn the_guard_records_the_tree_built_unless_the_command_was_killed() {
     for slot_copy in [false, true] {
         let root = crate::testing::TempDir::new("slot", "tree-guard");
         let lane = copy_lane(&root);
@@ -452,7 +452,7 @@ fn the_guard_records_the_tree_built_only_after_a_pass() {
                     dir: &|| hold.dir(&lane),
                     started: &|_| true,
                     ended: &|| {},
-                    built: &|| record_built(to_record.borrow().as_ref()),
+                    built: &|code| record_built(to_record.borrow().as_ref(), code),
                     free: &|| {
                         hold.copy_back(|| Ok::<_, String>(()));
                     },
@@ -462,8 +462,18 @@ fn the_guard_records_the_tree_built_only_after_a_pass() {
         };
         assert_eq!(run("exit 3"), 3);
         assert!(
-            !record.exists(),
+            record.exists(),
             "a failed command records (copy {slot_copy})"
+        );
+        assert_eq!(run("kill -9 $$"), 1);
+        assert!(
+            !record.exists(),
+            "a killed command records none (copy {slot_copy})"
+        );
+        assert_eq!(run("echo y >> sub/f.txt; exit 3"), 3);
+        assert!(
+            !record.exists(),
+            "edited while failing records none (copy {slot_copy})"
         );
         assert_eq!(run("true"), 0);
         assert!(record.exists(), "a pass records (copy {slot_copy})");
@@ -553,7 +563,7 @@ fn two_lanes_built_in_turn_through_the_guard_each_link_their_own_source() {
                     dir: &|| hold.dir(lane),
                     started: &|_| true,
                     ended: &|| {},
-                    built: &|| record_built(to_record.borrow().as_ref()),
+                    built: &|code| record_built(to_record.borrow().as_ref(), code),
                     free: &|| {
                         hold.copy_back(|| Ok::<_, String>(()));
                     },
