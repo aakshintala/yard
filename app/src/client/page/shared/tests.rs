@@ -351,3 +351,99 @@ fn a_filled_page_fails_only_the_parts_whose_rows_or_columns_are_wrong() {
         ]
     );
 }
+
+fn hold(of: &str, column: &str, value: &str) -> Hold {
+    Hold {
+        of: of.into(),
+        column: column.into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn holds_sum_the_matching_rows_of_every_part_but_those_that_group_by_the_held_column() {
+    let unchanged = "unchanged";
+    let day = hold("runs", "day", "Mon");
+    let model = hold("runs", "model", "C");
+    // What each of `parts` shows with the day held, then with the model, then with both.
+    let expected = [
+        [
+            unchanged,
+            "Mon: 0\nSun: 0\nTue: 3",
+            "Mon: 0\nSun: 0\nTue: 3",
+        ],
+        [unchanged, unchanged, unchanged],
+        [
+            unchanged,
+            "Mon | Sun | Tue\nusd: 0 | 0 | 3",
+            "Mon | Sun | Tue\nusd: 0 | 0 | 3",
+        ],
+        [unchanged, unchanged, unchanged],
+        ["A: 1\nC: 0\nB: 2", unchanged, "A: 1\nC: 0\nB: 2"],
+        ["B | 2\nA | 1", unchanged, "B | 2\nA | 1"],
+        [unchanged, unchanged, unchanged],
+        ["All: 3", "All: 3", "All: 0"],
+    ];
+    let given: Vec<Value> = parts().into_iter().map(|(part, _)| part).collect();
+    let page = filled(written(), json!(given));
+    for (part, expected) in page.parts.iter().zip(expected) {
+        let held = [
+            vec![day.clone()],
+            vec![model.clone()],
+            vec![day.clone(), model.clone()],
+        ];
+        for (holds, expected) in held.iter().zip(expected) {
+            let held = page.held(part, holds);
+            let seen = held.as_ref().map_or(unchanged.into(), figures);
+            assert_eq!(seen, expected, "{part:?} with {holds:?}");
+        }
+    }
+}
+
+#[test]
+fn holds_stay_within_their_rows_and_fail_only_a_part_they_make_undrawable() {
+    let table = json!([{ "id": "usd", "title": "Spend", "kind": "number" }]);
+    let mut given = json!({ "v": 1, "title": "T", "filled_at": 1,
+        "data": { "runs": written(), "debts": { "columns": ["day", "who", "usd"], "rows": [
+            ["Mon", "A", -2], ["Tue", "A", 3]
+        ] } },
+        "parts": [
+            { "type": "stats", "items": [
+                { "label": "Runs", "value": { "of": "runs", "sum": "usd" } },
+                { "label": "Debts", "value": { "of": "debts", "sum": "usd" } }
+            ] },
+            { "type": "table", "id": "rows", "of": "debts", "columns": table },
+            { "type": "donut_chart", "id": "who", "of": "debts", "by": "who", "sum": "usd" }
+        ]
+    });
+    let page = checked(&given).unwrap();
+    let seen = |hold: Hold| -> Vec<String> {
+        let held = page
+            .parts
+            .iter()
+            .map(|part| page.held(part, std::slice::from_ref(&hold)));
+        held.map(|part| part.as_ref().map_or("unchanged".into(), figures))
+            .collect()
+    };
+    assert_eq!(
+        seen(hold("runs", "day", "Mon")),
+        ["Runs: 3\nDebts: 1", "unchanged", "unchanged"]
+    );
+    assert_eq!(
+        seen(hold("debts", "day", "Mon")),
+        [
+            "Runs: 8\nDebts: -2",
+            "-2",
+            "error: slice value must be finite and nonnegative"
+        ]
+    );
+    assert_eq!(
+        seen(hold("debts", "day", "Sun")),
+        ["Runs: 8\nDebts: 0", "", "A: 0"]
+    );
+
+    assert!(page.has(&hold("debts", "day", "Mon")));
+    assert!(!page.has(&hold("debts", "day", "Sun")));
+    given["data"]["debts"]["rows"] = json!([["Tue", "A", 3]]);
+    assert!(!checked(&given).unwrap().has(&hold("debts", "day", "Mon")));
+}

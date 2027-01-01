@@ -4,11 +4,19 @@ use rune::shape::Shape;
 use rune::{El, col, el, row};
 use rune_kit::Kit;
 
+use super::bars::dimmed;
 use super::{figure_with_money, plain, weak, wrapped};
 use crate::client::page::{Bar, Format};
 use crate::profile::Zone;
 
-pub(super) fn draw(slices: &[Bar], format: Option<Format>, zone: Zone, k: &Kit) -> El {
+/// `held` is the slice its column is held to; the others are dimmed.
+pub(super) fn draw(
+    slices: &[Bar],
+    format: Option<Format>,
+    zone: Zone,
+    held: Option<&str>,
+    k: &Kit,
+) -> El {
     // Scaling first avoids overflowing the total even for very large finite figures.
     let max = slices.iter().map(|s| s.value).fold(0.0_f64, f64::max);
     if max == 0.0 {
@@ -32,6 +40,8 @@ pub(super) fn draw(slices: &[Bar], format: Option<Format>, zone: Zone, k: &Kit) 
     let whole =
         matches!(format, Some(Format::Money)) && slices.iter().any(|s| s.value.abs() >= 100.0);
     for (i, slice) in slices.iter().enumerate() {
+        let dims = held.is_some_and(|held| held != slice.name);
+        let color = if dims { dimmed(colors[i]) } else { colors[i] };
         let share = slice.value / max / total;
         // Each arc is at most a half circle, including the single-slice case.
         for _ in 0..2 {
@@ -46,7 +56,7 @@ pub(super) fn draw(slices: &[Bar], format: Option<Format>, zone: Zone, k: &Kit) 
                 let path = format!(
                     "M{x1} {y1} A48 48 0 0 1 {x2} {y2} L{x3} {y3} A28 28 0 0 0 {x4} {y4} Z"
                 );
-                shape = shape.fill_svg(&path, colors[i]);
+                shape = shape.fill_svg(&path, color);
             }
             angle = next;
         }
@@ -63,8 +73,12 @@ pub(super) fn draw(slices: &[Bar], format: Option<Format>, zone: Zone, k: &Kit) 
                 .min_w(0.0)
                 .gap(8.0)
                 .role("listitem")
-                .child(el().w(10.0).h(10.0).fill(colors[i]))
-                .child(wrapped(label).font(k.ty.body).color(k.c.text_base)),
+                .child(el().w(10.0).h(10.0).fill(color))
+                .child(wrapped(label).font(k.ty.body).color(if dims {
+                    k.c.text_faint
+                } else {
+                    k.c.text_base
+                })),
         );
     }
     col()
