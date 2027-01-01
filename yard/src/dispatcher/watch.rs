@@ -1126,6 +1126,21 @@ mod tests {
     }
 
     #[test]
+    fn recent_review_completion_does_not_raise_merge_churn() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let events = vec![
+            event(1, "wait_ci.merged_main", json!({}), now - 10 * MIN),
+            event(2, "merge.repair_started", json!({}), now - 9 * MIN),
+            event(3, "wait_ci.merged_main_before_rerun", json!({}), now - 8 * MIN),
+            event(4, "review.done", json!({}), now - 1_000),
+        ];
+        assert_eq!(churn(&events), None);
+    }
+
+    #[test]
     fn three_main_merges_or_repairs_with_no_green_head_are_churn() {
         let three = named(&[
             "wait_ci.done",
