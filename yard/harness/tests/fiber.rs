@@ -70,14 +70,30 @@ fn stream(name: &str) -> Vec<String> {
 /// A short scratch `FIBER_HOME`: a socket path has a 103-byte limit.
 fn home() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
-    let dir = PathBuf::from("/tmp").join(format!(
-        "yh-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
+    let dir = PathBuf::from("/tmp")
+        .join(format!(
+            "yh-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ))
+        .join(".fiber");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("run")).unwrap();
     dir
+}
+
+/// Give a role's `home` the extension and login that [`spec`]'s model needs.
+fn role_home(home: &std::path::Path) {
+    let extension = home.join("extensions/opencode");
+    let login = home.join("credentials/opencode-go");
+    std::fs::create_dir_all(&extension).unwrap();
+    std::fs::create_dir_all(&login).unwrap();
+    let about = json!({
+        "name": "github.com/aakshintala/fiber/providers/opencode",
+        "providers": {"opencode-go": []},
+    });
+    std::fs::write(extension.join("extension.json"), about.to_string()).unwrap();
+    std::fs::write(login.join("label"), "").unwrap();
 }
 
 /// A fake hub that serves one connection per turn, in order.
@@ -303,9 +319,14 @@ fn the_recorded_role_call_was_allowed_not_refused() {
 #[test]
 fn role_start_keeps_identity_out_of_the_hub_request() {
     let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    role_home(&hub.home);
     let mut s = spec(&hub);
     s.startup = Some(harness::Startup::default());
     s.env.extend([
+        (
+            "HOME".into(),
+            hub.home.parent().unwrap().display().to_string(),
+        ),
         ("BASH_ENV".into(), "/state/.sessions/check/role-env".into()),
         ("YARD_TOKEN".into(), "secret-token".into()),
         ("YARD_ACTIVATION".into(), "secret-activation".into()),
@@ -332,6 +353,35 @@ fn role_start_keeps_identity_out_of_the_hub_request() {
         ])
     );
     assert!(!cmds.iter().any(|c| c.to_string().contains("secret-")));
+}
+
+#[test]
+fn a_role_with_home_instructions_does_not_reach_the_hub() {
+    let hub = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    std::fs::write(hub.home.join("AGENTS.md"), "stray instructions").unwrap();
+    role_home(&hub.home);
+    let mut s = spec(&hub);
+    s.startup = Some(harness::Startup::default());
+    s.env.push((
+        "HOME".into(),
+        hub.home.parent().unwrap().display().to_string(),
+    ));
+    for resume in [None, Some("existing-session".to_string())] {
+        s.resume = resume;
+        let done = harness::run(&s, &Handle::default(), &mut |_| {});
+        assert_eq!(done.status, "ERROR");
+        assert!(done.last.error.unwrap().contains("AGENTS.md"));
+    }
+    assert!(commands(&hub).is_empty());
+
+    // With no hub in the role's own home, `FIBER_HOME`'s is not tried.
+    let own = home();
+    role_home(&own);
+    let of = |home: &std::path::Path| home.parent().unwrap().display().to_string();
+    s.env.push(("HOME".into(), of(&own)));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert!(done.last.error.unwrap().contains("no Fiber hub runs"));
+    assert!(commands(&hub).is_empty());
 }
 
 #[test]

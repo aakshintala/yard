@@ -541,7 +541,7 @@ pub(crate) fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
 
 /// Whether `p` is a question that waits on the owner: `thread` is open and owes the owner, and
 /// the question is to the owner and unanswered. One closed with a note, dismissed or withdrawn
-/// has no answer, but its thread is no longer open.
+/// has no answer, but its thread is no longer open, or the read gives it as text.
 pub(crate) fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
     thread.state == "open"
         && thread.owes.iter().any(|o| o == "owner")
@@ -549,16 +549,6 @@ pub(crate) fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
         && p.answered.is_none()
         && p.to.as_deref() == Some("owner")
         && p.sender != "owner"
-}
-
-/// The question the owner owes: the latest that [`waits_on_owner`].
-pub(crate) fn owed(thread: &client::Thread) -> Option<u64> {
-    thread
-        .posts
-        .iter()
-        .rev()
-        .find(|p| waits_on_owner(thread, p))
-        .map(|p| p.id)
 }
 
 #[cfg(test)]

@@ -118,6 +118,8 @@ Yard's service writes both; a post of the same shape by a role or a job is refus
 Only the owner's own **Yes, rent it** approves `spend`, and only the owner's own **Yes, delete it** approves `deletion`, each for that exact question and without extra answer text.
 The yes and what it records on the machine's row are saved in one transaction, so an answer that can't be recorded is refused.
 A no, a yes with other words, `--owner-said` and `yard decision record` approve nothing (machines.md section 4).
+The `spend` yes also lets `yardd` issue and renew that one host's worker token itself (tokens.md, "Issue, scope, expiry, revocation").
+It gives no role or person `token issue`.
 
 ### Commands by identity
 

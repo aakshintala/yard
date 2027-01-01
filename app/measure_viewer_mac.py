@@ -15,7 +15,7 @@ def valid_number(value, nonnegative=True):
             and math.isfinite(value) and (not nonnegative or value >= 0))
 
 
-def figure(output, event):
+def figure(output, event, signal="frame_drawn"):
     """Missing, malformed or conflicting signals are never a successful measurement."""
     values = []
     for line in output.splitlines():
@@ -27,7 +27,7 @@ def figure(output, event):
                 return None
             if value.get("event") != event:
                 continue
-            if value.get("signal") != "frame_drawn":
+            if value.get("signal") != signal:
                 return None
             if event == "scroll":
                 intervals = value.get("intervals")
@@ -50,17 +50,18 @@ def figure(output, event):
     return values[0] if len(values) == 1 else None
 
 
-def report(label, ms, target):
+def report(label, ms, target, signal="frame_drawn"):
     if ms is None:
-        print(f"{label}: unmeasured; missing or invalid frame_drawn log.")
+        print(f"{label}: unmeasured; missing or invalid {signal} log.")
     else:
+        description = "submission-side callback" if signal == "frame_drawn" else "UI-thread ready signal"
         print(f"{label}: {ms:.3f} ms; target {target:.3f} ms: "
-              f"{'hit' if ms <= target else 'miss'} (submission-side callback).")
+              f"{'hit' if ms <= target else 'miss'} ({description}).")
 
 
-def report_scroll(value):
+def report_scroll(value, signal="frame_drawn"):
     if value is None:
-        print("Scroll: unmeasured; missing or invalid frame_drawn log.")
+        print(f"Scroll: unmeasured; missing or invalid {signal} log.")
         return
     first, *rest = value["intervals"]
     slowest = max(rest, key=lambda interval: interval["ms"])
@@ -72,8 +73,9 @@ def report_scroll(value):
     if value["disturbed"]:
         print("Scroll: disturbed by other scrolling; run again")
     else:
+        description = "submission-side callback" if signal == "frame_drawn" else "UI-thread frame polls"
         print(f"Scroll: target 16.667 ms: {'hit' if slowest['ms'] <= 16.667 else 'miss'} "
-              "(submission-side callback).")
+              f"({description}).")
 
 
 def run(binary, count, start=0):

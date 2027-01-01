@@ -886,6 +886,7 @@ mod tests {
             forward(st);
             let press = crate::platform::notify::Press {
                 thread: Some(10),
+                question: None,
                 confirm: None,
                 device: None,
             };

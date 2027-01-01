@@ -486,7 +486,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 - `yard ticket show <ticket> --short` prints the ticket line and revision, blockers, holds and current wait, the last stop, last ticket edit and up to three recent event names and times, without its body.
   It points to the full ticket.
   The JSON value remains the full ticket, with or without `--short`.
-- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, `session_runs`, `session_events`, `reviews`, `findings`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL.
+- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, `session_runs`, `session_events`, `reviews`, `findings`, the views `spend`, `merges` and `quota` (contracts.md, Query views for figures), and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL.
   It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed.
   At most 500 rows and 5 seconds.
   Only a role's or the owner's token may run it; a lane's is refused.

@@ -532,6 +532,8 @@ impl JobRunner for RoleJobRunner<'_> {
             id: 0,
             harness: harness.to_string(),
             program: program.to_string(),
+            // Each start checks a Fiber home itself.
+            models: Vec::new(),
         })?;
         Ok(Some(TargetTool {
             host: remote.route.host.clone(),

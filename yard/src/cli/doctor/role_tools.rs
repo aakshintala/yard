@@ -1,6 +1,7 @@
 //! Doctor checks that each activating role's tools are installed and signed
 //! in where its activations run (`docs/design/harness.md`, "How config names
-//! a tool, and what it refuses").
+//! a tool, and what it refuses"), and that a role on Fiber has a home it can
+//! start from ("A role on Fiber" there).
 
 use std::io::{BufReader, Write};
 use std::os::fd::AsRawFd;
@@ -45,6 +46,10 @@ fn checks_with_daemon_user(
                 continue;
             };
             let program = &settings.program;
+            let models = match harness::Driver::named(harness) {
+                Some(harness::Driver::Fiber) => role_tools::models_on(config, role, harness),
+                _ => Vec::new(),
+            };
             let label = format!("[roles.{name}] {harness} tool");
             let whose = match (&role.account, &socket) {
                 (Some(account), _) => format!("the account {account}"),
@@ -52,12 +57,12 @@ fn checks_with_daemon_user(
                 (None, None) => "this user's account".to_string(),
             };
             let report = match &socket {
-                Some(socket) => ask(socket, harness, program)
+                Some(socket) => ask(socket, harness, program, &models)
                     .map_err(|e| format!("cannot check: {}: {e}", socket.display())),
                 None => match daemon_user() {
                     // SAFETY: geteuid cannot fail.
                     Ok(uid) if uid == unsafe { libc::geteuid() } => {
-                        Ok(probe_tool(harness, program, &config.jobs.path))
+                        Ok(probe_tool(harness, program, &config.jobs.path, &models))
                     }
                     Ok(_) => Err("tool unknown: doctor is not running as yardd's user".to_string()),
                     Err(why) => Err(format!("tool unknown: {why}")),
@@ -83,6 +88,16 @@ fn line(
             String::new(),
         ),
         Ok(ToolReport {
+            home: Some(Err(why)),
+            ..
+        }) => (Err(format!("in {whose}: {why}")), String::new()),
+        Ok(ToolReport {
+            home: Some(Ok(())), ..
+        }) => (
+            Ok(()),
+            format!("clean Fiber home with a login and a hub, in {whose}"),
+        ),
+        Ok(ToolReport {
             signed_in: Some(false),
             ..
         }) => (
@@ -106,7 +121,12 @@ fn line(
     }
 }
 
-fn ask(socket: &Path, harness: &str, program: &str) -> Result<ToolReport, String> {
+fn ask(
+    socket: &Path,
+    harness: &str,
+    program: &str,
+    models: &[String],
+) -> Result<ToolReport, String> {
     let mut stream = UnixStream::connect(socket).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(WAIT))
@@ -115,6 +135,7 @@ fn ask(socket: &Path, harness: &str, program: &str) -> Result<ToolReport, String
         id: 1,
         harness: harness.to_string(),
         program: program.to_string(),
+        models: models.to_vec(),
     };
     stream
         .write_all(call.line().as_bytes())

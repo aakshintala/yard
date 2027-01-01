@@ -63,13 +63,18 @@ pub(super) fn health_of(home: &Home) -> Option<Health> {
 
 /// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
 /// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused, stalled or down.
-pub(super) fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
+/// paused, stalled or down. Pages is there while `yardd` says pages are on, and never on iPhone,
+/// where pages are not measured yet (pages.md, "Apple runtime figures").
+pub(super) fn yard(lists: Option<&Lists>, health: Option<Health>, phone: bool, k: &Kit) -> El {
     let mut tickets = press_row("home-tickets".into(), "Tickets".into(), ui::tickets::open)
         .child(text("Tickets").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     if let Some(n) = lists.and_then(|l| l.tickets) {
         tickets = tickets.child(text(n.to_string()).font(k.ty.small).color(k.c.text_muted));
     }
+    let pages = (!phone && lists.is_some_and(|l| l.nav.pages)).then(|| {
+        press_row("home-pages".into(), "Pages".into(), ui::pages::open)
+            .child(text("Pages").font(k.ty.ui).color(k.c.text_base).grow(1.0))
+    });
     let label = match health {
         Some(h) => format!("System, {}", h.word()),
         None => "System".to_owned(),
@@ -86,5 +91,6 @@ pub(super) fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El
         .w_full()
         .child(heading("Yard", k))
         .child(tickets)
+        .children(pages)
         .child(system)
 }

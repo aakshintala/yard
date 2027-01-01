@@ -1,5 +1,6 @@
 use super::*;
 use crate::ports::rental::fake::Fake;
+use crate::store::machine_asks::UP;
 use crate::store::machines::MachineCost;
 use crate::store::{QuestionBody, testing};
 use crate::types::CommitSha;
@@ -171,15 +172,63 @@ fn a_changed_config_asks_again_only_for_more_than_the_yes() {
     assert!(said.contains("asked the owner"), "{said}");
 }
 
+/// Sleep never stops a machine half set up or leaving, and a second one
+/// changes nothing but a wait for the jobs or a refused start.
 #[test]
 fn sleep_records_what_is_wanted() {
     let world = World::rented();
-    world.run(&["sleep", "rented-1", "--now"]).unwrap();
-    let machine = world.machine();
-    assert_eq!(
-        (machine.wanted.as_str(), machine.why.as_str()),
-        ("asleep", "yard host sleep --now")
-    );
+    let sleep = |now: bool| match now {
+        true => world.run(&["sleep", "rented-1", "--now"]),
+        false => world.run(&["sleep", "rented-1"]),
+    };
+    let set = |edit: &dyn Fn(&mut RentedMachine)| {
+        let mut machine = world.machine();
+        edit(&mut machine);
+        world.store.update_rented_machine(&machine).unwrap();
+    };
+    assert!(sleep(true).is_err(), "it is not made yet");
+    set(&|machine| {
+        machine.service_id = Some("m-1".into());
+        machine.setup_step = Some("tools".into());
+    });
+    assert!(sleep(true).is_err(), "it is being set up");
+    set(&|machine| {
+        machine.setup_step = None;
+        machine.leaving_step = Some("saving".into());
+    });
+    assert!(sleep(true).is_err(), "it is leaving");
+    let refused = "boat refused to start it: no credit left";
+    for (wanted, why, now, after) in [
+        (UP, "t-1 needs it", false, SLEEP_WHEN_DONE),
+        (UP, "t-1 needs it", true, "yard host sleep --now"),
+        (ASLEEP, SLEEP_WHEN_DONE, true, "yard host sleep --now"),
+        (
+            ASLEEP,
+            "yard host sleep --now",
+            false,
+            "yard host sleep --now",
+        ),
+        (
+            ASLEEP,
+            "idle: no ticket for 20 minutes",
+            false,
+            "idle: no ticket for 20 minutes",
+        ),
+        (ASLEEP, refused, false, SLEEP_WHEN_DONE),
+    ] {
+        set(&|machine| {
+            machine.leaving_step = None;
+            machine.wanted = wanted.into();
+            machine.why = why.into();
+        });
+        sleep(now).unwrap();
+        let machine = world.machine();
+        assert_eq!(
+            (machine.wanted.as_str(), machine.why.as_str()),
+            (ASLEEP, after),
+            "{why}"
+        );
+    }
 }
 
 #[test]

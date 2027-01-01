@@ -150,6 +150,23 @@ fn template(subject: &crate::subjects::Subject) -> String {
     written(&toml::Value::String(subject.to_string())).unwrap_or_default()
 }
 
+/// Format one skill selection as a TOML table.
+fn skill_selection(
+    skills: std::collections::BTreeMap<String, crate::values::pipeline::SkillUse>,
+) -> String {
+    let values = skills
+        .into_iter()
+        .map(|(name, usage)| {
+            let usage = match usage {
+                crate::values::pipeline::SkillUse::Always => "always",
+                crate::values::pipeline::SkillUse::Useful => "useful",
+            };
+            (name, toml::Value::String(usage.into()))
+        })
+        .collect();
+    written(&toml::Value::Table(values)).unwrap_or_default()
+}
+
 /// `key`'s value in `config`, as TOML text: a model list by its names.
 pub(super) fn shown(config: &Config, key: &Key) -> String {
     let names = |list: &[Model]| {
@@ -181,6 +198,16 @@ pub(super) fn shown(config: &Config, key: &Key) -> String {
             .model
             .as_ref()
             .map_or_else(|| "none".to_string(), step),
+        ["pipeline", pipeline, node, "skills"] => {
+            let skills = config
+                .pipelines
+                .get(pipeline)
+                .and_then(|pipeline| pipeline.nodes.iter().find(|entry| entry.name == node))
+                .and_then(|entry| entry.skills.clone())
+                .unwrap_or_default();
+            skill_selection(skills)
+        }
+        ["roles", role, "skills"] => skill_selection(config.role(role).skills.unwrap_or_default()),
         ["repos", repo, field] => config
             .repos
             .get(repo)

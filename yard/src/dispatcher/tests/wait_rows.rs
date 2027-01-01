@@ -4,6 +4,7 @@
 use super::*;
 use crate::ports::HeldBy;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::github::PrSnapshot;
 use crate::store::{OpenWait, WaitRow};
 use crate::types::Priority;
 
@@ -21,6 +22,8 @@ struct Waits {
     blocks: Mutex<BTreeMap<TicketId, TicketId>>,
     /// What a ticket's next pass does once it has started, before it ends.
     works: Mutex<BTreeMap<TicketId, Work>>,
+    /// Every ticket's PR as GitHub answers a read of it.
+    pr: Mutex<Option<PrSnapshot>>,
 }
 
 pub(super) type Work = Box<dyn FnOnce(&Store, &Shared) + Send>;
@@ -60,6 +63,14 @@ impl Lanes for Waits {
             .end_run(run, crate::conductor::run_outcome(&result))
             .unwrap();
         result
+    }
+
+    fn ticket_pr_snapshot(
+        &self,
+        _: &str,
+        _: crate::types::PrNumber,
+    ) -> Result<Option<PrSnapshot>, ConductorError> {
+        Ok(self.pr.lock().unwrap().clone())
     }
 
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
@@ -109,6 +120,7 @@ pub(super) fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -
         found: Mutex::new(Vec::new()),
         blocks: Mutex::new(BTreeMap::new()),
         works: Mutex::new(BTreeMap::new()),
+        pr: Mutex::new(None),
     });
     let shared = Arc::new(Shared::new(1));
     let dispatcher =
@@ -127,6 +139,11 @@ pub(super) fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -
 impl Rig {
     pub(super) fn script(&self, id: TicketId, outcomes: Vec<Outcome>) {
         self.lanes.outcomes.lock().unwrap().insert(id, outcomes);
+    }
+
+    /// What GitHub answers from now on to a read of any ticket's PR.
+    pub(super) fn pr(&self, snapshot: PrSnapshot) {
+        *self.lanes.pr.lock().unwrap() = Some(snapshot);
     }
 
     /// What `id`'s next pass does before it ends.

@@ -12,15 +12,35 @@ use super::{Config, Enforce, Role, Tier};
 /// it. A model no harness serves is left to `check_harnesses`.
 pub(crate) fn reached<'a>(config: &'a Config, role: &'a Role) -> Vec<(&'a str, &'a str)> {
     let mut found: Vec<(&str, &str)> = Vec::new();
+    for (name, model) in reaches(config, role) {
+        if !found.iter().any(|(harness, _)| *harness == name) {
+            found.push((name, model));
+        }
+    }
+    found
+}
+
+/// Each harness and model the role's model steps can reach, in order.
+fn reaches<'a>(config: &'a Config, role: &'a Role) -> Vec<(&'a str, &'a str)> {
+    let mut found = Vec::new();
     let owner_steps = (role.owner_threads.iter()).flat_map(|owner| owner.entries());
     let steps = role.model_steps().into_iter().map(|(_, step)| step);
     for step in steps.chain(owner_steps.map(|(_, step)| step)) {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
-            if let Some((name, _)) = config.harness_for(&entry.model)
-                && !found.iter().any(|(harness, _)| *harness == name)
-            {
-                found.push((name, &entry.model));
+            if let Some((name, _)) = config.harness_for(&entry.model) {
+                found.push((name, entry.model.as_str()));
             }
+        }
+    }
+    found
+}
+
+/// Every model of the role's model steps that runs on `harness`.
+pub(crate) fn models_on(config: &Config, role: &Role, harness: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (name, model) in reaches(config, role) {
+        if name == harness && !found.iter().any(|seen| seen == model) {
+            found.push(model.to_string());
         }
     }
     found

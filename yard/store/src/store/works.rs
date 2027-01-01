@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::commitments::YARDD;
-use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
+use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name, settled};
 use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
 use crate::values::ids::Timestamp;
@@ -31,6 +31,8 @@ pub struct Work {
     pub opened_by: String,
     /// Retained as null for older readers.
     pub keeper: Option<String>,
+    /// The stored answering role, including one no longer configured.
+    pub answers: Option<String>,
     pub at: Timestamp,
     /// When a thread was last started in or placed into it; `at` until one
     /// is.
@@ -58,7 +60,7 @@ pub struct NewWork {
 
 const COLUMNS: &str = "w.id, w.slug, w.name, w.scope, w.opened_by, NULL, w.at, \
      w.last_at, (SELECT COUNT(*) FROM topic_last l INDEXED BY topic_page_work_open WHERE l.work = w.id \
-       AND l.closed_id IS NULL), w.hidden";
+       AND l.closed_id IS NULL), w.hidden, w.answers";
 
 fn columns() -> String {
     COLUMNS.replace("{CLOSES}", CLOSES)
@@ -80,6 +82,7 @@ fn row_work(row: &Row<'_>, _now: Timestamp) -> rusqlite::Result<Work> {
         last_at,
         open,
         hidden: row.get(9)?,
+        answers: row.get(10)?,
     })
 }
 
@@ -112,6 +115,11 @@ pub(super) fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
 impl Store {
     pub fn is_role(&self, name: &str) -> bool {
         self.routing.roles.iter().any(|role| role == name)
+    }
+
+    /// Whether a configured role takes activations for new posts.
+    pub fn role_takes_activations(&self, name: &str) -> bool {
+        self.is_role(name) && self.routing.starting.iter().any(|role| role == name)
     }
 
     /// Open a channel. Any configured role or the owner opens one. Fails,
@@ -224,8 +232,9 @@ impl Store {
                     "SELECT r.id FROM posts r
                      WHERE r.topic IS NULL AND r.work = ?1 AND r.key = ?2
                        AND (?3 IS NULL OR r.id <> ?3)
-                       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                     ORDER BY r.id LIMIT 1"
+                       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})
+                     ORDER BY r.id LIMIT 1",
+                    settled()
                 ),
                 params![work.id, key, moving],
                 |row| row.get(0),
@@ -460,8 +469,9 @@ impl Store {
             .prepare(&format!(
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL AND r.work = ?1
-                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                 ORDER BY r.id"
+                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {})
+                 ORDER BY r.id",
+                settled()
             ))?
             .query_map([work.id], |row| row.get(0))?
             .collect::<Result<_, _>>()?;

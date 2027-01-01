@@ -407,21 +407,36 @@ fn a_refused_skill_keeps_the_draft_and_says_why() {
     }
 }
 
-#[test]
-fn the_open_list_draws() {
-    for (size, at) in [(PHONE, "phone"), (MAC, "mac")] {
-        for dark in [false, true] {
-            let fake = Arc::new(Fake::console());
-            let mut rt = reply_box(&fake, size);
-            rt.set_system_dark(dark);
-            write(&mut rt, "/");
-            for _ in 0..30 {
-                rt.frame(1.0 / 60.0);
-            }
-            let shade = if dark { "dark" } else { "light" };
-            compare(&mut rt, &format!("skills-list-{at}-{shade}"));
-        }
+fn open_list_draws(size: (f32, f32), at: &str, dark: bool) {
+    let fake = Arc::new(Fake::console());
+    let mut rt = reply_box(&fake, size);
+    rt.set_system_dark(dark);
+    write(&mut rt, "/");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
     }
+    let shade = if dark { "dark" } else { "light" };
+    compare(&mut rt, &format!("skills-list-{at}-{shade}"));
+}
+
+#[test]
+fn the_open_list_draws_phone_light() {
+    open_list_draws(PHONE, "phone", false);
+}
+
+#[test]
+fn the_open_list_draws_phone_dark() {
+    open_list_draws(PHONE, "phone", true);
+}
+
+#[test]
+fn the_open_list_draws_mac_light() {
+    open_list_draws(MAC, "mac", false);
+}
+
+#[test]
+fn the_open_list_draws_mac_dark() {
+    open_list_draws(MAC, "mac", true);
 }
 
 #[test]

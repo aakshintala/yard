@@ -73,17 +73,27 @@ pub struct MachineWatch {
     pub up_since: Option<i64>,
     /// Since when yard waits for its jobs to stop before it stops it.
     pub draining_since: Option<i64>,
+    /// Since when yard has asked the runner to make the machine ready for a
+    /// stop, and whether it has answered that it is.
+    pub preparing_since: Option<i64>,
+    pub prepared: bool,
     pub stop_sent_at: Option<i64>,
     pub stop_tries: u32,
     /// The machine has been read as stopped since it was wanted asleep.
     pub settled: bool,
     /// How far the one stop and one start of a failed machine have gone.
     pub recovery: u32,
+    /// Since when nothing has needed the machine.
+    pub idle_since: Option<i64>,
+    /// The look that found only a dispatcher pass on it.
+    pub passing_since: Option<i64>,
     pub no_answer_since: Option<i64>,
     /// Since when the host is down, for `yard status`.
     pub down_since: Option<i64>,
     /// The service said to wait until then before another changing call.
     pub retry_at: Option<i64>,
+    /// Since when a leaving step has waited on another service.
+    pub leave_waits_since: Option<i64>,
     /// When the machine stopped: the service keeps its disk from then.
     pub stopped_at: Option<i64>,
     /// When it last stopped without yard asking.
@@ -168,9 +178,10 @@ impl Store {
         Ok(s.query_map([], machine_row)?.collect::<Result<_, _>>()?)
     }
 
-    /// Change operational facts, without changing the yes.
+    /// Change operational facts, without changing the yes. A yes to delete the
+    /// machine stands, whatever a caller that read the row before it writes.
     pub fn update_rented_machine(&self, m: &RentedMachine) -> Result<(), StoreError> {
-        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = ?3, why = ?4, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
+        let n = self.conn.execute("UPDATE rented_machines SET service_id = ?2, wanted = CASE wanted WHEN 'deleted' THEN wanted ELSE ?3 END, why = CASE wanted WHEN 'deleted' THEN why ELSE ?4 END, setup_step = ?5, leaving_step = ?6, gone = ?7 WHERE id = ?1", params![m.id, m.service_id, m.wanted, m.why, m.setup_step, m.leaving_step, m.gone])?;
         if n != 1 {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }

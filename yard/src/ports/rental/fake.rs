@@ -8,6 +8,8 @@ use std::{
 /// What a command answers at once: its exit code and output.
 type Answer = fn(&str) -> (i64, String);
 
+type ByCommand = Box<dyn FnMut(&Sent) -> Result<CommandStatus> + Send>;
+
 #[derive(Default)]
 struct Data {
     machines: BTreeMap<String, (String, Machine)>,
@@ -17,13 +19,17 @@ struct Data {
     lose_make_answer: bool,
     lose_start_answer: bool,
     lose_machine_start_answer: bool,
+    refuse_machine_start: Option<String>,
     lose_stop_answer: bool,
     lose_delete_answer: bool,
+    refuse_deletes: Option<String>,
+    slow_deletes: bool,
     busy: Option<u64>,
     now: Option<u64>,
     up_at_once: bool,
     answer: Option<Answer>,
     run_answers: VecDeque<Result<CommandStatus>>,
+    by_command: Option<ByCommand>,
     limits: Option<Result<Limits>>,
     stopped_monthly: Option<f64>,
     plan: Option<String>,
@@ -80,11 +86,23 @@ impl Fake {
     pub fn lose_next_machine_start_answer(&self) {
         self.lock().lose_machine_start_answer = true;
     }
+    /// Refuse the next start of a stopped machine, for `reason`.
+    pub fn refuse_next_machine_start(&self, reason: &str) {
+        self.lock().refuse_machine_start = Some(reason.into());
+    }
     pub fn lose_next_stop_answer(&self) {
         self.lock().lose_stop_answer = true;
     }
     pub fn lose_next_delete_answer(&self) {
         self.lock().lose_delete_answer = true;
+    }
+    /// Refuse every delete for this reason; none stops that.
+    pub fn refuse_deletes(&self, why: Option<&str>) {
+        self.lock().refuse_deletes = why.map(String::from);
+    }
+    /// A deleted machine stays `deleting` until it is removed by hand.
+    pub fn slow_deletes(&self) {
+        self.lock().slow_deletes = true;
     }
     /// Make the next changing machine operation report a wait without doing it.
     pub fn busy_next(&self, seconds: u64) {
@@ -127,6 +145,10 @@ impl Fake {
     /// Once the queue is empty commands again succeed by default.
     pub fn queue_run_answer(&self, answer: Result<CommandStatus>) {
         self.lock().run_answers.push_back(answer);
+    }
+    /// Answer every `run` that finds no queued answer from what it was sent.
+    pub fn answer_runs(&self, answer: impl FnMut(&Sent) -> Result<CommandStatus> + Send + 'static) {
+        self.lock().by_command = Some(Box::new(answer));
     }
     pub fn set_limits(&self, limits: Result<Limits>) {
         self.lock().limits = Some(limits);
@@ -274,6 +296,9 @@ impl Rental for Fake {
         match state {
             State::Stopping => Err(Failure::Busy(None)),
             State::Stopped => {
+                if let Some(reason) = d.refuse_machine_start.take() {
+                    return Err(Failure::Refused(reason));
+                }
                 d.remaining(deadline)?;
                 let state = if d.up_at_once {
                     State::Up
@@ -318,7 +343,13 @@ impl Rental for Fake {
         if let Some(wait) = d.busy.take() {
             return Err(Failure::Busy(Some(wait)));
         }
-        if d.machines.remove(id).is_none() {
+        if let Some(why) = &d.refuse_deletes {
+            return Err(Failure::Refused(why.clone()));
+        }
+        if d.slow_deletes {
+            let (_, machine) = d.machines.get_mut(id).ok_or(Failure::Gone)?;
+            machine.state = State::Deleting;
+        } else if d.machines.remove(id).is_none() {
             return Err(Failure::Gone);
         }
         if std::mem::take(&mut d.lose_delete_answer) {
@@ -405,21 +436,26 @@ impl Rental for Fake {
             ));
         }
         let mut data = self.lock();
-        data.commands.push(Sent {
+        let sent = Sent {
             machine: id.into(),
             user: user.into(),
             command: command.into(),
             stdin: String::from_utf8_lossy(stdin.expose()).into_owned(),
             stdin_bytes: stdin.expose().to_vec(),
-        });
-        data.run_answers.pop_front().unwrap_or_else(|| {
-            Ok(CommandStatus {
+        };
+        data.commands.push(sent.clone());
+        if let Some(answer) = data.run_answers.pop_front() {
+            return answer;
+        }
+        match &mut data.by_command {
+            Some(answer) => answer(&sent),
+            None => Ok(CommandStatus {
                 state: CommandState::Exited,
                 exit_code: Some(0),
                 stdout: String::new(),
                 stderr: String::new(),
-            })
-        })
+            }),
+        }
     }
     fn start_command(&self, id: &str, command: &str, user: &str) -> Result<u64> {
         self.read(id)?;

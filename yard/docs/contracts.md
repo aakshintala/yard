@@ -8,7 +8,7 @@ header says what it holds and what it may be edited for.
 Change a contract in its own PR, not inside a feature.
 
 - [contracts/roles.md](contracts/roles.md): Role placement records · Role machine reads · Placement commands and moves · Provisioned target role runners · Route-bound role CLI relay · Starting a placed role · Route-bound role lifecycle transport
-- [contracts/shared-ports.md](contracts/shared-ports.md): Shared values below storage · Rental port · Check-machine fallback · Live build history · Page check · Named pages · Live pages
+- [contracts/shared-ports.md](contracts/shared-ports.md): Shared values below storage · Rental port · Check-machine fallback · Live build history · Page check · Named pages · Live pages · Query views for figures
 - [contracts/migrations.md](contracts/migrations.md): Migrations
 - [contracts/events.md](contracts/events.md): Events
 - [contracts/reviews.md](contracts/reviews.md): Reviews

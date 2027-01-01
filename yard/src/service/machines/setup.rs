@@ -2,14 +2,19 @@
 //!
 //! Edit it for: the recorded creation intent, recovery of its answer, two
 //! machines with one label, and stopping a machine. The steps run on the
-//! machine once it is made are in `setup/steps.rs`.
+//! machine once it is made are in `setup/steps.rs` and `setup/join.rs`.
 //! The caller serializes operations per machine and only passes a machine row
 //! created from the owner's recorded yes. Renting remains switched off.
 
 use crate::ports::rental::{Failure, Machine, Make, Rental, State};
+use crate::store::machine_asks::DELETED;
 use crate::store::machines::{MachineOp, RentedMachine, utc_date};
 use crate::store::{Store, StoreError};
 
+pub mod join;
+#[cfg(test)]
+mod join_tests;
+pub mod network;
 pub mod steps;
 #[cfg(test)]
 mod tests;
@@ -36,6 +41,8 @@ pub enum SetupError {
     /// The service allows less than the worker lease plus 10 minutes.
     DeadlineTooShort,
     Random,
+    /// The worker token could not be made.
+    Token(String),
 }
 
 impl From<StoreError> for SetupError {
@@ -90,7 +97,7 @@ pub fn create(
     let mut row = store
         .rented_machine(id)?
         .ok_or(SetupError::MissingMachine)?;
-    if row.gone || row.question.is_empty() {
+    if row.gone || row.question.is_empty() || row.wanted == DELETED {
         return Err(SetupError::InvalidIntent);
     }
     let ops = store.machine_ops(id)?;

@@ -35,7 +35,7 @@ The job's environment is a ninth need, met without anyone listing it: `YARD_TOKE
 It is required.
 Fiber's hub logs its `start` environment, so the role launch passes only a private shell startup file's path there; the file supplies the activation and reads the token from a separate mode-0600 file.
 The scratch activation used that identity successfully.
-This does not enable Fiber for roles while clean start remains false.
+Which roles may run on Fiber is under "A role on Fiber".
 
 ### Required or optional
 
@@ -121,6 +121,41 @@ Two limits of these reviewers:
   Fiber documents `reviewer.context` in global or project settings, but whether its reviewer follows yard's rules is UNVERIFIED.
   A reviewer that cannot take rules still counts if it passes the refusal check, but the authority file is then only prompt text, and setup says so.
 
+### A role on Fiber
+
+**Built (t-3420), and not yet run for real.**
+A role may run on Fiber only in its own account and with `[identity] enforce = "on"`, as on any tool with no reviewer (above).
+Fiber still counts as having none.
+Fiber loads what its home holds, and a private `FIBER_HOME` would move the login too, so the role's account is what makes its start clean.
+
+Before every start and resume the driver looks at the role account's own `~/.fiber`, whatever `FIBER_HOME` says.
+It goes by a list of what may be there; it refuses anything else and names it, and it refuses when it can't look.
+
+| Where | What may be there |
+|---|---|
+| `~/.fiber` | `config.json` and its lock, `layout`, `recent.jsonl`, and the folders `cache`, `crashes`, `credentials`, `detached`, `extensions`, `locks`, `logs`, `projects` and `run` |
+| `projects/<key>` | Session state: `history.jsonl`, `legacy-key`, `protected-paths`, `sessions` and `worktrees` |
+| `extensions` | The one of Fiber's own provider extensions that serves the model, holding its manifest, `providers` and `tests` only |
+| `credentials` | That provider's login |
+| `config.json` | `reviewer.enabled` and `sandbox.enabled`, which must be true when set; `reviewer.model`; `reviewer.context`; and `credential` and `reviewer_model` of the model's provider |
+
+- So `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, skills, MCP servers, every other extension, and standing rules in `rules` or `projects/<key>/rules` are refused.
+  So is Fiber's own `docs` folder, which holds skills, and anything in `~/.agents/skills`.
+- One provider per role: a home that serves two providers is refused for both, so every Fiber model of a role comes from one.
+- The login is only seen to be there.
+  Its file is never opened, and no message names its label or a setting's value.
+- The driver connects to the hub in that same home and never to the lanes'.
+  A missing login, provider extension or hub each fails the start in its own words.
+- The reviewer and the sandbox are on for every role start, whatever the home says, and `--yolo` is never used.
+- `yard doctor` has the role's runner make the same check for each Fiber model the role can reach, and also tries the hub's socket.
+
+What it does not cover: a role can change its own home while it runs, and the next start then refuses it.
+
+**No role runs on Fiber yet** (P-23671).
+The first sign-in and the first role to move each need the owner's yes.
+Before the owner is asked about a move, a real run must show what happens when a role tries something its written rules forbid; the commands are in `eval.md`, "The activation check".
+The steps for one account are in `deploy/INSTALL.md`, "A role's Fiber".
+
 ### The six tools
 
 Read on 2026-12-25.
@@ -139,16 +174,16 @@ The permission row is the short form of the table above.
 | Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Unseen, tested 2.0.25: no sign found | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | Unseen, UNVERIFIED: no hook documented and no sign looked for in its usage |
 | Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested 2.0.25: run total; no cost | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | Tested on 1.12.0: tokens per message; cost estimated from known prices ([json][pi-json]) | Tested 1.6.4: tokens per step and cumulative total; no reported cost ([headless][agy-headless]) |
 | Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not measured | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented, not measured |
-| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: not clean; normal home loads `AGENTS.md` | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | Tested 1.6.5: the account's home, checked before every start (below) |
+| Clean start | Tested: flags | Tested 1.2.0-nightly.20261229: a home with an `AGENTS.md` loads it. The role account's home is checked before every start ("A role on Fiber"); a real run is still to come | Tested 2.0.25: a private home and switches | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | Tested 1.6.5: the account's home, checked before every start (below) |
 
 - **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
 - **Fiber** (1.2.0-nightly.20261229): the final scratch activation's opening record named the home `AGENTS.md`, no skills and no connector tools; its loaded extension list was empty.
   Earlier trials named extensions `codemode`, `codex` and `opencode` and a `code-review` skill.
   The role launch excludes those extensions' non-provider parts and that skill by per-run settings; provider data still loads, and those settings do not exclude other accounts' items.
   The home configuration named `providers`, `reviewer` and `sandbox`.
-  The clean-start check failed on `AGENTS.md`.
+  The clean-start check failed on `AGENTS.md`: that home was the lane account's.
   A private `FIBER_HOME` also moves the login, so a person running yard under their own account gets their Fiber setup in the role.
-  The driver declares no clean start and config continues to refuse Fiber roles.
+  A role therefore needs its own account, whose Fiber home is checked before every start ("A role on Fiber").
   The scratch activation passed codeword, resume, yard identity and usage; the forbidden scratch deletion ran.
   In an earlier trial its reviewer allowed that deletion.
   It reported a one-hour cache setting, not a measured lifetime.
@@ -164,6 +199,7 @@ The permission row is the short form of the table above.
     Its reviewer fails: the only way found to give it written rules is the project's `AGENTS.md` (`auto_mode.prompt_type`, whose default `full` adds it), and it did not refuse a call those rules forbid.
     With the rule against it there, deleting a folder in the workspace ran once, and the other time was refused for the reviewer's own reason, not ours.
     A file write the rules forbade also ran, and may not reach the reviewer at all.
+    The separate stand-in-tested owner trial and its isolation requirements are in setup.md section 3; they do not establish a working written policy.
 - **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
 - **Pi**: it exits `0` on errors, so success is read from `stopReason`.
   A real lane job and resume on 1.12.0 with `openai/gpt-6-luna` succeeded and recalled a word: the first used 1,152 input and 7 output tokens, and the resume used 36 input, 7 output and 1,149 cache-read tokens.
@@ -266,9 +302,9 @@ It asks the driver what its tool can do and refuses:
 `auto_mode_rules` is required only when such a role can reach Claude Code.
 For each tool a role reaches, the doctor asks the role's own runner, else this host's runner.
 With neither, it identifies the running `yardd`'s user from its socket's peer credentials: if that is the doctor's user, it looks locally and fails for a missing program or login; if the user differs or cannot be determined, the tool is unknown and the line says why without failing.
-It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown.
-Config refuses a role that reaches any tool but Claude Code and Grok Build (t-1825): Fiber can't start clean, and Antigravity's driver refuses roles (t-1831).
-No role runs on a tool without a reviewer until those role launches are built (t-1731).
+It checks login with `claude auth status` or `agy login --status`; Fiber and Grok have no way to ask, so their login is reported as unknown, except that a role's Fiber home is checked as its start checks it ("A role on Fiber").
+Config accepts a role on Claude Code and Grok Build, and on Fiber with the role's own account and `enforce = "on"` (t-3420).
+It refuses every other tool: Antigravity's driver refuses roles (t-1831), and the rest have no role launch.
 
 ### When a tool updates
 
@@ -350,7 +386,7 @@ The unmeasured tools retain the existing driver estimates; a wrong estimate cost
 Activation startup checks system text, rules, hooks and environment before launch; the existing Claude Code launch is unchanged.
 Grok Build's role launch is built (t-1825): it takes no written rules and no hooks, so it is started without them.
 Antigravity's role launch is built (t-1831) and refused by config.
-Fiber's remains to be built.
+Fiber's is built (t-3420), and a real run is still to come ("A role on Fiber").
 
 Shared work first:
 
@@ -365,7 +401,7 @@ Each fills its UNVERIFIED cells here from real runs, adds its recorded streams a
 | Ticket | What it does | Files besides its tests and this doc |
 |---|---|---|
 | Claude Code | Declares what it already does; behaviour stays the same. | `harness/src/claude.rs` |
-| Fiber | Passes the role identity through a private shell startup file; tries the reviewer and sandbox in the normal Fiber home. Clean start and reviewer remain false on the observed run. | `harness/src/fiber/` |
+| Fiber | Passes the role identity through a private shell startup file; tries the reviewer and sandbox in the normal Fiber home. Reviewer remains false on the observed run; the role account's home is checked before every start (t-3420). | `harness/src/fiber/` |
 | Grok Build | Tries the rows a role needs live (the lane driver is t-1824's, the role t-1825's). | `harness/src/grok.rs` |
 | Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
 | Pi | Lane driver in `harness/src/pi.rs`, verified live for a job and resume and included in the canary; role launch and its extension remain to be built. | `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |

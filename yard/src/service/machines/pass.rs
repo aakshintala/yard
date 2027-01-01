@@ -4,16 +4,20 @@
 //!
 //! Edit it for: what yard does when a machine sleeps, stops, fails, vanishes
 //! or is forgotten, and how its deadline is kept. Every row of the table
-//! "Asleep, waking or dead" is a case of [`judge`]. Which machine is to be up
-//! for a ticket, and setting one up or deleting it, are not here. What runs
-//! the pass, one thread for each machine, is in `machines/watcher.rs`. Machines
-//! nobody remembers are in `pass/forgotten.rs`, stopped ones in
-//! `pass/stopped.rs`.
+//! "Asleep, waking or dead" is a case of [`judge`]. Sleeping when idle and
+//! waking for a ticket are in `pass/idle.rs`, machines nobody remembers in
+//! `pass/forgotten.rs`, stopped ones in `pass/stopped.rs`, and leaving, which
+//! deletes a machine, in `pass/leave.rs`. Setting a machine up is in
+//! `machines/setup.rs`. What runs the pass, one thread for each
+//! machine, is in `machines/watcher.rs`.
 
 mod forgotten;
+pub(super) mod idle;
+mod leave;
 mod stopped;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::{Config, shown_host};
 use crate::ports::network::PrivateNetwork;
@@ -34,6 +38,8 @@ const DAY: i64 = 24 * 60 * MINUTE;
 /// How often a deadline moves, how much it adds to the lease, how long a stop
 /// or a wake may take, and how long before an old deadline yard stops first.
 const TEN_MINUTES: i64 = 10 * MINUTE;
+/// How long a runner has to stop its build daemons and flush the disk.
+const PREPARE_LIMIT: i64 = 2 * MINUTE;
 /// Two unasked stops this close hold the machine.
 const HOUR: i64 = 60 * MINUTE;
 /// How long before the service drops a stopped disk yard wakes the machine.
@@ -49,8 +55,6 @@ pub(crate) const KEEP_DISK: &str = "woken to keep its disk";
 /// Why a machine found under a label with no record is asleep.
 const NO_RECORD: &str = "yard had no record of it";
 const PRICE_UP: &str = "its price went up";
-/// The `leaving_step` values of a machine that vanished, in order.
-const LEAVING: [&str; 3] = ["tickets", "token", "network"];
 
 /// What stops a pass: the store, or a command that changed the machine while
 /// the pass talked to its service. The next pass starts from the new state.
@@ -92,7 +96,7 @@ pub(crate) enum Reading {
     StoppedUnasked,
     Failed,
     Lost,
-    /// The worker is there, whatever the service says.
+    /// The worker is there, and the service has not said the machine is gone.
     Late,
     Unknown,
 }
@@ -114,7 +118,7 @@ pub(crate) fn judge(seen: Seen<'_>) -> Reading {
         (true, Ok(State::Stopped), false) if seen.started => Reading::StoppedUnasked,
         (true, Ok(State::Stopped), false) => Reading::NotStarted,
         (_, Ok(State::Failed), false) => Reading::Failed,
-        (_, Err(Failure::Gone), false) => Reading::Lost,
+        (_, Err(Failure::Gone), _) => Reading::Lost,
         (_, _, true) => Reading::Late,
         (_, _, false) => Reading::Unknown,
     }
@@ -137,6 +141,10 @@ enum Start {
 /// Stops the jobs under these keys of a ticket on a host whose worker is there.
 pub(crate) type StopJobs<'a> = &'a dyn Fn(TicketId, &[String]) -> Result<(), String>;
 
+/// Has the runner of a host stop its build daemons and flush the disk, and
+/// waits for it no longer than this.
+pub(crate) type Prepare<'a> = &'a dyn Fn(&str, Duration) -> Result<(), String>;
+
 /// One look at one machine. No lock and no transaction is held while a
 /// service is asked.
 pub(crate) struct Pass<'a> {
@@ -146,6 +154,7 @@ pub(crate) struct Pass<'a> {
     pub rental: &'a dyn Fn(&str) -> Option<Arc<dyn Rental>>,
     pub network: Option<Arc<dyn PrivateNetwork>>,
     pub stop_jobs: StopJobs<'a>,
+    pub prepare: Prepare<'a>,
     pub now: i64,
 }
 
@@ -167,6 +176,13 @@ fn said(failure: &Failure) -> String {
     }
 }
 
+fn state_of(answer: &Result<Machine, Failure>) -> Result<State, Failure> {
+    match answer {
+        Ok(machine) => Ok(machine.state),
+        Err(failure) => Err(failure.clone()),
+    }
+}
+
 fn no_answer<T>(_: Option<T>) -> Result<Machine, Failure> {
     Err(Failure::NoAnswer)
 }
@@ -177,6 +193,10 @@ impl Pass<'_> {
         let Some(row) = self.store.live_rented_machine(host)? else {
             return Ok(());
         };
+        if row.leaving_step.is_some() || row.wanted == DELETED {
+            let watch = self.store.machine_watch(row.id)?;
+            return self.leave(row, watch);
+        }
         // A machine not made yet is setup's.
         let Some(id) = row.service_id.clone() else {
             return Ok(());
@@ -211,6 +231,32 @@ impl Pass<'_> {
         )?;
         watch.no_answer_since.get_or_insert(self.now);
         Ok(self.store.put_machine_watch(row.id, &watch)?)
+    }
+
+    /// Whether `row` still says what the pass read, inside a transaction.
+    fn unchanged(&self, row: &RentedMachine) -> Result<(), PassError> {
+        let now = self.store.rented_machine(row.id)?;
+        match now.is_some_and(|now| now.wanted == row.wanted && now.why == row.why && !now.gone) {
+            true => Ok(()),
+            false => Err(PassError::Changed),
+        }
+    }
+
+    /// Write a changed row, unless a command changed it first.
+    fn put_row(
+        &self,
+        row: &mut RentedMachine,
+        change: impl FnOnce(&mut RentedMachine),
+    ) -> Result<(), PassError> {
+        let mut changed = row.clone();
+        change(&mut changed);
+        self.store.joined(|| {
+            self.unchanged(row)?;
+            self.store.update_rented_machine(&changed)?;
+            Ok::<_, PassError>(())
+        })?;
+        *row = changed;
+        Ok(())
     }
 
     fn connected(&self, host: &str) -> bool {
@@ -287,28 +333,8 @@ impl Look<'_> {
             .put_machine_watch(self.row.id, &self.watch)?)
     }
 
-    /// Whether the row still says what the pass read, inside a transaction.
-    fn unchanged(&self) -> Result<(), PassError> {
-        let row = self.pass.store.rented_machine(self.row.id)?;
-        match row.is_some_and(|row| {
-            row.wanted == self.row.wanted && row.why == self.row.why && !row.gone
-        }) {
-            true => Ok(()),
-            false => Err(PassError::Changed),
-        }
-    }
-
-    /// Write a changed row, unless a command changed it first.
     fn put_row(&mut self, change: impl FnOnce(&mut RentedMachine)) -> Result<(), PassError> {
-        let mut row = self.row.clone();
-        change(&mut row);
-        self.pass.store.joined(|| {
-            self.unchanged()?;
-            self.pass.store.update_rented_machine(&row)?;
-            Ok::<_, PassError>(())
-        })?;
-        self.row = row;
-        Ok(())
+        self.pass.put_row(&mut self.row, change)
     }
 
     /// Record what yard wants, before the service is asked for it.
@@ -332,11 +358,15 @@ impl Look<'_> {
             started: false,
             up_since: None,
             draining_since: None,
+            preparing_since: None,
+            prepared: false,
             // A stop sent before a wake is still under way.
             stop_sent_at: old.stop_sent_at.filter(|_| self.wanted_up()),
             stop_tries: 0,
             settled: false,
             recovery: 0,
+            idle_since: None,
+            passing_since: None,
             down_since: None,
             ..old
         };
@@ -352,7 +382,7 @@ impl Look<'_> {
     fn begin(&self, operation: &str) -> Result<i64, PassError> {
         let (store, now) = (self.pass.store, self.pass.now);
         store.joined(|| {
-            self.unchanged()?;
+            self.pass.unchanged(&self.row)?;
             let key = format!("{operation}-{}-{now}", self.row.id);
             Ok(store.begin_machine_op(self.row.id, operation, &key, now)?)
         })
@@ -368,19 +398,17 @@ impl Look<'_> {
     ) -> Result<Result<Machine, Failure>, PassError> {
         let op = self.begin(operation)?;
         let answer = call(self.rental.as_ref(), &self.id);
-        self.answered(op, &answer)?;
+        self.answered(op, &state_of(&answer))?;
         Ok(answer)
     }
 
     /// Close `op` with its answer, when it has one.
-    fn answered(&mut self, op: i64, answer: &Result<Machine, Failure>) -> Result<(), PassError> {
+    fn answered(&mut self, op: i64, answer: &Result<State, Failure>) -> Result<(), PassError> {
         let (store, now) = (self.pass.store, self.pass.now);
         match answer {
             Err(Failure::NoAnswer) => {}
             Err(failure) => store.answer_machine_op(op, &said(failure), now)?,
-            Ok(machine) => {
-                store.answer_machine_op(op, &format!("{:?}", machine.state).to_lowercase(), now)?
-            }
+            Ok(state) => store.answer_machine_op(op, &format!("{state:?}").to_lowercase(), now)?,
         }
         if let Err(Failure::Busy(wait)) = answer {
             let wait = wait.map_or(BUSY_WAIT, |secs| (secs as i64).saturating_mul(1000));
@@ -403,9 +431,6 @@ impl Look<'_> {
     fn step(mut self) -> Result<(), PassError> {
         let now = self.pass.now;
         let connected = self.pass.connected(&self.row.host);
-        if self.row.leaving_step.is_some() && self.row.wanted != DELETED {
-            return self.leave();
-        }
         self.new_stretch();
         self.forgotten()?;
         let read = self.rental.read(&self.id);
@@ -421,9 +446,9 @@ impl Look<'_> {
             self.watch.deadline = read.as_ref().ok().and_then(Machine::deadline_ms);
         }
         let state = read.as_ref().map(|machine| machine.state);
-        // Setup and deleting move the machine themselves; the pass only keeps
-        // it from stopping under them.
-        if self.row.setup_step.is_some() || self.row.wanted == DELETED {
+        // Setup moves the machine itself; the pass only keeps it from stopping
+        // under it.
+        if self.row.setup_step.is_some() {
             if let Ok(machine) = &read
                 && machine.state == State::Up
             {
@@ -461,25 +486,39 @@ impl Look<'_> {
         let machine = read.as_ref().ok();
         // Up is all a disk needs: it waits for no worker.
         if self.wanted_up() && self.row.why == KEEP_DISK && state == Ok(State::Up) {
-            self.disk_kept()?;
-            return self.save();
+            // Work came for it meanwhile: it stays up for that.
+            match self.woken_for()? {
+                Some(ticket) => self.want(UP, idle::woken_by(ticket))?,
+                None => {
+                    self.disk_kept()?;
+                    return self.save();
+                }
+            }
         }
         match reading {
-            Reading::Asleep => self.asleep(machine)?,
+            Reading::Asleep => {
+                self.asleep(machine)?;
+                self.wake_for_work(machine)?;
+            }
             Reading::Stopping => self.go_to_sleep(machine)?,
             Reading::CostsMoney => self.stop_again()?,
             Reading::NotStarted => self.first_start(machine)?,
-            Reading::Waking | Reading::Up => self.keep_up(machine)?,
+            Reading::Waking => self.keep_up(machine)?,
+            Reading::Up => {
+                self.keep_up(machine)?;
+                self.sleep_when_idle(machine)?;
+            }
             Reading::Down => {
                 self.keep_up(machine)?;
                 if self.wanted_up() {
                     let up = self.watch.up_since.unwrap_or(now);
                     self.down(up.max(self.worker_down_since()))?;
+                    self.sleep_when_idle(machine)?;
                 }
             }
             Reading::StoppedUnasked => self.stopped_unasked(machine)?,
             Reading::Failed => self.failed(machine)?,
-            Reading::Lost => return self.leave(),
+            Reading::Lost => return self.pass.leave(self.row, self.watch),
             Reading::Late if self.wanted_up() => self.keep_up(None)?,
             Reading::Late if self.row.why != SLEEP_WHEN_DONE => {
                 self.jobs_stopped()?;
@@ -713,7 +752,7 @@ impl Look<'_> {
         let answer = self.rental.start(&self.id, secs);
         let store = self.pass.store;
         store.joined(|| {
-            self.answered(op, &answer)?;
+            self.answered(op, &state_of(&answer))?;
             if answer.is_ok() {
                 self.watch.up_since = None;
                 self.watch.stopped_at = None;
@@ -779,12 +818,10 @@ impl Look<'_> {
                     "start",
                     format!("{} refused to start {host}: {why}", self.row.service),
                     "Its tickets wait. Yard does not ask again by itself.",
-                    "Look at the machine at the service.",
+                    "Look at the machine at the service, then run `yard host sleep` on it: \
+                     yard asks again when a ticket needs it.",
                 )?;
-                self.want(
-                    ASLEEP,
-                    format!("{} refused to start it: {why}", self.row.service),
-                )
+                self.want(ASLEEP, idle::refused_start(&self.row.service, &why))
             }
         }
     }
@@ -811,9 +848,9 @@ impl Look<'_> {
             Err(Unpriced::Unread) => return Ok(false),
             Err(Unpriced::Higher(price)) => {
                 self.ask_price(price)?;
-                // Setup and deleting end by their own steps, or at the
-                // deadline, which stays where it is.
-                if self.row.setup_step.is_none() && self.row.wanted != DELETED {
+                // Setup ends by its own steps, or at the deadline, which
+                // stays where it is.
+                if self.row.setup_step.is_none() {
                     self.want(ASLEEP, PRICE_UP.into())?;
                     self.go_to_sleep(Some(machine))?;
                 }
@@ -865,14 +902,14 @@ impl Look<'_> {
     fn jobs_stopped(&mut self) -> Result<bool, PassError> {
         let Pass { store, now, .. } = *self.pass;
         let host = &self.row.host;
-        let jobs = store.unfinished_jobs_on(host)?;
+        let jobs = hosts::jobs_there(store, host)?;
         if jobs.is_empty() {
             return Ok(true);
         }
         let since = *self.watch.draining_since.get_or_insert(now);
         if !self.pass.connected(host) || now - since >= TEN_MINUTES {
             let why = format!("{host}'s machine sleeps: {}", self.row.why);
-            hosts::end_lost_jobs(store, self.pass.shared, host, &why)?;
+            hosts::end_jobs_there(store, self.pass.shared, host, &why)?;
             return Ok(true);
         }
         let mut by_ticket = std::collections::BTreeMap::<TicketId, Vec<String>>::new();
@@ -884,7 +921,7 @@ impl Look<'_> {
                 eprintln!("yardd: stopping {ticket}'s jobs on {host}: {error}");
             }
         }
-        Ok(store.unfinished_jobs_on(host)?.is_empty())
+        Ok(hosts::jobs_there(store, host)?.is_empty())
     }
 }
 

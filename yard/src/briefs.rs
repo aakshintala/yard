@@ -61,6 +61,9 @@ impl Briefs {
 /// The standalone page-writing guide, shipped without adding it to briefs.
 #[cfg(test)]
 pub const PAGES_GUIDE: &str = include_str!("../briefs/pages.md");
+/// The spend dashboard a role publishes, as [`PAGES_GUIDE`] names it.
+#[cfg(test)]
+pub const SPEND_PAGE: &str = include_str!("../briefs/spend-page.md");
 
 /// The worked cards (`docs/design/console-cards.md`, What roles are told).
 /// `yard guide question` prints them; `improve.md` names their path where it

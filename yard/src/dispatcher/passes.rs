@@ -429,7 +429,11 @@ pub(crate) fn take_lane_back(
 }
 
 /// Whether the merge hold or overlap a lane-less row waits on still stands.
-fn merge_wait_stands(store: &Store, config: &Config, open: &OpenWait) -> Result<bool, StoreError> {
+pub(super) fn merge_wait_stands(
+    store: &Store,
+    config: &Config,
+    open: &OpenWait,
+) -> Result<bool, StoreError> {
     let id = open.ticket;
     Ok(match open.cause.as_deref() {
         Some(waits::OVERLAP) => {

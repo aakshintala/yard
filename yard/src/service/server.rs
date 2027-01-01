@@ -797,7 +797,16 @@ impl Server {
             _ => None,
         };
         let cap = role.map(|role| crate::cli::skill::output_cap(&config, role));
-        let pin = self.job_pin(&config, caller)?;
+        let activation = match &caller.token {
+            Presented::Valid(token) if role.is_some() => token.activation_id,
+            _ => None,
+        };
+        let pin = match activation {
+            Some(id) => {
+                Store::open_configured(&config, self.clock.clone())?.activation_skills(id)?
+            }
+            None => self.job_pin(&config, caller)?,
+        };
         crate::cli::skill::skill_command(command, &config, self.clock.now(), cap, pin.as_ref())
     }
 

@@ -171,6 +171,8 @@ Such a log is not requested again, even if it has no harness `end` event or no e
 An `end` event by itself is not that receipt.
 Empty runs use the known job or activation start; when an `end` event is missing, completion fills the end from the job or activation, or the receipt time if neither is known, so they are not shown as still running.
 Jobs in yardd's own folders and lane workers retain their existing ingestion and directory-removal rules.
+For local jobs, yardd remembers a successfully recorded completion receipt while it runs, so later ticks need not read or record that log again.
+It still checks for ticket closure and retries logs whose receipt was not recorded, including after a restart.
 A role session ended over 15 minutes ago within the last 24 hours without a receipt raises `session-log:<role>` once per role, including sessions with no events; parks.md section 1 owns the alert.
 
 When yardd refuses a log because its job did not run on that worker's host, the worker has its runner persist the refusal in the job directory and sends no more, even after restart; that refusal never causes directory removal.
@@ -225,6 +227,7 @@ The console's pages for them are console-api.md (Sessions).
 
 `[session_log] keep_days` (default 90).
 After that a run's events are deleted and its row stays, with its counts.
+Yardd prunes at startup and at least daily thereafter, retrying a failed sweep on a later tick.
 A run of a ticket that is still open is kept until 30 days after the ticket closes, whatever its age.
 
 ### Why yard keeps a session log

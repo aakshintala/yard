@@ -1,8 +1,8 @@
 # Pages: charts, tables and screens a role describes
 
-Status: steps 1 and 3 in build; of step 2, a role can post a page, the Mac app draws it, and every other reader gets its plain form.
+Status: step 1 in build, step 3 built on the Mac, step 4 built; of step 2, a role can post a page, the Mac app draws it, and every other reader gets its plain form.
 On iPhone and iPad the app shows the plain form until the figures under "Apple runtime figures for the inspection slice" are measured on a real iPhone and recorded there.
-Of step 3, roles can keep named pages and `yardd` fills the ones being read; the app has no Pages screen yet.
+Of step 3, roles keep named pages, `yardd` fills the ones being read, and the Mac app shows them under Pages; the iPhone shows none until it is measured ("Pages in the app").
 
 A **page** is one JSON file of parts and figures.
 It holds no code and no formulas.
@@ -18,7 +18,7 @@ What no part can show goes in an HTML file, opened in the browser.
 |---|---|
 | In a message | A chart, table, diagram, diff or timeline under the text. A press opens it full screen. Its figures are the ones it was posted with |
 | Under Pages | Screens with a name and live figures. The owner asks a role for one, or for a change to one, in chat. No app build |
-| In the browser | An HTML page for the rare thing no part can draw, with live figures too |
+| In the browser | An HTML file on a message, for the rare thing no part can draw, with live figures too |
 
 Every page shows which role made it and the time of its figures; a live page also has Reload, and one on a post does not, since its figures never change.
 The app draws that line, not the page.
@@ -102,6 +102,7 @@ The command succeeds even when individual parts fail.
 A query has one second and 500 rows; exceeding 500 rows fails it.
 All results together are limited to 512 KiB.
 The short `briefs/pages.md` guide ships with yard but is not added to role briefs.
+It points to `briefs/spend-page.md`, which holds the whole spend dashboard ready to publish.
 
 ## A page on a post
 
@@ -180,16 +181,36 @@ A page is open while something reads it: the app reads it again while it is on a
 
 ## HTML with live figures
 
-Today `yardd` shows a role's HTML in a sealed frame that can fetch nothing except code, styles and fonts from a few listed hosts.
-That stays.
-For live figures the page around the frame, which is `yardd`'s own, fetches the named queries and hands the results in.
+`yardd` shows a role's HTML in a sealed frame that can fetch nothing except code, styles and fonts from a few listed hosts.
+That stays for HTML without live figures.
+For live figures the page around the frame, which is `yardd`'s own, fetches the results of the named queries and hands them in.
+
+It is an ordinary HTML file on a post, `yard post --file page.html`, so it needs no table and no command of its own.
+It names its queries in one block:
+
+```html
+<script type="application/json" id="yard-queries">{"open":"SELECT count(*) AS n FROM tickets WHERE state != 'closed'"}</script>
+```
+
+The results come as a `message` event whose `data` is `{type: "yard-figures", filled_at, queries}`, with `{columns, rows, figures_at, error?}` for each query by name.
+It comes when the file has loaded and again after every read, so the file draws from the last one it got.
 
 - An HTML page with live figures may load from no other host at all, because the address of a request can carry figures out.
   Its script and style must be in the file.
 - The frame can still not sign in, press anything in Yard or open another site.
-- The same limits on queries apply.
+  Nor can it become another file here, which might load from a listed host.
+- The queries run with the rights of the role that added the file, whoever reads it, under the limits, the refresh and the memory limits of "Filling an open page".
+  At most 10 queries, each one SELECT.
+  `[console] pages = false` stops them, and the page says so.
+- Figures are handed in only in a browser shown to keep the file sealed; in any other the file shows without them, and the page says why.
+- A failed query keeps its last figures and their time, with the error beside them.
+  `yardd`'s page tells the role, the time of the figures and each failure above the frame, so a file cannot pass old figures for new.
+- A declaration that cannot be read runs nothing, says why, and leaves the file sealed all the same.
+- It is read again only while the page is in view.
 
-The viewer's rules in `console-api.md` change first, with a browser test that tries to send a figure out and fails.
+The exact headers, and how the browser is tried first, are in `console-api.md` (Files on a post, With live figures).
+A browser test, `a_page_given_figures_can_send_them_nowhere`, hands a file a figure and has it try requests, images, forms, windows, links, navigation, prerendering and WebRTC.
+It also opens a file in a Chrome told to ignore the header, where no figure may be handed in.
 
 ## Who may make one
 
@@ -210,6 +231,44 @@ The app checks again before it draws.
 
 A role gets a short guide, `briefs/pages.md`, with worked examples.
 
+## Pages in the app
+
+Built (t-3347): the Mac app has a Pages place, reached from a Pages row under "Yard" in the left column and on Home, between Tickets and System.
+
+- The place lists the named pages, each with its name and role, and opens one in the same card.
+- An open page shows its name, the role that owns it, the time of its figures and Reload.
+  A role no longer configured is named in place of the figures.
+- A part whose query failed keeps its last figures, with their time and the reason under it.
+- The app reads an open page every 2 seconds while `yardd` is filling it, then when the next fill may start, at most once a minute.
+  A failed read is tried again after 10 seconds and leaves the figures shown.
+  Leaving the page stops its reads, so `yardd` stops filling it.
+- Reload reads at once; it cannot make `yardd` fill more than once a minute.
+- New figures keep the search text, filters, sort, open folds and scroll position.
+- With `[console] pages = false`, `GET /api/nav` says `pages` is false: the row is not drawn and nothing is read.
+- The iPhone app draws no Pages row and reads no page until its figures are recorded under "Apple runtime figures for the inspection slice".
+  They are unmeasured now.
+
+### The spend dashboard
+
+`briefs/spend-page.md` holds it; a role publishes it with `yard page put spend <file>` and may change it with no change to yard.
+It shows:
+
+- today's spend, the average of the last 7 days, cost per merged pull request, and how many merged;
+- a bar for each day;
+- spend by model and by kind of work;
+- what is left of each subscription.
+
+The last 7 days end yesterday, so a day in progress does not lower the average.
+Cost per merged pull request is everything spent in those 7 days, on any work, over the tickets merged in them.
+Its note says the money is US dollars at list price, and a figure counts the runs that recorded no cost.
+Its queries read the views `spend`, `merges` and `quota` (`../contracts.md`, "Query views for figures"), which count as Reports and System do.
+
+What it costs `yardd` while open: one fill took 138 ms of CPU, the mean of 20, and there is at most one a minute, so about 0.23% of one core.
+That was measured on 2026-12-31 on the box, in a test build with SQLite optimised, on a made-up store of 235 MB holding 50,000 job runs, 300,000 events and 3,000 merges, with no role runs in it.
+Closed, it costs nothing.
+The live store was not measured.
+Its views need no migration; the migration for named pages took 2.3 ms on a 458 MB copy of a test store (t-3345).
+
 ## What the app checks and draws so far
 
 The app checks a filled page by the rules under "Version 1 format and validation", repeated in `app/src/client/page.rs` because the app shares no crate with `yardd`.
@@ -221,7 +280,8 @@ Heading, text, note, Markdown, code, fold, diff, big numbers, timeline and chart
 A donut shows each slice's name, formatted figure and percent in a legend and in the chart's accessibility label; an empty or zero-total donut says "No figures".
 Rune's charts hold figures as 32-bit numbers, too coarse for a time, so a chart writes each figure from the page's own number; one whose figures read differently but are the same in 32 bits shows an error instead.
 Bars lie flat under 500 points wide, numbers wrap onto more rows and a diff wraps its lines.
-The ordinary app draws pages on posts only ("A page on a post"); it has no screen for named pages yet.
+The Mac app draws pages on posts ("A page on a post") and named pages in the Pages place ("Pages in the app").
+A link in a named page opens nothing until the Pages place can show its address and ask, as a page on a post does.
 
 A page fills its space up to 760 points, aligned left.
 Its title, headings, body and labels use distinct theme styles; big numbers are larger than the headings and their labels.
@@ -235,6 +295,7 @@ Full-screen diagrams still use the whole window.
 An explicitly built `page-viewer` copy can show one checked file, a scrolling folder of JSON pages, or bundled samples (`report.json` and `spending.json`, including on an iPhone simulator).
 Each file is checked before drawing; a refused or unreadable file shows its error without hiding the other pages.
 The inspection window opens only when its launch flag is given.
+It paints the app's page colour across the whole window in light and dark, following the device.
 The ordinary build has no viewer entry point or bundled samples; no flag leaves the ordinary app unchanged.
 The flags are specified in `app.md`, The toolkit.
 
@@ -256,25 +317,53 @@ The test viewer's Mac measurement runner is `app/measure-viewer-mac.sh <report-f
 It builds release with `page-viewer` (through a slot only when `YARD_JOB` is set), opens both bundled samples separately, then zero and ten pages, and records device, OS, frame logs and RSS after 15 seconds for each process.
 It writes only the report and build output, uses no sign-in or ordinary app preferences, and stops only its own windows.
 
-With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback.
+With `YARD_PAGE_MEASURE=1`, first draw starts immediately before loading the source and ends at Rune's first `on_frame_drawn` callback on the Mac, or `on_ready` on iOS after its first drawn frame.
 It includes file reading, checking, constructing the view, layout and rendering/submission, but excludes process launch and GPU prewarm.
 For ten pages the viewer scrolls top to bottom, 40 points per drawn frame, requesting frames at 60 Hz.
-It logs every interval between successive drawn callbacks with its ending offset.
+On the Mac it logs every interval between successive drawn callbacks with its ending offset.
+On iOS the `ui_frame_poll` signal instead times from frame to frame on the UI thread: a poll at the requested offset completes a step, while an unchanged offset requests it again without counting a step.
+These polls do not measure what reached the screen.
 The first interval is reported apart and left out of the slowest, median, count and budget comparison.
 An offset that matches neither the last requested target nor the previous offset, within 0.5 points, marks the run disturbed by other scrolling; a disturbed run is repeated and is not scored as a hit or a miss.
-These intervals include timer/vsync scheduling and draw/submission, not verified on-screen scanout.
-The pinned toolkit is Rune, which offers this callback; no gpui API is used.
-The after-presented signal did not fire in the earlier simulator run, so the submission-side signal is used rather than waiting for it.
+These intervals include timer/vsync scheduling and UI-thread work, not verified on-screen scanout.
+The pinned toolkit is Rune; its iOS driver does not call the frame-drawn callback, so the phone uses ready and poll signals instead.
+The after-presented signal did not fire in the earlier simulator run.
 
 The runner reads the structured `yard-page-measure` lines and reports hits or misses against 100 ms, 16.667 ms (a 60 Hz frame budget) and 30 MB (decimal) of process RSS growth.
 A frame-budget hit is not proof of zero physical dropped frames.
 Missing, invalid or duplicate timing lines are unmeasured, never replaced by process launch time.
+In a measurement run on an Apple device the inspection viewer also logs its own resident memory in bytes at 15 seconds after process start, in a `memory` event; a null, invalid, missing or duplicate figure is unmeasured.
 RSS without completed draw/scroll callbacks does not establish the memory target.
+
+### Real iPhone inspection run
+
+On a Mac with Xcode and a paired, trusted and unlocked iPhone, install the inspection copy with `python3 app/install.py iphone --page-viewer`.
+It uses the normal identifier, profile and entitlements and installs over the existing app without uninstalling it; reinstall the ordinary copy with `python3 app/install.py iphone` afterwards.
+The measured viewer uses Rune's keep-awake while it runs; the ordinary app and unmeasured viewer do not.
+Do not touch the phone while measuring; each case replaces the running instance of this bundle.
+Find its devicectl device identifier with `xcrun devicectl list devices` and use the configured iPhone bundle identifier.
+Run `python3 app/measure_viewer_phone.py DEVICE BUNDLE --with-pages-bytes N --without-pages-bytes N --size-method 'describe both builds and exports' > report.txt` from the repo root.
+The runner launches each bundled sample alone, then zero and ten pages; it captures the console for 25 seconds per case, and records the frame logs, the app's own 15-second RSS, and the same targets as the Mac report.
+An exit, launch error, locked device, missing callback, incomplete scroll, invalid or duplicate memory event is named or marked unmeasured, not scored as a figure.
+A disturbed scroll is repeated, not scored; a frame budget hit is not proof of scanout or zero physical dropped frames.
+The runner does not install, uninstall or access the normal app's data, but it does terminate an existing process with the same identifier before each launch.
+
+On 2026-12-31, test copy `f32afcbc9334` recorded three rounds of RSS in decimal MB: report page 62.9, 62.4, 62.7; spending page 70.7, 70.6, 70.5; no pages 52.0, 51.5, 51.4; ten pages 75.5, 74.8, 75.2; ten minus none 23.5, 23.3, 23.8.
+Scrolling did not complete, so those memory differences do not score the target.
+
+The size inputs are actual comparable per-device download-size estimates in bytes from the same distribution/export method, not the installed bundle size, the inspection binary size, or a zip made by this runner.
+To make the comparison without adding a shipped setting, build the ordinary release at the measured revision and a temporary source-only variant of that same revision without page drawing, using the same toolchain, signing, version, device thinning and distribution export for both.
+In the temporary variant replace `app/src/ui/thread/pages.rs` with a stub providing an empty default `Pages`, a no-op `landed`, `show` and `layer`, `take` returning `None`, and `split` returning the post's unchanged text and `None`; leave the rest of the app unchanged and do not enable `page-viewer` in either size build.
+This disconnects the page renderer and its page-specific dependencies from the normal app; check the resulting linked binary and export report to confirm they were eliminated, since runtime suppression alone does not remove their code.
+Use Xcode's distribution thinning report or the same App Store Connect per-device download-size estimate for both exports, record which in `--size-method`, and retain the temporary patch and both export reports with the figures.
+This comparison includes the posted-page integration as well as the renderer, and compiler/linker sharing may affect the delta; do not call it an exact accounting of individual dependencies.
+If those two comparable estimates or a verified no-page build are unavailable, leave download size unmeasured instead of substituting installed sizes.
 
 ### Apple runtime figures for the inspection slice
 
 The iPhone simulator's first-draw and scrolling figures, the actual Mac installed bundle size, and actual App Store download sizes remain unmeasured.
 Simulator RSS without draw/scroll callback logs does not establish the memory target.
+Pages stays hidden on the iPhone until its real-device figures are recorded here.
 
 Before the first release, on the owner's Mac and iPhone: first draw under 100 ms, no dropped frames while scrolling a thread with ten pages, under 30 MB for those ten, and the size added to the download is measured.
 If the iPhone misses these, pages ship on the Mac first and the owner is told.
@@ -293,6 +382,7 @@ The test viewer's miss blocks nothing; the release targets are measured again on
    Not built: drawing it on iPhone and iPad, which waits for the real-device figures, and the card properties.
 3. Live pages, starting with spend: today against the last 7 days, cost per merged pull request, spend by model and by kind of work, and what is left of each subscription.
 4. HTML with live figures.
+   Built.
 
 Storing pages changes the store, so a second role agrees to that step before it is built; for named pages the chief agreed.
 
@@ -300,6 +390,7 @@ Storing pages changes the store, so a second role agrees to that step before it 
 
 | Instead | Why not |
 |---|---|
+| HTML with live figures kept by name, as `yard page put` keeps a page | The store holds a named page as checked JSON, and the app draws it. A file on a post already has an owner, a viewer and a seal |
 | Pages as scripts: JSX, Blood, MoonBit, QuickJS or Luau | Each needs an engine in the app and limits to contain it. A slow built-in froze the JSX prototype and got past QuickJS's time limit. Parts cover nearly everything we want to show |
 | Role-written HTML inside the app | A browser in the app, with its own look, memory and security. In the owner's browser it costs nothing |
 | Roles writing Mermaid text | It drops what it cannot read without saying so, and the check could not count what was meant |

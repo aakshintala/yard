@@ -10,9 +10,9 @@ use crate::dispatcher;
 use crate::ports::PortError;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
-use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
+use crate::store::cards::{host_back, host_card, host_refused};
 use crate::store::machine_asks::ASLEEP;
-use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, TicketState};
+use crate::store::{REVIEW_WORKER, Reason, Store, StoreError, TicketState, UnfinishedJob};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -36,10 +36,12 @@ pub(crate) fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, Stor
 /// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
 /// has it: a host check's ticket is placed elsewhere.
 pub(crate) fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
-    let reason = Reason::Host.name();
+    let reasons = [Reason::Host.name(), Reason::HostWaking.name()];
     let waits = store.open_waits()?.into_iter();
     Ok(waits
-        .filter(|wait| wait.reason == reason && wait.host.as_deref() == Some(host))
+        .filter(|wait| {
+            reasons.contains(&wait.reason.as_str()) && wait.host.as_deref() == Some(host)
+        })
         .map(|wait| wait.ticket)
         .collect())
 }
@@ -326,13 +328,9 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         let connected = !(is_review || config.remote(host)) || shared.workers.get(host).is_some();
         if connected {
             let back = host_back(host, is_review);
-            let ended = store.end_alerts(&down_key(host), &back).and_then(|_| {
-                store.close_card(
-                    &down_key(host),
-                    Some(&host_legacy_prefix(host, is_review)),
-                    &back,
-                )
-            });
+            let ended = store
+                .end_alerts(&down_key(host), &back)
+                .and_then(|_| store.close_card(&down_key(host), &back));
             if let Err(error) = ended {
                 eprintln!("yardd: closing the alert for {host}: {error}");
             }
@@ -344,7 +342,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         let refused = shared.workers.sent(host).and_then(|sent| sent.refused);
         if shared.lock().down_alerted.get(host) == Some(&since) {
             // The worker may have been refused after the card opened.
-            tell_refused(store, shared, host, is_review, refused.as_deref());
+            tell_refused(store, shared, host, refused.as_deref());
             continue;
         }
         let waiting = match is_review {
@@ -371,11 +369,9 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         eprintln!("yardd: alert: {}", card.first);
         // An alert or a card already open for this host, from before a
         // restart, stands.
-        let posted = match store
-            .open_card_or_legacy(&down_key(host), Some(&host_legacy_prefix(host, is_review)))
-        {
+        let posted = match store.open_card(&down_key(host)) {
             Ok(Some(_)) => {
-                tell_refused(store, shared, host, is_review, refused.as_deref());
+                tell_refused(store, shared, host, refused.as_deref());
                 Ok(())
             }
             Ok(None) => store
@@ -412,23 +408,13 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
 /// A worker refused after (or before a restart, while) the host's down card
 /// opened: its reason goes into the card's thread once, so the card says what
 /// to do and not only that the host is down (t-719).
-fn tell_refused(
-    store: &Store,
-    shared: &Shared,
-    host: &str,
-    is_review: bool,
-    refused: Option<&str>,
-) {
+fn tell_refused(store: &Store, shared: &Shared, host: &str, refused: Option<&str>) {
     let Some(reason) = refused else { return };
     if shared.lock().down_refused.get(host).map(String::as_str) == Some(reason) {
         return;
     }
     let text = format!("Its worker was refused: {reason}.");
-    match store.note_card(
-        &down_key(host),
-        Some(&host_legacy_prefix(host, is_review)),
-        &text,
-    ) {
+    match store.note_card(&down_key(host), &text) {
         Ok(_) => {
             shared
                 .lock()
@@ -525,8 +511,36 @@ pub(crate) fn end_lost_jobs(
     host: &str,
     why: &str,
 ) -> Result<(), StoreError> {
+    end_as_lost(store, shared, host, store.unfinished_jobs_on(host)?, why)
+}
+
+/// The unfinished jobs that run on `host` itself: not a review its lane sent
+/// to the review worker, but a check another host's lane sent here.
+pub(crate) fn jobs_there(store: &Store, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
+    let mut jobs = store.unfinished_jobs_placed_on(host)?;
+    jobs.retain(|job| !job.to_review_worker);
+    Ok(jobs)
+}
+
+/// End [`jobs_there`] as lost, for `why`.
+pub(crate) fn end_jobs_there(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    why: &str,
+) -> Result<(), StoreError> {
+    end_as_lost(store, shared, host, jobs_there(store, host)?, why)
+}
+
+fn end_as_lost(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    jobs: Vec<UnfinishedJob>,
+    why: &str,
+) -> Result<(), StoreError> {
     let slots = shared.slots(host);
-    for job in store.unfinished_jobs_on(host)? {
+    for job in jobs {
         slots.free_key(&job.key);
         store.end_job_unfenced(&job.key, &format!("lost: {why}"), (None, Usage::default()))?;
         shared.stopped(&job.key);
