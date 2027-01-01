@@ -202,8 +202,11 @@ impl Host<'_> {
     pub(super) fn clone(&self, inputs: &Inputs<'_>) -> Result<Ended, Failure> {
         let repos = inputs.repos.iter().map(String::as_str);
         self.unit("clones", &[("clones.sh", CLONES)], |file| {
-            let token = (inputs.token)()?;
-            let sent = self.put(CLONE_TOKEN_FILE, &token)?;
+            // A token reaches one repo, so one a line, in the repos' order.
+            let reads = json!({"contents": "read"});
+            let tokens = inputs.repos.iter().map(|repo| (inputs.token)(repo, &reads));
+            let tokens = tokens.collect::<Result<Vec<_>, _>>()?;
+            let sent = self.put(CLONE_TOKEN_FILE, &tokens.join("\n"))?;
             let mut words = vec![file("clones.sh"), "run".into(), CLONE_TOKEN_FILE.into()];
             words.extend(repos.map(String::from));
             Ok(match sent.code {

@@ -306,7 +306,8 @@ Nothing connects in to the machine, so neither it nor a laptop at home needs a p
 
 ### Secrets on their way in
 
-Four secrets go to the machine: the join key, the worker token, and two short-lived read-only GitHub tokens for steps 2 and 6.
+The secrets that go to the machine are the join key, the worker token, and short-lived read-only GitHub tokens for steps 2 and 6.
+A GitHub token reaches one repo: step 2 takes one for yard's own repo that reads its contents, actions and checks, and step 6 one for each repo that reads its contents alone.
 All of them go the same way:
 
 - `run` carries the secret as **standard input**, to a program that writes it to a file only its reader can open, prints nothing and takes only the file's path as an argument.

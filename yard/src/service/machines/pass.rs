@@ -947,10 +947,9 @@ impl Look<'_> {
             Err(Unpriced::Higher(price)) => {
                 self.paid_since(price, moved_at)?;
                 self.ask_price(price)?;
-                // Setup ends by its own steps, or at the deadline, which
-                // stays where it is.
+                self.want(ASLEEP, PRICE_UP.into())?;
+                // A machine being set up runs no job: setup's steps stop it.
                 if self.row.setup_step.is_none() {
-                    self.want(ASLEEP, PRICE_UP.into())?;
                     self.go_to_sleep(Some(machine))?;
                 }
                 return Ok(false);

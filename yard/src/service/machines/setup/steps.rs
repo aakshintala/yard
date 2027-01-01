@@ -11,6 +11,8 @@
 
 use super::join::{Reach, Tool};
 use super::{MADE, SETUP_OP, STOPPED_AT, SetupError, millis, random_key, stop};
+use serde_json::Value;
+
 use crate::ports::network::PrivateNetwork;
 use crate::ports::redact::Redactor;
 use crate::ports::rental::{CommandState, Failure, Input, Rental, State};
@@ -22,6 +24,8 @@ const USERS: &str = include_str!("../../../../deploy/rented/users.sh");
 const BINARY: &str = include_str!("../../../../deploy/rented/binary.sh");
 pub(super) const UNPACK: &str = include_str!("../../../../deploy/rented/unpack.py");
 pub(super) const PUT_SECRET: &str = include_str!("../../../../deploy/rented/put-secret.sh");
+/// A short-lived GitHub token for one repo with these permissions and no more.
+pub type TokenOf<'a> = dyn Fn(&str, &Value) -> Result<String, Failure> + 'a;
 /// The update helper and its installer, built into `yardd`, so they are always
 /// the ones of its own commit.
 const HELPER: [(&str, &str); 6] = [
@@ -121,7 +125,7 @@ pub struct Inputs<'a> {
     /// All 40 digits of the commit `yardd` was built from.
     pub commit: &'a str,
     /// Mints a short-lived read-only GitHub token. Asked only when it is needed.
-    pub token: &'a dyn Fn() -> Result<String, Failure>,
+    pub token: &'a TokenOf<'a>,
     pub network: &'a dyn PrivateNetwork,
     pub reach: Reach,
     /// `[client] url`, which the host's jobs reach `yardd` with.
@@ -317,7 +321,10 @@ impl Host<'_> {
         if sent.code != 0 {
             return Ok(sent);
         }
-        let token = (inputs.token)()?;
+        let token = (inputs.token)(
+            inputs.repo,
+            &serde_json::json!({"contents": "read", "actions": "read", "checks": "read"}),
+        )?;
         let put = shell(PUT_SECRET, &[TOKEN_FILE]);
         let sent = self.run(&put, Input::new(&token), CHECK_SECS, Some(&token))?;
         if sent.code != 0 {

@@ -1,5 +1,5 @@
 //! What setting up a rented machine needs of the running `yardd`: its commit,
-//! its git address, a token that only reads its repo, and a build slot on the
+//! its git address, tokens that only read a repo, and a build slot on the
 //! new host (machines.md section 2).
 //!
 //! Edit it for: where those come from. What is done with them is in
@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::Value;
 
 use crate::cli::live_github;
 use crate::config::Config;
@@ -29,17 +29,22 @@ pub(crate) fn live(shared: &Arc<Shared>) -> SettingUp {
     SettingUp {
         commit: COMMIT,
         email: Box::new(host_email),
-        token: Box::new(move |config, repo| read_token(config, &tokens, repo)),
+        token: Box::new(move |config, repo, reads| read_token(config, &tokens, repo, reads)),
         slot: Box::new(run_slot),
     }
 }
 
-fn read_token(config: &Config, shared: &Shared, repo: &str) -> Result<String, Failure> {
+fn read_token(
+    config: &Config,
+    shared: &Shared,
+    repo: &str,
+    reads: &Value,
+) -> Result<String, Failure> {
     let base = crate::config::Repo::unnamed().base_branch;
     live_github(config, &base, &shared.tokens)
         .map_err(|error| Failure::Refused(error.to_string()))?
         .with_actor(crate::store::YARDD.to_string())
-        .scoped_token(repo, &json!({"contents": "read"}))
+        .scoped_token(repo, reads)
         .map(|token| token.token)
         .map_err(|error| match error {
             PortError::RateLimited { wait, .. } => Failure::Busy(Some(wait.as_secs())),

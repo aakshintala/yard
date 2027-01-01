@@ -167,7 +167,7 @@ impl Rig {
     /// One pass, as a `yardd` that has just started makes it: it knows only
     /// what the store holds.
     fn pass(&self, pass: Pass, now: u64) -> Result<Outcome, SetupError> {
-        let mint = || {
+        let mint = |_: &str, _: &serde_json::Value| {
             self.minted.set(self.minted.get() + 1);
             Ok(format!("ghs_notarealtoken{}", self.minted.get()))
         };
@@ -497,7 +497,7 @@ fn a_start_renews_a_token_near_its_end_and_a_lost_network_identity() {
 #[test]
 fn the_worker_can_read_the_config_it_is_given() {
     let network = Network::default();
-    let token = || Err(Failure::Gone);
+    let token = |_: &str, _: &serde_json::Value| Err(Failure::Gone);
     let text = worker_toml("rented", &inputs(&network, &token));
     let config = WorkerConfig::parse(&text, std::path::Path::new("/etc/yard")).unwrap();
     assert_eq!(config.host, "rented");

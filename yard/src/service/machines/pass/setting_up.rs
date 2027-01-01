@@ -6,6 +6,8 @@
 //! Edit it for: what setup is given, what its outcomes tell the person, and
 //! how it goes on. What a step does is in `machines/setup/`.
 
+use serde_json::Value;
+
 use super::*;
 use crate::ports::redact::{Redactor, RedactorConfig};
 use crate::service::actor;
@@ -21,7 +23,7 @@ const SIGN_IN: &str = "signin";
 const PRICE_BACK: &str = "the price is within your yes again";
 
 type EmailFor = dyn Fn() -> Option<String> + Send + Sync;
-type TokenFor = dyn Fn(&Config, &str) -> Result<String, Failure> + Send + Sync;
+type TokenFor = dyn Fn(&Config, &str, &Value) -> Result<String, Failure> + Send + Sync;
 type SlotFor = dyn Fn(&Config, &Shared, &str) -> Result<(), String> + Send + Sync;
 
 /// What setup needs of `yardd` beside the config.
@@ -30,7 +32,7 @@ pub(crate) struct SettingUp {
     pub commit: Option<&'static str>,
     /// The address `yardd`'s own commits carry.
     pub email: Box<EmailFor>,
-    /// Mints a short-lived GitHub token that only reads the repo.
+    /// Mints a short-lived GitHub token for one repo with these permissions.
     pub token: Box<TokenFor>,
     /// Takes a build slot on the host, has its worker answer, and frees it.
     pub slot: Box<SlotFor>,
@@ -312,7 +314,7 @@ impl Look<'_> {
             email: &given.email,
             repo: &given.repo,
             commit: given.commit,
-            token: &|| (setting.token)(pass.config, &given.repo),
+            token: &|repo, reads| (setting.token)(pass.config, repo, reads),
             network: given.network.as_ref(),
             reach: given.reach,
             url: &given.url,
@@ -349,7 +351,13 @@ impl Look<'_> {
             return Ok(true);
         }
         self.took(took)?;
-        Ok(!self.wanted_up())
+        let over = !self.wanted_up();
+        if over {
+            // Seen now: a `yard host rent` before the next look starts anew.
+            self.new_stretch();
+            self.save()?;
+        }
+        Ok(over)
     }
 
     /// Tell the person what setup's outcome asks of them.

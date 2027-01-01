@@ -33,7 +33,7 @@ impl Renting {
         world.setup = Some(SettingUp {
             commit: Some("0123456789abcdef0123456789abcdef01234567"),
             email: Box::new(|| Some("yard@example.com".into())),
-            token: Box::new(|_, _| Ok("ghs_notarealtoken".into())),
+            token: Box::new(|_, _, _| Ok("ghs_notarealtoken".into())),
             slot: Box::new(|_, _, _| Ok(())),
         });
         let on = Arc::new(Mutex::new(Simulated {
@@ -345,4 +345,83 @@ fn a_person_is_told_how_to_sign_in_and_setup_goes_on_by_itself() {
     renting.on.lock().unwrap().signed_in = true;
     renting.set_up();
     assert!(renting.world.alerts().is_empty());
+}
+
+/// Step 2 may read its build's runs and checks, and each repo is cloned with a
+/// token of its own: a token reaches one repo.
+#[test]
+fn each_setup_token_reads_one_repo_and_only_what_its_step_needs() {
+    let mut renting = Renting::new("tokens");
+    let other = renting.world.config.repos.values().next().unwrap().clone();
+    let own = renting.world.config.own_repo().unwrap().to_string();
+    renting.world.config.service.own_repo = Some(own.clone());
+    let repos = &mut renting.world.config.repos;
+    repos.insert("owner/second".into(), other);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = asked.clone();
+    renting.world.setup.as_mut().unwrap().token = Box::new(move |_, repo, reads| {
+        kept.lock().unwrap().push((repo.to_string(), reads.clone()));
+        Ok(format!("ghs_for_{repo}"))
+    });
+    renting.rent();
+    let _worker = renting.world.connect();
+    renting.set_up();
+
+    let build = serde_json::json!({"contents": "read", "actions": "read", "checks": "read"});
+    let clone = serde_json::json!({"contents": "read"});
+    let repos: Vec<String> = renting.world.config.repos.keys().cloned().collect();
+    let mut expected = vec![(own, build)];
+    expected.extend(repos.iter().map(|repo| (repo.clone(), clone.clone())));
+    assert_eq!(*asked.lock().unwrap(), expected);
+    let lines: Vec<String> = repos.iter().map(|r| format!("ghs_for_{r}")).collect();
+    let sent = renting.world.fake.commands();
+    assert!(sent.iter().any(|sent| sent.stdin == lines.join("\n")));
+}
+
+/// A price above the yes during setup stops the machine at once.
+#[test]
+fn a_price_rise_during_setup_stops_the_machine() {
+    let mut renting = Renting::new("price-in-setup");
+    renting.rent();
+    let _worker = renting.world.connect();
+    renting.on.lock().unwrap().signed_in = false;
+    renting.world.run(20 * MINUTE);
+    assert_eq!(renting.world.sent("stop"), 0);
+    renting.world.price(1.0);
+    renting.world.run(11 * MINUTE);
+    assert_eq!(renting.world.wants(), (ASLEEP.into(), PRICE_UP.into()));
+    assert_eq!(renting.world.sent("stop"), 1);
+}
+
+/// A wake that gives up is seen at once: a `yard host rent` before the next
+/// look starts the machine again, and no stop is counted as unasked.
+#[test]
+fn a_rent_right_after_a_wake_gave_up_starts_the_machine_again() {
+    let mut renting = Renting::new("wake-halt");
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    let id = renting.id();
+    renting.world.run(30 * MINUTE);
+    renting.stopped(&worker);
+    renting.world.run(5 * MINUTE);
+    renting.on.lock().unwrap().probe = "connected connected connected".into();
+    renting.world.asks();
+    for _ in 0..10 {
+        renting.world.after(MINUTE);
+        if renting.world.wants().1.starts_with("setup stopped") {
+            break;
+        }
+    }
+    let (wanted, why) = renting.world.wants();
+    assert_eq!(wanted, ASLEEP, "{why}");
+    assert!(why.starts_with("setup stopped at step network"), "{why}");
+
+    renting.world.fake.set_state(&id, State::Stopped);
+    renting.on.lock().unwrap().probe = "connected connected timed-out".into();
+    let started = renting.world.sent("start");
+    renting.host(&["rent", HOST]);
+    renting.world.after(MINUTE);
+    assert_eq!(renting.world.wants().0, UP, "{:?}", renting.world.row());
+    assert_eq!(renting.world.sent("start"), started + 1);
 }

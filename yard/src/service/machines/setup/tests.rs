@@ -214,7 +214,7 @@ pub(super) fn made() -> (Store, Fake, i64, String) {
 
 pub(super) fn inputs<'a>(
     network: &'a network::fake::Fake,
-    token: &'a dyn Fn() -> Result<String, Failure>,
+    token: &'a steps::TokenOf<'a>,
 ) -> Inputs<'a> {
     Inputs {
         email: "yard@example.com",
@@ -252,7 +252,7 @@ pub(super) fn exited(code: i64, stdout: &str) -> CommandStatus {
 fn step(store: &Store, fake: &Fake, id: i64) -> Result<Outcome, SetupError> {
     let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
     let network = network::fake::Fake::default();
-    let inputs = inputs(&network, &|| Ok(TOKEN.to_string()));
+    let inputs = inputs(&network, &|_, _| Ok(TOKEN.to_string()));
     // What no test queues an answer for passes, the network's rules included.
     fake.answer_runs(|_| Ok(exited(0, "connected connected timed-out")));
     prepare(store, fake, id, 1100, &inputs, &redactor)
@@ -271,7 +271,7 @@ fn exits(fake: &Fake, code: i64, stderr: &str) {
 fn deletion_during_setup_stops_before_network_and_preserves_deletion() {
     let (store, fake, id, _) = made();
     let network = network::fake::Fake::default();
-    let token = || {
+    let token = |_: &str, _: &serde_json::Value| {
         let mut row = store.rented_machine(id).unwrap().unwrap();
         row.wanted = "deleted".into();
         row.leaving_step = Some("drained".into());
