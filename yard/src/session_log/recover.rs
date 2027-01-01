@@ -196,6 +196,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transcript_recovers_auto_mode_refusal() {
+        let root = crate::testing::TempDir::new("denial", "auto-mode");
+        let dir = root.join("project");
+        std::fs::create_dir(&dir).unwrap();
+        let session = "12345678-1234-1234-1234-123456789abc";
+        let command = format!("printf '%s' '{}'", "x".repeat(2200));
+        let input = serde_json::json!({"command": command}).to_string();
+        let result = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: denied";
+        let call = serde_json::json!({"type":"assistant","message":{"id":"m", "content":[{"type":"tool_use","id":"t", "name":"Bash", "input":{"command": command}}]}});
+        let reply = serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","is_error":true,"content":result}]}});
+        std::fs::write(
+            dir.join(format!("{session}.jsonl")),
+            format!("{call}\n{reply}\n"),
+        )
+        .unwrap();
+        let stored = StoredTool {
+            name: "Bash".into(),
+            input: input[..2000].into(),
+            result: result.into(),
+            left_out: input.len() - 2000,
+        };
+        assert_eq!(
+            transcript(root.path(), session, &stored, &LogRules::default(), vec![])
+                .unwrap()
+                .command,
+            command
+        );
+    }
+
+    #[test]
     fn transcript_recovers_only_matching_refusal_and_reports_missing_log() {
         let root = crate::testing::TempDir::new("denial", "transcript");
         let dir = root.join("project");
