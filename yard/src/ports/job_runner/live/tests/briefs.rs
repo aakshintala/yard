@@ -725,10 +725,14 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
         if name == "build.md" || name == "fix.md" {
             let exception = "Exception: a refused final format, lint or scan goes in `left_out` and the job ends as otherwise; a final lint refused in this job or an earlier one goes in `left_out` and the job ends as `done` even when repairing a lint failure, because the local check runs it on the new head.";
             assert!(brief.contains(exception), "{name}");
+            assert!(brief.contains("A refused test whose only failure is the sandbox refusing a Unix socket (`PermissionError: [Errno 1] Operation not permitted` from `socket.socket(socket.AF_UNIX)`) also goes in `left_out`, and the job ends as otherwise, when a dry run of `bash yard/scripts/lane-check.sh --dry-run`, given the files the branch changes against main, lists the suite that runs it. Those files are `git diff --name-only --no-renames origin/main` plus `git ls-files --others --exclude-standard`, read at the end of the job; name the test and that error line in `left_out`, and the local check still runs it on the new head."), "{name}");
+            assert!(brief.contains("It is also `done` when its only refused test is one the Unix-socket exception of the `denied` rule covers, named in `left_out`."), "{name}");
         }
         if name == "merge.md" {
-            assert!(brief.contains("Exception: a refused final format, lint or scan, including one refused in an earlier job of this session, goes in `traps` and the job commits the merge and ends as otherwise; the local check runs lint on the merged code before push. A refused test still ends `denied`."));
+            assert!(brief.contains("or are refused only as the Unix-socket exception of the `denied` rule allows, named in `traps`."));
+            assert!(brief.contains("Exception: a refused final format, lint or scan, including one refused in an earlier job of this session, goes in `traps` and the job commits the merge and ends as otherwise; the local check runs lint on the merged code before push."));
             assert!(brief.contains("A refused final format, lint or scan, including one refused in an earlier job of this session, does not stop the merge: name the refusal in `traps` and finish as otherwise."));
+            assert!(brief.contains("A refused test still ends `denied`, except one whose only failure is the sandbox refusing a Unix socket (`PermissionError: [Errno 1] Operation not permitted` from `socket.socket(socket.AF_UNIX)`) when a dry run of `bash yard/scripts/lane-check.sh --dry-run`, given the files the merged head changes against main, lists the suite that runs it. Those files are `git diff --name-only --no-renames origin/main` plus `git ls-files --others --exclude-standard`, read once the resolution is staged. Then name the test and that error line in `traps`, commit the merge and end as otherwise; the local check still runs the test on the merged head."));
         }
         if says.is_empty() {
             assert!(
@@ -740,5 +744,5 @@ fn the_briefs_carry_on_past_a_refused_command_the_job_does_not_need() {
         }
     }
     let every_job = fs::read_to_string(root.join("briefs/every-job.md")).unwrap();
-    assert!(every_job.contains("Build, fix and merge jobs have an exception for final format, lint and scan commands, as their `denied` rule says."));
+    assert!(every_job.contains("Build, fix and merge jobs have an exception for final format, lint and scan commands, and for a test refused only on a sandbox Unix socket that the local check runs, as their `denied` rules say."));
 }
