@@ -16,9 +16,6 @@ use super::{Draw, figure_with_money, weak, wrapped};
 use crate::client::page::{Cell, Column, ColumnKind, Format, Part, Row};
 use crate::profile::Zone;
 
-/// A column's width, in points, when the page gives none.
-const TEXT_WIDTH: f32 = 160.0;
-const NUMBER_WIDTH: f32 = 96.0;
 /// The tallest a table's box gets before its rows scroll.
 const HEIGHT: f32 = 430.0;
 
@@ -61,13 +58,107 @@ impl Line {
     }
 }
 
-pub(super) fn base_width(c: &Column) -> f32 {
-    let default = match (c.kind, c.format) {
-        (_, Some(Format::Time)) => 112.0,
-        (Some(ColumnKind::Number), _) => NUMBER_WIDTH,
-        _ => TEXT_WIDTH,
+/// Measure the unfiltered figures, including the header and the sort indicator.
+pub(super) fn widths(
+    part: &Part,
+    zone: Zone,
+    k: &rune_kit::Kit,
+) -> (Vec<f32>, Option<(usize, f32)>) {
+    let Part::Table {
+        columns,
+        rows,
+        sort,
+        totals,
+        ..
+    } = part
+    else {
+        return (Vec::new(), None);
     };
-    c.width.map_or(default, |w| (w as f32).clamp(48.0, 800.0))
+    let rows = rows.as_deref().unwrap_or_default();
+    let measure = |s: &str, font| rune::text::measure(s, &[], font, None).0;
+    let mut widths = Vec::with_capacity(columns.len());
+    let mut first = None;
+    for (i, c) in columns.iter().enumerate() {
+        // The file format still accepts width, but sizing follows the contents.
+        let _ = c.width;
+        let number = c.kind == Some(ColumnKind::Number);
+        let font = if number {
+            k.ty.ui.features("'tnum' 1")
+        } else {
+            k.ty.ui
+        };
+        let totalled = totals.as_ref().is_some_and(|ids| ids.contains(&c.id));
+        let (positive, negative) = if totalled {
+            rows.iter()
+                .filter_map(|r| match cell(r, columns, i) {
+                    Some(Cell::Number(n)) => Some(*n),
+                    _ => None,
+                })
+                .fold((0.0_f64, 0.0_f64), |(p, n), value| {
+                    if value >= 0.0 {
+                        (p + value, n)
+                    } else {
+                        (p, n + value)
+                    }
+                })
+        } else {
+            (0.0, 0.0)
+        };
+        let whole = matches!(c.format, Some(Format::Money))
+            && (positive.abs() >= 100.0
+                || negative.abs() >= 100.0
+                || rows.iter().any(
+                    |r| matches!(cell(r, columns, i), Some(Cell::Number(n)) if n.abs() >= 100.0),
+                ));
+        let values: Vec<String> = rows
+            .iter()
+            .map(|r| shown(cell(r, columns, i), c, zone, whole))
+            .collect();
+        let mut width = measure(&c.title, k.ty.text_small_medium)
+            + if *sort == Some(true) { 20.0 } else { 0.0 };
+        for (row, value) in rows.iter().zip(&values) {
+            width = width.max(measure(value, font));
+            if totalled && matches!(c.format, Some(Format::Money)) {
+                width = width.max(measure(&shown(cell(row, columns, i), c, zone, false), font));
+            }
+        }
+        if totalled {
+            let total_font = k.ty.ui_medium.features("'tnum' 1");
+            for sum in [positive, negative, positive + negative] {
+                width = width.max(measure(
+                    &figure_with_money(sum, c.format, zone, whole),
+                    total_font,
+                ));
+            }
+        } else if i == 0 && totals.as_ref().is_some_and(|ids| !ids.is_empty()) {
+            width = width.max(measure("Total", k.ty.ui_medium));
+        }
+        widths.push(if !number && first.is_none() {
+            (width + 16.0).max(80.0)
+        } else {
+            width + 16.0
+        });
+        if !number && first.is_none() {
+            let longest = values
+                .iter()
+                .flat_map(|s| s.split_whitespace())
+                .chain(c.title.split_whitespace())
+                .map(|word| measure(word, font) + 16.0)
+                .fold(0.0_f32, f32::max);
+            first = Some((i, longest.clamp(80.0, 160.0)));
+        }
+    }
+    (widths, first)
+}
+
+/// Narrow the first text column before allowing horizontal scrolling.
+pub(super) fn fit_widths(part: &Part, available: f32, zone: Zone, k: &rune_kit::Kit) -> Vec<f32> {
+    let (mut widths, first) = widths(part, zone, k);
+    let excess = (widths.iter().sum::<f32>() - available).max(0.0);
+    if let Some((i, min)) = first {
+        widths[i] = (widths[i] - excess).max(min.min(widths[i]));
+    }
+    widths
 }
 
 fn cell<'a>(row: &'a Row, columns: &[Column], i: usize) -> Option<&'a Cell> {
@@ -292,23 +383,15 @@ where
 
         let lines: Rc<[Line]> = lines(columns, rows, ui, group, totals, self.zone, &whole).into();
 
-        let spare = (self.width - columns.iter().map(base_width).sum::<f32>()).max(0.0);
-        let first_text = columns
-            .iter()
-            .position(|c| c.kind != Some(ColumnKind::Number));
+        let widths = fit_widths(part, self.width, self.zone, k);
+        let width: f32 = widths.iter().sum();
+        let gap = (self.width - width).max(0.0) / columns.len().saturating_sub(1).max(1) as f32;
         let header: Vec<TableColumn> = columns
             .iter()
             .enumerate()
             .map(|(i, c)| {
                 let number = c.kind == Some(ColumnKind::Number);
-                let extra = if first_text == Some(i) {
-                    spare
-                } else if first_text.is_none() {
-                    spare / columns.len() as f32
-                } else {
-                    0.0
-                };
-                let base = base_width(c) + extra;
+                let base = widths[i] + if i > 0 { gap } else { 0.0 };
                 let mut column = TableColumn::new(c.id.clone(), c.title.clone())
                     .flex(base)
                     .min(base)
@@ -322,7 +405,6 @@ where
                 column
             })
             .collect();
-        let width: f32 = columns.iter().map(base_width).sum();
         let (read, write) = (at.to_owned(), at.to_owned());
         let mut table = Table::new(
             move |s: &S| &get(s).tables[&read].state,
@@ -336,8 +418,27 @@ where
             |_| 0,
             |_, _| Cow::Borrowed(""),
         );
+        let text_headers: Vec<(String, String)> = columns
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| *i > 0 && c.kind != Some(ColumnKind::Number))
+            .map(|(_, c)| (c.id.clone(), c.title.clone()))
+            .collect();
+        table = table.header_cell(move |_: &S, id, k| {
+            text_headers
+                .iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, title)| {
+                    col().pl(gap).child(
+                        rune::text(title.clone())
+                            .font(k.ty.text_small_medium)
+                            .color(k.c.text_muted)
+                            .single_line(),
+                    )
+                })
+        });
         let mut style = TableStyle::from_kit(k);
-        style.cell_pad = 8.0;
+        style.cell_pad = 0.0;
         table = table.style(style);
         for column in &header {
             table = table.column(column.clone());
@@ -345,7 +446,11 @@ where
         let head = table
             .header(self.s, k)
             .w_full()
-            .fill(k.c.bg_base)
+            .fill(if self.in_panel {
+                k.c.layer_01
+            } else {
+                k.c.bg_base
+            })
             .sticky_top(0.0);
 
         let header: Rc<[TableColumn]> = header.into();
@@ -355,6 +460,7 @@ where
             .collect();
         let (keys, drawn) = (Rc::clone(&lines), Rc::clone(&lines));
         let (keys_at, kit) = (at.to_owned(), k.clone());
+        let measure_at = at.to_owned();
         let body = col()
             .w_full()
             .key(format!("{at}.body"))
@@ -369,7 +475,7 @@ where
                     let (texts, strong) = match line {
                         Line::Group(name) => {
                             let name = if name.is_empty() { "None" } else { name };
-                            return col().w_full().padding(8.0).fill(k.c.layer_01).child(
+                            return col().w_full().py(8.0).fill(k.c.layer_01).child(
                                 wrapped(name.to_owned())
                                     .font(k.ty.ui_medium)
                                     .color(k.c.text_base),
@@ -381,7 +487,8 @@ where
                     let mut all = row()
                         .w_full()
                         .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_weak);
-                    for ((c, number), t) in header.iter().zip(&numbers).zip(texts) {
+                    for (i, ((c, number), t)) in header.iter().zip(&numbers).zip(texts).enumerate()
+                    {
                         let font = if strong { k.ty.ui_medium } else { k.ty.ui };
                         let font = if *number {
                             font.features("'tnum' 1")
@@ -389,7 +496,10 @@ where
                             font
                         };
                         let text = wrapped(t.clone()).font(font).color(k.c.text_base);
-                        let mut cell = col().px(8.0).py(6.0).child(text);
+                        let mut cell = col()
+                            .py(6.0)
+                            .pl(if i > 0 && !number { gap } else { 0.0 })
+                            .child(text);
                         if *number {
                             cell = cell.items_end();
                         }
@@ -397,9 +507,20 @@ where
                     }
                     all
                 },
-            );
+            )
+            .on_layout_tx(move |s: &mut S, [_, _, _, height], tx| {
+                let heights = &mut get_mut(s).table_content_heights;
+                if heights
+                    .get(&measure_at)
+                    .is_some_and(|old| (old - height).abs() < 0.5)
+                {
+                    tx.live_only();
+                } else {
+                    heights.insert(measure_at.clone(), height);
+                }
+            });
         let scroll = if rows.len() > 20 {
-            col().w_full().max_h(HEIGHT).scroll_xy()
+            col().w_full().max_h(HEIGHT + self.table_extra).scroll_xy()
         } else {
             col().w_full().scroll_x()
         };

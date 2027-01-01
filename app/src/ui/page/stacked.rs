@@ -7,15 +7,19 @@ use super::{figure_with_money, weak};
 use crate::client::page::{Format, Series};
 use crate::profile::Zone;
 
-pub(super) fn draw(
+type Hover<S> = std::rc::Rc<dyn Fn(&mut S, Option<usize>)>;
+
+pub(super) fn draw<S: 'static>(
     figures: (&[String], &[Series]),
     format: Option<Format>,
     zone: Zone,
     horizontal: bool,
-    width: f32,
-    at: &str,
+    place: (f32, &str),
     k: &Kit,
+    interaction: (Option<usize>, Hover<S>),
 ) -> El {
+    let (width, at) = place;
+    let (hovered, on_hover) = interaction;
     let (labels, series) = figures;
     let whole = matches!(format, Some(Format::Money))
         && series
@@ -55,7 +59,7 @@ pub(super) fn draw(
     };
     let bar_width = ((width - 24.0) / labels.len() as f32).max(1.0);
     let mut root = col().w_full().min_w(0.0).gap(8.0);
-    let mut legend = col().gap(4.0);
+    let mut legend = col().key(format!("{at}.legend")).gap(4.0);
     for (i, s) in series.iter().enumerate() {
         legend = legend.child(
             row()
@@ -65,11 +69,34 @@ pub(super) fn draw(
         );
     }
     root = root.child(legend);
+    if let Some(i) = hovered.filter(|&i| i < labels.len()) {
+        let readout = format!(
+            "{}: {}",
+            labels[i],
+            series
+                .iter()
+                .map(|s| format!(
+                    "{} {}",
+                    s.name,
+                    figure_with_money(s.values[i], format, zone, whole)
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        root = root.child(col().key(format!("{at}.readout")).child(weak(&readout, k)));
+    }
+    let clear = on_hover.clone();
+    root = root.on_hover_change(move |s: &mut S, inside, _| {
+        if !inside {
+            clear(s, None);
+        }
+    });
     let mut bars = if horizontal {
         col().w_full().gap(8.0)
     } else {
         row().w_full()
     };
+    bars = bars.key(format!("{at}.bars"));
     for (i, label) in labels.iter().enumerate() {
         let said = format!(
             "{}: {}",
@@ -111,7 +138,9 @@ pub(super) fn draw(
                 segment.w(bar_width).h(length)
             });
         }
+        let hover = on_hover.clone();
         let bar = col()
+            .on_hover(move |s: &mut S| hover(s, Some(i)))
             .min_w(0.0)
             .label(said)
             .role("img")

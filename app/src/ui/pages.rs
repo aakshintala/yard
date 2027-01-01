@@ -421,7 +421,7 @@ fn one(st: &State, open: &Open, k: &Kit, device: &Device) -> (Vec<El>, El, Strin
         )
     } else if open.drawn.is_some() {
         let width = (device.pane[0] - 32.0).max(0.0);
-        PageView::view(st, page, page_mut, k, width, device.zone, None, false)
+        PageView::view(st, page, page_mut, k, width, device.zone, None, false, true)
     } else if kept.error.is_some() || live.is_some_and(|l| !l.filling && l.failure.is_some()) {
         col()
     } else {
