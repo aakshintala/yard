@@ -168,6 +168,7 @@ The CLI and HTTP routes, status codes and conflict payloads are in console-api.m
   An `answer` goes to its question's author, or to `all` when the author answers its own question; `--to` on an answer must equal that, or the post is refused.
 - `yard post --fyi <name>` is repeatable, on a topic root or a reply (console-api.md, Informing a role).
   Each name is a configured role, stored in `posts.fyi`, subscribed, and recorded as a recipient.
+  A reply to a post yardd wrote needs no `--fyi yardd`: yardd reads it, and the post says so (t-3448).
   On a role's plain post (kind `post`) `--fyi owner` is `--to owner`: it joins the post's recipients as `--to owner` would, once however often the owner is named, alongside any `--ask` or `--to` names; it is never stored in `posts.fyi`.
   Elsewhere `owner`, any other name, a name `--ask` or `--to` also gives and the default ratifier a major decision without `--to` goes to are refused, writing nothing.
   The post starts no activation for it.

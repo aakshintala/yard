@@ -921,7 +921,13 @@ fn run_query_try(
                 let missing = matches!(&error, rusqlite::Error::SqlInputError { msg, .. } if msg.starts_with("no such column: "))
                     || matches!(&error, rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.starts_with("no such column: "));
                 if let Some(first) = first_error {
-                    return Err(first);
+                    // The alias retry's column error names the column that is
+                    // really missing, after its aliases are resolved. Any other
+                    // retry error keeps the first error's column.
+                    return Err(match missing {
+                        true => refusal(error),
+                        false => first,
+                    });
                 }
                 let first = refusal(error);
                 if missing
