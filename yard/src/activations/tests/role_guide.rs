@@ -25,6 +25,10 @@ fn the_guide_gives_activations_the_group_role_accounts_are_in() {
     };
     assert_eq!(value("-g"), "yard-clients", "{command}");
     let mode = u32::from_str_radix(value("-m"), 8).expect("an octal mode");
-    assert_eq!(mode & 0o050, 0o050, "the group reads and searches: {command}");
+    assert_eq!(
+        mode & 0o050,
+        0o050,
+        "the group reads and searches: {command}"
+    );
     assert_eq!(mode & 0o002, 0, "other accounts cannot write: {command}");
 }

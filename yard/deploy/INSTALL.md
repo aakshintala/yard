@@ -1199,7 +1199,11 @@ Before you start:
   sudo install -m 0644 settings.json system.md /etc/yard/role-policy/<name>/
   ```
 - `yardd` needs a `.activations` folder beside the role's charter file that its user can write.
-  `roles.d` is already `yard`'s; for a charter in a folder `yard` cannot write, such as `/etc/yard`, make it: `sudo install -d -o yard -g yard -m 0750 <charter folder>/.activations`.
+  `roles.d` is already `yard`'s; for a charter in a folder `yard` cannot write, such as `/etc/yard`, make it: `sudo install -d -o yard -g yard-clients -m 2750 <charter folder>/.activations`.
+  The group is `yard-clients`, which every role account with a runner is in: the account searches the folder and reads the activation files below it, and the set-group bit gives what yard makes inside it that group too.
+  Nothing outside `yard` and `yard-clients` needs to reach it, so no other account gets any access.
+  The role's account must be in `yard-clients` (`sudo usermod -aG yard-clients yard-role-<name>`), and its runner must be restarted after that: `sudo systemctl restart yard-role-runner@<name>`.
+  `install -d` does not change what is already inside an existing folder: if the role has sessions there, stop them first, then `sudo chgrp -R yard-clients <charter folder>/.activations`.
 
 Existing local roles and the shared account keep their setup.
 Do not copy conversations, homes or logins to the new machine.
@@ -1246,6 +1250,13 @@ It refuses, before it changes anything, and names the section of this guide that
 - a role whose models run on a tool that is not supported away from `yardd`'s machine;
 - a missing or unprotected policy, a configuration that already fails `yard config check`, or a `yardd` that does not run;
 - a second machine that does not meet "Before you start".
+
+### A tool check with no result
+
+Until the role's tool check passes, `yard activation list` shows its activations as held, with the check's reason: `held: claude <version> is not checked for account yard-role-<name> on <host>: ...`.
+The reason is the check's result for its first required step that did not pass, so `not_run` means that step never ran, and the reason then names the step and its detail.
+A check that ends without a result is not a failure of the role: yard holds it and runs the check again by itself 30 minutes after that attempt, with no command from the administrator.
+The check's report is `jobs/tool-check/claude.json` in the role's home on the second machine, where `jobs` is the runner's state folder; read it when the hold stays, since it says which step did not run.
 
 ### Signing the roles in to Claude
 
