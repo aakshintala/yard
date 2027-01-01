@@ -8,16 +8,19 @@
 //! waking for a ticket are in `pass/idle.rs`, machines nobody remembers in
 //! `pass/forgotten.rs`, stopped ones in `pass/stopped.rs`, the monthly limit in
 //! `pass/spend.rs`, and leaving, which deletes a machine, in `pass/leave.rs`.
-//! Setting a machine up is in `machines/setup.rs`. What runs the pass, one thread for each
-//! machine, is in `machines/watcher.rs`.
+//! Setting a machine up is in `pass/setting_up.rs`, and its steps in
+//! `machines/setup/`. What runs the pass, one thread for each machine, is in
+//! `machines/watcher.rs`.
 
 mod forgotten;
 pub(super) mod idle;
 mod leave;
+mod setting_up;
 mod spend;
 mod stopped;
 
 pub(crate) use idle::start_was_refused;
+pub(crate) use setting_up::SettingUp;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,8 +38,9 @@ use crate::store::machines::{MachineCapacity, MachineWatch, RentedMachine, utc_d
 use crate::store::{KeepItem, Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
-use super::asks::{Asks, READY, SLEEP_WHEN_DONE};
+use super::asks::{Asks, SLEEP_WHEN_DONE};
 use super::cost;
+use super::setup::SETUP_OP;
 
 const MINUTE: i64 = 60 * 1000;
 const DAY: i64 = 24 * 60 * MINUTE;
@@ -160,6 +164,8 @@ pub(crate) struct Pass<'a> {
     pub network: Option<Arc<dyn PrivateNetwork>>,
     pub stop_jobs: StopJobs<'a>,
     pub prepare: Prepare<'a>,
+    /// `None` where no machine is set up, as in most tests.
+    pub setup: Option<&'a SettingUp>,
     pub now: i64,
 }
 
@@ -202,9 +208,8 @@ impl Pass<'_> {
             let watch = self.store.machine_watch(row.id)?;
             return self.leave(row, watch);
         }
-        // A machine not made yet is setup's.
         let Some(id) = row.service_id.clone() else {
-            return Ok(());
+            return self.make(row);
         };
         let watch = self.store.machine_watch(row.id)?;
         let Some(rental) = (self.rental)(&row.service) else {
@@ -281,7 +286,6 @@ impl Pass<'_> {
             // Read from what was last saved: the pass waits for no worker.
             worktree: &|_| Ok(None),
             now: self.now,
-            ready: READY,
         }
     }
 
@@ -391,11 +395,22 @@ impl Look<'_> {
         let (store, now) = (self.pass.store, self.pass.now);
         store.joined(|| {
             self.pass.unchanged(&self.row)?;
+            // A step whose answer was lost gives way: it is done again.
+            if let Some(op) = self.open_step()? {
+                store.answer_machine_op(op, "dropped", now)?;
+            }
             let key = format!("{operation}-{}-{now}", self.row.id);
             let op = store.begin_machine_op(self.row.id, operation, &key, now)?;
             store.note_start_charge(self.row.id, self.watch.start_charge)?;
             Ok(op)
         })
+    }
+
+    /// The setup step that has no answer yet.
+    fn open_step(&self) -> Result<Option<i64>, PassError> {
+        let op = self.pass.store.open_machine_op(self.row.id)?;
+        let op = op.filter(|op| op.operation.starts_with(SETUP_OP));
+        Ok(op.map(|op| op.id))
     }
 
     /// Send one changing call: its intent first, its answer on the same row.
@@ -421,7 +436,7 @@ impl Look<'_> {
             Ok(state) => store.answer_machine_op(op, &format!("{state:?}").to_lowercase(), now)?,
         }
         if let Err(Failure::Busy(wait)) = answer {
-            let wait = wait.map_or(BUSY_WAIT, |secs| (secs as i64).saturating_mul(1000));
+            let wait = setting_up::busy_for(*wait);
             self.watch.retry_at = Some(now.saturating_add(wait));
         }
         Ok(())
@@ -465,15 +480,8 @@ impl Look<'_> {
             self.watch.deadline = read.as_ref().ok().and_then(Machine::deadline_ms);
         }
         let state = read.as_ref().map(|machine| machine.state);
-        // Setup moves the machine itself; the pass only keeps it from stopping
-        // under it.
         if self.row.setup_step.is_some() {
-            if let Ok(machine) = &read
-                && machine.state == State::Up
-            {
-                self.move_deadline(Some(machine))?;
-            }
-            return self.save();
+            return self.set_up(&read);
         }
         self.unused()?;
         self.limit_told()?;
@@ -523,7 +531,12 @@ impl Look<'_> {
             Reading::Stopping => self.go_to_sleep(machine)?,
             Reading::CostsMoney => self.stop_again()?,
             Reading::NotStarted => self.first_start(machine)?,
-            Reading::Waking => self.keep_up(machine)?,
+            Reading::Waking => {
+                if state == Ok(State::Up) && self.woken()? {
+                    return Ok(());
+                }
+                self.keep_up(machine)?;
+            }
             Reading::Up => {
                 self.keep_up(machine)?;
                 self.sleep_when_idle(machine)?;
@@ -590,8 +603,13 @@ impl Look<'_> {
     fn settle_as(&mut self, state: Option<State>) -> Result<(), PassError> {
         let (store, now) = (self.pass.store, self.pass.now);
         let op = store.open_machine_op(self.row.id)?;
+        // A setup step is closed by setup, unless the machine stopped under it.
+        let op = op.filter(|op| {
+            !op.operation.starts_with(SETUP_OP) || matches!(state, Some(State::Stopped) | None)
+        });
         if let Some(op) = &op {
             let answer = match state {
+                _ if op.operation.starts_with(SETUP_OP) => "dropped".into(),
                 Some(state) => format!("read {state:?}").to_lowercase(),
                 None => "read gone".into(),
             };
@@ -876,8 +894,16 @@ impl Look<'_> {
                     "start",
                     format!("{} refused to start {host}: {why}", self.row.service),
                     "Its tickets wait. Yard does not ask again by itself.",
-                    "Look at the machine at the service, then run `yard host sleep` on it: \
-                     yard asks again when a ticket needs it.",
+                    match self.row.setup_step {
+                        Some(_) => {
+                            "Look at the machine at the service, then run `yard host rent` on \
+                             it to go on with its setup."
+                        }
+                        None => {
+                            "Look at the machine at the service, then run `yard host sleep` on \
+                             it: yard asks again when a ticket needs it."
+                        }
+                    },
                 )?;
                 self.want(ASLEEP, idle::refused_start(&self.row.service, &why))
             }
@@ -921,10 +947,9 @@ impl Look<'_> {
             Err(Unpriced::Higher(price)) => {
                 self.paid_since(price, moved_at)?;
                 self.ask_price(price)?;
-                // Setup ends by its own steps, or at the deadline, which
-                // stays where it is.
+                self.want(ASLEEP, PRICE_UP.into())?;
+                // A machine being set up runs no job: setup's steps stop it.
                 if self.row.setup_step.is_none() {
-                    self.want(ASLEEP, PRICE_UP.into())?;
                     self.go_to_sleep(Some(machine))?;
                 }
                 return Ok(false);
@@ -951,7 +976,19 @@ impl Look<'_> {
     /// Give the service `deadline`, and say whether it took it.
     fn send_deadline(&mut self, deadline: i64) -> Result<bool, PassError> {
         let secs = (deadline / 1000) as u64;
-        let answer = self.send("set_deadline", |rental, id| rental.set_deadline(id, secs))?;
+        // A machine has one open operation. A step under way, such as a long
+        // build, keeps it: a repeated deadline does no harm, so its intent
+        // needs no record.
+        let answer = match self.open_step()? {
+            Some(_) => {
+                let answer = self.rental.set_deadline(&self.id, secs);
+                if let Err(Failure::Busy(wait)) = &answer {
+                    self.watch.retry_at = Some(self.pass.now + setting_up::busy_for(*wait));
+                }
+                answer
+            }
+            None => self.send("set_deadline", |rental, id| rental.set_deadline(id, secs))?,
+        };
         if answer.is_ok() {
             self.watch.deadline = Some(deadline);
         }

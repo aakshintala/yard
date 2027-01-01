@@ -166,7 +166,8 @@ fn source_hash(dir: &Path) -> String {
 /// Stamps the binary with its commit as `YARD_BUILD`, the first 12 hex
 /// characters, which `yard deploy pick` compares with main's commits to say
 /// a pick is a rollback. A `YARD_BUILD` already in the environment wins; a
-/// build outside a git checkout is not stamped.
+/// build outside a git checkout is not stamped. The same commit in full is
+/// `YARD_COMMIT`, which a rented machine fetches to build the same `yard`.
 fn stamp_build(manifest: &Path) {
     println!("cargo:rerun-if-env-changed=YARD_BUILD");
     let git = |args: &[&str]| {
@@ -184,6 +185,9 @@ fn stamp_build(manifest: &Path) {
         return;
     };
     println!("cargo:rustc-env=YARD_BUILD={build}");
+    if let Some(commit) = git(&["rev-parse", "HEAD"]).filter(|full| full.starts_with(&build)) {
+        println!("cargo:rustc-env=YARD_COMMIT={commit}");
+    }
 }
 
 /// Hands the tests the host's cargo and toolchain settings as they are now,

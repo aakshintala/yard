@@ -397,3 +397,56 @@ fn a_ticket_waits_for_the_update_of_its_host_and_not_for_one_that_failed() {
     rig.tick();
     assert_eq!(open(&rig, id).0, "host");
 }
+
+/// A yes to delete can land after a tick read which machines rest. A ticket
+/// placed on that machine then would be lost with its disk.
+#[test]
+fn no_ticket_is_placed_on_a_machine_that_is_leaving() {
+    use crate::gauges::Gauges;
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    use std::net::{TcpListener, TcpStream};
+
+    for (name, wanted, leaving) in [
+        ("leaving-not", UP, None),
+        ("leaving-yes", "deleted", None),
+        ("leaving-step", UP, Some("drained")),
+    ] {
+        let mut rig = rig(name, UP);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let connection = Arc::new(Connection::new(RENTED, listener.accept().unwrap().0));
+        let id = ticket(&rig.store, "new", &[]).id;
+        let row = rig.store.ticket(id).unwrap();
+        connection.receive(Message::Capacity {
+            lanes: Some(2),
+            builds: Some(1),
+            jobs: None,
+            repos: vec![row.repo.clone()],
+            only_marked: false,
+            refuse_harness: Vec::new(),
+            check_env: Vec::new(),
+            test_threads: None,
+            os: None,
+            split: false,
+        });
+        assert!(rig.shared.workers.insert(connection));
+        rig.shared.slots(RENTED).set_gauges(Some(Gauges::default()));
+        // Only the rented host may take it, and the tick's reading says it can.
+        rig.dispatcher.config.hosts.retain(|host, _| host == RENTED);
+        let mut machine = rig.store.live_rented_machine(RENTED).unwrap().unwrap();
+        machine.wanted = wanted.into();
+        machine.leaving_step = leaving.map(String::from);
+        rig.store.update_rented_machine(&machine).unwrap();
+        let placed = placement(
+            &rig.store,
+            &rig.dispatcher.config,
+            &rig.shared,
+            &row,
+            &mut |_| Fit::Fits,
+        )
+        .unwrap();
+        let takes = wanted == UP && leaving.is_none();
+        assert_eq!(placed.ok().as_deref(), takes.then_some(RENTED), "{name}");
+    }
+}

@@ -244,6 +244,11 @@ fn packed_refs_only_watch_existing_paths() {
         after.contains(&format!("cargo:rustc-env=YARD_BUILD={commit}")),
         "{after}"
     );
+    let full = git(&repo, &["rev-parse", "HEAD"]);
+    assert!(
+        after.contains(&format!("cargo:rustc-env=YARD_COMMIT={full}")),
+        "{after}"
+    );
     assert!(
         after.lines().any(
             |line| line.starts_with("cargo:rustc-env=YARD_VERSION=") && line.ends_with(&commit)

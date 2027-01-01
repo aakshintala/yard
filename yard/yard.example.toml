@@ -942,7 +942,9 @@ every_hours = 4
 # merge_refusals = 5   # 1 to 50
 # spend_factor = 8     # 1 to 20
 
-# Rented lane-host settings are accepted but renting is not ready yet.
+# Optional: a lane host yard rents and sets up itself, once you say yes to
+# `yard host rent <name>`. The accounts, the keys and each step are in
+# deploy/INSTALL.md section 9, "A rented lane host".
 # [rentals.boat]
 # kind = "boat"
 # key_credential = "boat-key" # or key_path

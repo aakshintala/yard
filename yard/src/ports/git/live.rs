@@ -357,6 +357,12 @@ fn host_identity() -> &'static [(&'static str, String)] {
     })
 }
 
+/// The `user.email` of this host's git identity, which `yardd`'s commits carry.
+pub(crate) fn host_email() -> Option<String> {
+    let email = host_identity().iter().find(|(key, _)| *key == "email")?;
+    Some(email.1.clone())
+}
+
 /// The git config key of the credential helper for GitHub.
 const CREDENTIAL_HELPER: &str = "credential.https://github.com.helper";
 /// Makes git send the repo path to the helper.

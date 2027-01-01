@@ -20,7 +20,9 @@ mode=${1:-} unit=yard-setup-${2:?usage: unit.sh start|poll <step>}.service
 case $mode in
   start)
     shift 2
-    systemd-run --quiet --unit="$unit" --remain-after-exit /bin/sh "$@"
+    # A hung clone or toolchain must become a failed try, rather than keep a
+    # paid machine running indefinitely. systemd reports a timeout as failure.
+    systemd-run --quiet --unit="$unit" --remain-after-exit --property=RuntimeMaxSec=1h /bin/sh "$@"
     ;;
   poll)
     active=$(systemctl show --property=ActiveState --value "$unit")

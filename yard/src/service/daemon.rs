@@ -719,25 +719,23 @@ pub(super) fn start_pusher(
 }
 
 /// Start the pass over rented machines, on a thread of its own since a
-/// service may take long to answer. Off until renting is turned on.
+/// service may take long to answer.
 fn start_machines(
     current: &crate::config::Live,
     clock: &Arc<dyn Clock>,
     shared: &Arc<Shared>,
     lanes: &Arc<dyn Lanes>,
 ) {
-    use super::machines::{asks::READY, watcher::Watcher};
-    if !READY {
-        return;
-    }
-    let watcher = Arc::new(Watcher::new(
+    let mut watcher = super::machines::watcher::Watcher::new(
         current.clone(),
         clock.clone(),
         shared.clone(),
         lanes.clone(),
         Box::new(|config, name| Some(Arc::new(super::rental_for(config, name)?))),
         Box::new(|config| Some(Arc::new(super::private_network(config)?))),
-    ));
+    );
+    watcher.setup = Some(super::machines::live_setup::live(shared));
+    let watcher = Arc::new(watcher);
     named_thread("machines", move || watcher.run());
 }
 

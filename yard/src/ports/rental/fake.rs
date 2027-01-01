@@ -33,6 +33,7 @@ struct Data {
     limits: Option<Result<Limits>>,
     stopped_monthly: Option<f64>,
     plan: Option<String>,
+    longest_deadline: Option<u64>,
     commands: Vec<Sent>,
     silent: bool,
     no_price: bool,
@@ -162,6 +163,10 @@ impl Fake {
     }
     pub fn set_limits(&self, limits: Result<Limits>) {
         self.lock().limits = Some(limits);
+    }
+    /// The account's longest deadline, below the service's own.
+    pub fn allow_deadline(&self, seconds: u64) {
+        self.lock().longest_deadline = Some(seconds);
     }
     /// The storage price and plan the service states; neither until this.
     pub fn set_terms(&self, stopped_monthly: Option<f64>, plan: Option<&str>) {
@@ -416,8 +421,15 @@ impl Rental for Fake {
             plan: data.plan.clone(),
         })
     }
+    fn longest_deadline(&self) -> Result<Option<u64>> {
+        self.answers()?;
+        self.limits()?;
+        let account = self.lock().longest_deadline;
+        Ok(account.or(self.facts().max_deadline_seconds))
+    }
     fn facts(&self) -> Facts {
         Facts {
+            terminal: "rental ssh".into(),
             disk_retention_days: Some(14),
             max_deadline_seconds: Some(30 * 24 * 60 * 60),
             start_charge: self.lock().start_charge,

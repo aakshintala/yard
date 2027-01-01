@@ -73,9 +73,8 @@ An app that draws no pages needs no change: `GET /api/topics/{id}` puts the plai
 It uses the normal reader authorization, and answers 404 for a missing post, a post with no page, or any post while `service.pages` is off.
 Thread lists carry neither field and read no page data.
 
-The Mac app reads the page of each post it shows with `page` true, once, and draws it in place of `page_text` (pages.md, "A page on a post").
+The Mac, iPhone and iPad app reads the page of each post it shows with `page` true, once, and draws it in place of `page_text` (pages.md, "A page on a post").
 While that read is under way or when it fails, it shows the plain form.
-On iPhone and iPad it never reads a page and always shows the plain form.
 
 ### Kinds
 

@@ -58,7 +58,14 @@ fn drawn(page: &str, size: (f32, f32), dark: bool) -> Runtime<Shown> {
                 .h_full()
                 .scroll(ScrollSpec::default())
                 .key("scroll");
-            let full = PageView::full_screen(s, |s| &s.page, |s| &mut s.page, &k, cx.window_size());
+            let full = PageView::full_screen(
+                s,
+                |s| &s.page,
+                |s| &mut s.page,
+                &k,
+                cx.window_size(),
+                cx.safe_area(),
+            );
             rune_kit::root(scroll.child(body), full.into_iter().collect::<Vec<_>>())
         },
     );

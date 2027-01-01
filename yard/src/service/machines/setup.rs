@@ -3,11 +3,11 @@
 //! Edit it for: the recorded creation intent, recovery of its answer, two
 //! machines with one label, and stopping a machine. The steps run on the
 //! machine once it is made are in `setup/steps.rs` and `setup/join.rs`.
-//! The caller serializes operations per machine and only passes a machine row
-//! created from the owner's recorded yes. Renting remains switched off.
+//! The pass (`pass/setting_up.rs`) calls this, one look per machine at a time,
+//! and only for a machine row created from the owner's recorded yes.
 
 use crate::ports::rental::{Failure, Machine, Make, Rental, State};
-use crate::store::machine_asks::DELETED;
+use crate::store::machine_asks::{ASLEEP, UP};
 use crate::store::machines::{MachineOp, RentedMachine};
 use crate::store::{Store, StoreError};
 
@@ -15,11 +15,27 @@ use super::cost::{Money, note_facts};
 
 pub mod join;
 #[cfg(test)]
-mod join_tests;
+pub(super) mod join_tests;
 pub mod network;
 pub mod steps;
 #[cfg(test)]
 mod tests;
+
+/// `setup_step` of a machine that is made and has passed no step yet. Once it
+/// has passed the last one the field is empty: the host is set up.
+pub(crate) const MADE: &str = "made";
+/// The start of the `why` of a machine yard gave up setting up. The step and
+/// its last error line follow.
+pub(crate) const STOPPED_AT: &str = "setup stopped at step ";
+
+/// The start of the operations that count one step's failures.
+pub(crate) const SETUP_OP: &str = "setup:";
+
+/// Whether `why` says setup, or the two steps after a wake, gave up: yard
+/// does not go on until a person says so with `yard host rent`.
+pub(crate) fn setup_stopped(why: &str) -> bool {
+    why.starts_with(STOPPED_AT)
+}
 
 /// The start of the operation that stops a second machine with our label. Its
 /// id follows.
@@ -96,7 +112,8 @@ pub fn create(
     let mut row = store
         .rented_machine(id)?
         .ok_or(SetupError::MissingMachine)?;
-    if row.gone || row.question.is_empty() || row.wanted == DELETED {
+    // Also after a refused make: only a person's word goes on with that.
+    if row.gone || row.question.is_empty() || row.wanted != UP {
         return Err(SetupError::InvalidIntent);
     }
     let ops = store.machine_ops(id)?;
@@ -124,6 +141,7 @@ pub fn create(
         store.atomically(|| {
             if row.service_id.is_none() {
                 row.service_id = Some(machine.id.clone());
+                row.setup_step = Some(MADE.into());
                 store.update_rented_machine(&row)?;
             }
             if let Some(op) = open.filter(|op| op.operation == "make") {
@@ -144,14 +162,6 @@ pub fn create(
             machine,
             duplicates: found.into_iter().map(|other| other.id).collect(),
         });
-    }
-    if open.is_none()
-        && ops
-            .iter()
-            .rfind(|op| op.operation == "make")
-            .is_some_and(|op| op.answer.as_deref() == Some("refused"))
-    {
-        return Err(SetupError::InvalidIntent);
     }
     let price = rental.price_details(&row.size)?;
     let allowed = |current: Option<f64>, approved: f64| {
@@ -222,6 +232,7 @@ pub fn create(
     match made {
         Ok(machine) => {
             row.service_id = Some(machine.id.clone());
+            row.setup_step = Some(MADE.into());
             store.atomically(|| {
                 store.update_rented_machine(&row)?;
                 store.answer_machine_op(intent.op, "created", millis(now))
@@ -232,14 +243,17 @@ pub fn create(
             })
         }
         Err(failure) => {
-            if matches!(failure, Failure::Refused(_)) {
+            if let Failure::Refused(words) = &failure {
                 // Only a refused call counts nothing: its span ends where it began.
                 let sent = store
                     .machine_ops(id)?
                     .into_iter()
                     .find(|op| op.id == intent.op)
                     .map_or(millis(now), |op| op.sent_at);
+                row.wanted = ASLEEP.into();
+                row.why = format!("{STOPPED_AT}make: {words}");
                 store.atomically(|| {
+                    store.update_rented_machine(&row)?;
                     store.answer_machine_op(intent.op, "refused", millis(now))?;
                     close_run(store, id, sent)
                 })?;
@@ -285,7 +299,8 @@ fn first_deadline(
 ) -> Result<u64, SetupError> {
     let facts = rental.facts();
     let wanted = lease.checked_add(600).ok_or(SetupError::InvalidIntent)?;
-    if facts.max_deadline_seconds.is_none_or(|max| wanted > max) {
+    // A free trial allows less than the service does.
+    if rental.longest_deadline()?.is_none_or(|max| wanted > max) {
         return Err(SetupError::DeadlineTooShort);
     }
     let mut watch = store.machine_watch(row.id)?;

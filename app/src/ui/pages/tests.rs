@@ -150,23 +150,21 @@ fn a_page_is_read_each_minute_while_shown_and_never_once_left() {
     assert_eq!(asked(&fake, COST), 3);
 }
 
-/// Pages is the owner's to turn off, and is not for iPhone until it is measured there.
+/// Pages is the owner's to turn off on every device.
 #[test]
-fn pages_is_not_offered_or_read_when_off_or_on_iphone() {
+fn pages_is_not_offered_or_read_when_off() {
     let off = Arc::new(Fake::console());
     let nav = include_str!("../../../../yard/console/fixtures/nav.json");
     let mut nav: serde_json::Value = serde_json::from_str(nav).unwrap();
     nav["pages"] = false.into();
     off.serve("/api/nav", nav.to_string());
-    for (fake, size) in [(off, MAC), (Arc::new(Fake::console()), PHONE)] {
-        let mut rt = home_on(&fake, size);
+    for size in [MAC, PHONE] {
+        let mut rt = home_on(&off, size);
         assert!(has(&rt, "home-tickets") && !has(&rt, "home-pages"));
-        if size == PHONE {
-            rt.update(|st, _| super::open(st));
-            rt.frame(1.0 / 60.0);
-            assert!(!has(&rt, "pages-page"));
-        }
-        assert_eq!(asked(&fake, "/api/pages"), 0);
+        rt.update(|st, _| super::open(st));
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "pages-off"));
+        assert_eq!(asked(&off, "/api/pages"), 0);
     }
 }
 
@@ -209,6 +207,40 @@ fn turning_pages_off_closes_an_open_diagram_and_stops_reads_until_it_is_on() {
     a_minute_on(&mut rt);
     assert!(asked(&fake, COST) > before);
     assert!(has(&rt, "pages-scroll-cost"));
+}
+
+#[test]
+fn phone_offers_pages_and_reads_the_open_page() {
+    for dark in [false, true] {
+        let fake = Arc::new(Fake::console());
+        fake.serve(COST, cost(0, |_| ()));
+        let mut rt = home_on(&fake, PHONE);
+        rt.set_system_dark(dark);
+        assert!(has(&rt, "home-pages"));
+        press_pages(&mut rt);
+        until(&mut rt, settled);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "pages-open-cost"));
+        let shade = if dark { "dark" } else { "light" };
+        if let Some(dir) = crate::shots::dir() {
+            crate::shots::write(&mut rt, &dir, &format!("phone-pages-list-{shade}"));
+        }
+        click(&mut rt, "pages-open-cost");
+        until(&mut rt, settled);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "pages-scroll-cost"));
+        assert!(shows(&rt, "At list price."));
+        assert_eq!(asked(&fake, COST), 1);
+        if let Some(dir) = crate::shots::dir() {
+            crate::shots::write(&mut rt, &dir, &format!("phone-pages-open-{shade}"));
+        }
+        assert!(has(&rt, "back"));
+        click(&mut rt, "pages-all");
+        until(&mut rt, settled);
+        assert!(has(&rt, "pages-open-cost"));
+    }
 }
 
 #[test]

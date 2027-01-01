@@ -30,6 +30,8 @@ mod rollback;
 mod run;
 mod start;
 mod verification;
+#[cfg(test)]
+pub(crate) use checks::asleep;
 pub(crate) use helpers::{Helpers, HostUpdate};
 #[cfg(test)]
 pub(crate) use rehearsal::State as RehearsalState;

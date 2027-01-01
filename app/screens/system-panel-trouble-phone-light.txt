@@ -10,7 +10,8 @@ idle-surveyor "" 30 394 11 11 bg=#e0e0e0 ink=#806000
 working-flywheel "" 30 432 11 11 bg=#e0e0e0 ink=#e0e0e0
 stuck-switchyard "" 30 470 11 11 bg=#e0e0e0 ink=#e0e0e0
 home-tickets "" 0 556 390 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-home-system "" 0 592 390 36 bg=#e0e0e0 ink=#202020 label="System"
+home-pages "" 0 592 390 36 bg=#e0e0e0 ink=#202020 label="Pages"
+home-system "" 0 628 390 36 bg=#e0e0e0 ink=#202020 label="System"
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#606060 label="New thread"
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"

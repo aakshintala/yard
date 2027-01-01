@@ -45,6 +45,7 @@ A label lookup precedes each create; callers serialize creates for a label and m
 `NoAnswer` on a changing call does not imply failure.
 Unknown machine and command states are never guessed.
 Deadlines passed to the port are absolute Unix seconds.
+`longest_deadline` is how far ahead this account may set one, which a free trial makes shorter than the service's own limit.
 Rental keys are read for each request and must not appear in logs or errors.
 
 The rental port also exposes confirmed deletion: a caller supplies the id twice and treats `Gone` as success.
