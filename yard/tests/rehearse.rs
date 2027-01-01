@@ -417,17 +417,19 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     script(&passes, "#!/bin/sh\necho '\"passed\"'\n");
     let mut stuck = rehearsal(&yard);
     stuck.yardd = passes;
-    stuck.limit = Duration::from_secs(3);
-    // A busy disk: the free-space check waits 3.2 s, past the limit, with no
-    // processor ticks. Preparation's progress is a new reading each time. The
-    // clean-up's is constant: `remove` runs twice, first in preparation (to
-    // clear an earlier directory) and then in the clean-up, so the second call
-    // is the clean-up and is the one that stalls. No thread id is needed.
+    stuck.limit = Duration::from_secs(2);
+    // A busy disk: the free-space check waits 9 s, past four times the limit,
+    // with no processor ticks. Preparation's progress is a new reading each
+    // time, and its ceiling is lifted, so only the stall rule judges it. The
+    // clean-up's progress is constant: `remove` runs twice, first in preparation
+    // (to clear an earlier directory) and then in the clean-up, so the second
+    // call is the clean-up and is the one that stalls. No thread id is needed.
     static REMOVES: AtomicU64 = AtomicU64::new(0);
     static READS: AtomicU64 = AtomicU64::new(0);
     static CLEANING: AtomicBool = AtomicBool::new(false);
+    stuck.preparing_ceiling = Some(Duration::from_secs(60));
     stuck.free = |_| {
-        std::thread::sleep(Duration::from_millis(3200));
+        std::thread::sleep(Duration::from_secs(9));
         Some(u64::MAX)
     };
     stuck.watch_thread = |_, _| {
@@ -456,7 +458,7 @@ fn a_clean_up_that_stalls_ends_with_the_limit_and_says_what_is_left() {
     assert!(
         failure
             .detail
-            .contains("no progress for 3 s during the clean-up")
+            .contains("no progress for 2 s during the clean-up")
             && failure.detail.contains("was not removed"),
         "{}",
         failure.detail
@@ -469,7 +471,7 @@ fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
     let yard = Yard::new("rehearse-late-start", 1, |text| text);
     back_up(&yard, "yard-1766000000000.db.zst", "");
     // Starts a short-lived process every 50 ms for about 3.5 s, then passes:
-    // it moves all the while, and ends past a 3 s limit.
+    // it moves all the while, and ends past a 2 s limit.
     let churn = yard.root.join("churn");
     script(
         &churn,
@@ -477,13 +479,15 @@ fn a_start_that_ends_after_the_limit_while_moving_still_passes_its_clean_up() {
     );
     let mut late = rehearsal(&yard);
     late.yardd = churn;
-    late.limit = Duration::from_secs(3);
-    // A busy disk: the free-space check waits 3.2 s, past the limit, and uses
-    // no processor ticks while it waits. Preparation's progress is a new
-    // reading each time, so only the start is judged by the real one.
+    late.limit = Duration::from_secs(2);
+    // A busy disk: the free-space check waits 9 s, past four times the limit,
+    // and uses no processor ticks while it waits. Preparation's progress is a
+    // new reading each time, and its ceiling is lifted, so only the start is
+    // judged by the real limit and ceiling.
     static READS: AtomicU64 = AtomicU64::new(0);
+    late.preparing_ceiling = Some(Duration::from_secs(60));
     late.free = |_| {
-        std::thread::sleep(Duration::from_millis(3200));
+        std::thread::sleep(Duration::from_secs(9));
         Some(u64::MAX)
     };
     late.watch_thread = |_, _| vec![(1, READS.fetch_add(1, Ordering::SeqCst))];

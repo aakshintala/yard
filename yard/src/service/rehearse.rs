@@ -229,6 +229,12 @@ pub struct Rehearsal {
     /// Reads the progress of one thread of this process, as
     /// [`progress::thread`] does; a test puts its own in its place.
     pub watch_thread: fn(i32, i32) -> Vec<(i32, u64)>,
+    /// The ceiling on preparation, in place of [`progress::CEILING_FACTOR`]
+    /// times the limit; none outside tests. A test puts a longer one here so a
+    /// slow disk is judged by the stall rule alone. The ceiling on the start and
+    /// the clean-up is always the real one, and the message still gives four
+    /// times the limit.
+    pub preparing_ceiling: Option<Duration>,
 }
 
 /// What is known of a rehearsal while it runs.
@@ -257,6 +263,7 @@ impl Rehearsal {
             free: |path| crate::local_effects::free_bytes(path),
             remove,
             watch_thread: progress::thread,
+            preparing_ceiling: None,
         }
     }
 
@@ -312,6 +319,9 @@ impl Rehearsal {
             },
         );
         let mut patience = Patience::new(self.limit, Instant::now());
+        if let Some(ceiling) = self.preparing_ceiling {
+            patience = patience.with_ceiling(ceiling);
+        }
         let prepared = loop {
             match preparing.recv_timeout(POLL) {
                 Ok(prepared) => break prepared,
