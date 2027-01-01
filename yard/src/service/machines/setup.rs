@@ -24,6 +24,8 @@ mod tests;
 /// `setup_step` of a machine that is made and has passed no step yet. Once it
 /// has passed the last one the field is empty: the host is set up.
 pub(crate) const MADE: &str = "made";
+/// A finished machine is reserved while its wake checks run.
+pub(crate) const WAKE_CHECK: &str = "wake-check";
 /// The start of the `why` of a machine yard gave up setting up. The step and
 /// its last error line follow.
 pub(crate) const STOPPED_AT: &str = "setup stopped at step ";

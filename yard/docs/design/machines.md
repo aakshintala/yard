@@ -290,7 +290,8 @@ An action that can outlast the service's limit on one command (10 minutes on bot
 - Steps 6 and 7 are the ones that run as a unit, so a restart of `yardd` finds the unit still there and reads its end.
   When their check passes, yard still waits for a running unit to end and clears its result before moving on, so a later attempt can start a fresh unit.
   While waiting for sign-in, yard rechecks the toolchain script and reruns it if its text has changed.
-  A finished machine with a configured toolchain repeats the check at its next start, before accepting jobs; the host stays reserved until setup has passed again.
+  At the next start for work of a finished machine with a configured toolchain, yard rechecks its network, token and toolchain before accepting jobs; the host stays reserved until those checks pass.
+  It does not repeat the final worker, login or build-slot check, and a wake only to keep the disk skips the toolchain check.
   A script whose text has not changed is not run again.
 - Setup rereads the machine before each step and stops if deletion or leaving has begun; recording a passed step also preserves a concurrent deletion.
   The pass drives both, one step at a time for each machine, so they never run at once: a yes to delete that lands during a step takes effect when that step returns.

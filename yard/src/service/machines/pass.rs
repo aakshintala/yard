@@ -40,7 +40,7 @@ use crate::types::{TicketId, Timestamp};
 
 use super::asks::{Asks, SLEEP_WHEN_DONE};
 use super::cost;
-use super::setup::SETUP_OP;
+use super::setup::{SETUP_OP, WAKE_CHECK};
 
 const MINUTE: i64 = 60 * 1000;
 const DAY: i64 = 24 * 60 * MINUTE;
@@ -817,11 +817,15 @@ impl Look<'_> {
             .get(&self.row.host)
             .and_then(|host| host.rented.as_ref())
             .is_some_and(|rented| rented.toolchain.is_some());
-        if self.row.setup_step.is_none() && self.pass.setup.is_some() && has_toolchain {
+        if self.row.setup_step.is_none()
+            && self.row.why != KEEP_DISK
+            && self.pass.setup.is_some()
+            && has_toolchain
+        {
             if !hosts::jobs_there(self.pass.store, &self.row.host)?.is_empty() {
                 return Ok(Start::Later);
             }
-            self.put_row(|row| row.setup_step = Some("binary".into()))?;
+            self.put_row(|row| row.setup_step = Some(WAKE_CHECK.into()))?;
             self.pass.shared.rest(&self.row.host, true);
         }
         // Saved before the call: if the answer is lost, this one may be in
@@ -907,6 +911,9 @@ impl Look<'_> {
             }
             Start::Later => Ok(()),
             Start::Refused(why) => {
+                if self.row.setup_step.as_deref() == Some(WAKE_CHECK) {
+                    self.put_row(|row| row.setup_step = None)?;
+                }
                 self.tell(
                     "start",
                     format!("{} refused to start {host}: {why}", self.row.service),

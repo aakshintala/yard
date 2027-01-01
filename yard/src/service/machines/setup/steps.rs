@@ -10,7 +10,7 @@
 //! failures are counted across a restart. The count starts again after a stop.
 
 use super::join::{Reach, Tool};
-use super::{MADE, SETUP_OP, STOPPED_AT, SetupError, millis, random_key, stop};
+use super::{MADE, SETUP_OP, STOPPED_AT, SetupError, WAKE_CHECK, millis, random_key, stop};
 use serde_json::Value;
 
 use crate::ports::network::PrivateNetwork;
@@ -415,9 +415,10 @@ fn through(
         }
         return Ok(Outcome::NotUp(state));
     }
+    let wake_check = row.setup_step.as_deref() == Some(WAKE_CHECK);
     let first = match row.setup_step.as_deref() {
-        // Nothing is left to set up.
-        None => STEPS.len(),
+        // Nothing is left to set up, or only a finished host's wake checks remain.
+        None | Some(WAKE_CHECK) => STEPS.len(),
         Some(MADE) => 0,
         // A saved step from a newer version or damaged record is not proof
         // that the steps this version knows have passed.
@@ -433,9 +434,11 @@ fn through(
         .iter()
         .copied()
         .filter(|step| {
-            (*step == Step::Toolchain && row.setup_step.as_deref() == Some(Step::Toolchain.name()))
+            (*step == Step::Toolchain
+                && (wake_check || row.setup_step.as_deref() == Some(Step::Toolchain.name())))
                 || (matches!(step, Step::Network | Step::Token)
-                    && (woken
+                    && (wake_check
+                        || woken
                         || open
                             .as_ref()
                             .is_some_and(|(_, name, _)| *name == op_of(*step))))
@@ -623,6 +626,26 @@ fn through(
             Ok(true)
         })?;
         if !recorded {
+            return Err(SetupError::InvalidIntent);
+        }
+    }
+    if wake_check {
+        let cleared = store.atomically(|| {
+            let Some(mut current) = store.rented_machine(id)? else {
+                return Ok::<_, StoreError>(false);
+            };
+            if current.wanted != UP
+                || current.leaving_step.is_some()
+                || current.gone
+                || current.setup_step.as_deref() != Some(WAKE_CHECK)
+            {
+                return Ok(false);
+            }
+            current.setup_step = None;
+            store.update_rented_machine(&current)?;
+            Ok(true)
+        })?;
+        if !cleared {
             return Err(SetupError::InvalidIntent);
         }
     }

@@ -46,6 +46,20 @@ impl Renting {
         renting
     }
 
+    fn toolchain(&mut self) {
+        let script = self.dir.join("toolchain.sh");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+        self.world
+            .config
+            .hosts
+            .get_mut(HOST)
+            .unwrap()
+            .rented
+            .as_mut()
+            .unwrap()
+            .toolchain = Some(script);
+    }
+
     /// The machine joins the private network when its setup step says so, and
     /// `then` runs before that step's answer comes back.
     fn on_join(&self, then: impl Fn() + Send + 'static) {
@@ -240,20 +254,24 @@ fn a_machine_is_rented_set_up_used_slept_woken_limited_and_deleted() {
     // before a connecting worker can take work.
     std::fs::write(&script, "#!/bin/sh\n# changed\nexit 0\n").unwrap();
     let looked = renting.looked_at("network");
+    let final_checks = renting.looked_at("check");
     let ticket = world.asks();
     world.after(MINUTE);
     assert_eq!(world.wants(), (UP.into(), format!("{ticket} needs it")));
     assert_eq!(world.sent("start"), 1);
     assert!(world.shared.rests(HOST));
-    let worker = renting.world.connect();
-    let world = &renting.world;
     world.after(MINUTE);
     assert!(renting.looked_at("network") > looked);
     assert_eq!(renting.acted("toolchain"), 2);
     assert!(world.shared.rests(HOST));
+    // The worker can still be updating: no final check or login runs again.
     world.after(MINUTE);
     assert_eq!(renting.acted("toolchain"), 2);
+    assert_eq!(renting.looked_at("check"), final_checks);
     assert!(!world.shared.rests(HOST));
+    assert_eq!(world.wants().0, UP);
+    let worker = renting.world.connect();
+    let world = &renting.world;
     assert_eq!((renting.acted("network"), renting.acted("token")), (1, 1));
     assert!(world.alerts().is_empty(), "{}", renting.card());
 
@@ -424,6 +442,60 @@ fn a_price_rise_during_setup_stops_the_machine() {
     renting.world.run(11 * MINUTE);
     assert_eq!(renting.world.wants(), (ASLEEP.into(), PRICE_UP.into()));
     assert_eq!(renting.world.sent("stop"), 1);
+}
+
+/// A disk-only wake cannot spend the work setup's extra time or money.
+#[test]
+fn a_disk_only_wake_skips_the_toolchain_and_sleeps_again() {
+    let mut renting = Renting::new("disk-wake-toolchain");
+    renting.toolchain();
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    renting.world.run(30 * MINUTE);
+    renting.stopped(&worker);
+    std::fs::write(
+        renting.dir.join("toolchain.sh"),
+        "#!/bin/sh\n# changed\nexit 0\n",
+    )
+    .unwrap();
+    let checks = renting.looked_at("toolchain");
+    let stops = renting.world.sent("stop");
+    renting.world.after(9 * DAY);
+    assert_eq!(renting.world.sent("start"), 1);
+    assert_eq!(renting.world.row().setup_step, None);
+    renting.world.after(MINUTE);
+    assert_eq!(renting.world.sent("stop"), stops + 1);
+    assert_eq!(renting.world.wants().0, ASLEEP);
+    assert_eq!(renting.looked_at("toolchain"), checks);
+    assert_eq!(renting.acted("toolchain"), 1);
+}
+
+/// A refused start of a finished host is cleared by the sleep command.
+#[test]
+fn a_refused_wake_of_a_finished_host_can_be_cleared_by_sleep() {
+    let mut renting = Renting::new("refused-wake-toolchain");
+    renting.toolchain();
+    renting.rent();
+    let worker = renting.world.connect();
+    renting.set_up();
+    renting.world.run(30 * MINUTE);
+    renting.stopped(&worker);
+    renting
+        .world
+        .fake
+        .refuse_next_machine_start("no credit left");
+    renting.world.asks();
+    renting.world.after(MINUTE);
+    assert_eq!(renting.world.wants().0, ASLEEP);
+    assert_eq!(renting.world.row().setup_step, None);
+    assert!(
+        renting.card().contains("yard host sleep"),
+        "{}",
+        renting.card()
+    );
+    renting.host(&["sleep", HOST]);
+    assert!(!start_was_refused(&renting.world.wants().1));
 }
 
 /// A wake that gives up is seen at once: a `yard host rent` before the next
