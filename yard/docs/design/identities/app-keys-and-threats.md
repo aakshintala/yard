@@ -37,7 +37,7 @@ The review-trust and enforcement guards continue to cover in-process lane jobs, 
   The sets:
   - conductor (worker): `contents`, `pull_requests`, `issues` and `actions` write; `checks` and `statuses` read.
   - role: the conductor's set, for a configured repo naming it as `role`, import `triage` or `second_review.role`; the role with `chief = true` gets every configured repo.
-    Other repos are refused by name.
+    Other configured repos are available only with `--read-only`, which grants `contents` read and no write permission; unconfigured repos are refused.
     The set carries no `workflows` unless explicitly requested by a grant holder.
   - lane: `contents` read, for its ticket's repo.
     A job fetches; it does not push, open a PR or comment.
@@ -65,6 +65,8 @@ The review-trust and enforcement guards continue to cover in-process lane jobs, 
 - A role activation's git uses its activation token and the network API, with its own git config and a helper without `--socket`; it never falls back to the socket's admin identity.
   yardd's git and lane, review and worker jobs retain their existing helpers.
 - `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token: what it gets has at least 10 minutes left.
+  For a role not named for a configured repo, it retries with `--read-only`; a named role keeps its existing write permissions.
+  `yard find` can use a read-only token to copy and refresh a private configured repo when its public copy is unavailable.
   It reaches `yardd` by what its environment and config give it: the network API when `YARD_URL` or `[client] url` is set (section 2, The network API), the socket otherwise.
   It speaks git's credential helper protocol for `get` only; `store` and `erase` do nothing.
   The token it presents decides what it gets back: the lane's token gets `contents` read, the worker's own token gets the conductor's set.
@@ -97,7 +99,8 @@ The `workflows` permission: roles, not lanes.
 - A `gh-token` carries `workflows` only for a role whose config grants it (`may = ["workflows"]`, section 1), and only when asked for: `yard gh-token --repo <r> --workflows`.
   A grant holder gets the conductor's set plus `workflows`; anyone else sending the flag is refused; without the flag nobody gets `workflows`.
   Conductor and lane tokens never carry it.
-- `yard gh-token --repo <r> --read-only` narrows the caller's set to `contents` read, which any actor that gets a token may ask for and none gets wider by asking; with `--workflows` it is refused.
+- `yard gh-token --repo <r> --read-only` gives `contents` read only, and is refused with `--workflows`.
+  A role may ask for any configured repo, even one that does not name it; other actors remain limited to their existing repos.
   A lane host's worker asks it for the token its runner fetches a tools commit with (worker.md section 9), so a token with the conductor's set never reaches where jobs run.
 - A ticket whose push changes a workflow parks at push with the new reason `workflow_edit`, for the roles holding the grant.
   One of them pushes the branch with its own token and unparks; the change then goes through the PR, CI and review like any other.
@@ -278,7 +281,8 @@ The App itself holds: `contents`, `pull_requests`, `issues`, `actions` and `stat
 | The chief | Every configured repo | write | write | read | read | none |
 | Role or chief with the `workflows` grant, asking with `--workflows` | As its row above | write | write | read | read | write |
 | Admin | Every configured repo | write | write | read | read | none |
-| Any of these, asking with `--read-only` | As its row above | read | none | none | none | none |
+| Role or chief, asking with `--read-only` | Every configured repo | read | none | none | none | none |
+| Any other holder above, asking with `--read-only` | As its row above | read | none | none | none | none |
 | `yardd`, working token | One each | write | write | read | read | write, if the installation has it |
 | `yardd`, posting token | One each | none | none | none | **write** | none |
 
