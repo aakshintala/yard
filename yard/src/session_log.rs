@@ -102,6 +102,20 @@ pub(crate) fn is_guard_refusal(result: &str) -> bool {
         || text.contains("permission check failed for command")
 }
 
+/// Read either harness spelling of a command, including wrapped JSON input.
+fn tool_command(input: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(input).ok()?;
+    let value = match value {
+        Value::String(s) => serde_json::from_str(&s).ok()?,
+        other => other,
+    };
+    value
+        .get("command")
+        .or_else(|| value.get("CommandLine"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Remove secrets from serialized tool arguments without letting JSON escapes
 /// hide a secret value. Unchanged JSON retains the adapter's exact bytes.
 pub(crate) fn clean_tool_input(redactor: &Redactor, input: &str) -> (String, u32) {
@@ -275,13 +289,7 @@ impl Writer {
             } => {
                 let denied = action.as_ref().is_some_and(|id| self.denied.remove(id))
                     || (*failed && is_guard_refusal(result));
-                let original_command = serde_json::from_str::<Value>(input).ok().and_then(|v| {
-                    let v = match v {
-                        Value::String(s) => serde_json::from_str(&s).ok()?,
-                        other => other,
-                    };
-                    v.get("command").and_then(Value::as_str).map(str::to_owned)
-                });
+                let original_command = tool_command(input);
                 let command = original_command.as_deref().map(|command| {
                     let (clean, removed) = self.redactor.remove(command);
                     let verification = if removed != 0 || clean.contains("[removed:") {
@@ -330,17 +338,13 @@ impl Writer {
                     // Read the command back from the scrubbed arguments. A
                     // command can itself contain JSON-escaped secrets that a
                     // direct removal on its raw string cannot recognize.
-                    let safe_command = serde_json::from_str::<Value>(&input).ok().and_then(|v| {
-                        let v = match v {
-                            Value::String(s) => serde_json::from_str(&s).ok()?,
-                            other => other,
-                        };
-                        v.get("command").and_then(Value::as_str).map(str::to_owned)
-                    });
+                    let safe_command = tool_command(&input);
                     if let Some(safe_command) = safe_command {
                         line["denied_command"] = safe_command.into();
                     } else if input_removed == 0 {
                         line["denied_command"] = command.into();
+                    } else {
+                        line["denied_command"] = "[removed:secret]".into();
                     }
                     line["denied_home"] = home.into();
                     if let Some(reason) = verification {
@@ -600,6 +604,28 @@ mod tests {
             .unwrap();
         assert!(!line.to_string().contains("with-newline"));
         assert_eq!(line["denied_unverified"], "a secret was removed");
+        assert_eq!(line["denied_command"], "[removed:secret]");
+    }
+
+    #[test]
+    fn antigravity_refusal_keeps_the_command_and_verifies_home() {
+        let mut log = writer(LogRules::default(), &[], Some("/home/lane-user"));
+        let line = log
+            .line(
+                &harness::Event::Tool {
+                    name: "run_command".into(),
+                    input: json!({"CommandLine": "cat /home/lane-user/file\nprintf done"})
+                        .to_string(),
+                    result: "Permission check failed for command".into(),
+                    failed: true,
+                    action: None,
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(line["denied_command"], "cat ~/file\nprintf done");
+        assert_eq!(line["denied_home"], true);
+        assert!(line.get("denied_unverified").is_none());
     }
 
     #[test]

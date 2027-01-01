@@ -1259,7 +1259,7 @@ impl Senders {
 /// Authenticate the launcher by kernel credentials, not the job's UID.
 /// Unsupported platforms and a supervisor whose parent died fail closed.
 #[cfg(target_os = "linux")]
-fn is_launcher(stream: &UnixStream, parent: libc::pid_t) -> bool {
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
     use std::os::fd::AsRawFd;
     let mut cred = libc::ucred {
         pid: 0,
@@ -1276,12 +1276,35 @@ fn is_launcher(stream: &UnixStream, parent: libc::pid_t) -> bool {
             (&mut cred as *mut libc::ucred).cast(),
             &mut len,
         ) == 0
-            && libc::getppid() == parent
     };
-    ok && parent > 1 && cred.pid == parent
+    (ok && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred.pid)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn peer_pid(stream: &UnixStream) -> Option<libc::pid_t> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: pid and len point to valid writable storage for getsockopt.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        ) == 0
+    };
+    (ok && len as usize == std::mem::size_of::<libc::pid_t>()).then_some(pid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_launcher(stream: &UnixStream, parent: libc::pid_t) -> bool {
+    // SAFETY: getppid has no preconditions.
+    parent > 1 && unsafe { libc::getppid() } == parent && peer_pid(stream) == Some(parent)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn is_launcher(_: &UnixStream, _: libc::pid_t) -> bool {
     false
 }
@@ -1664,6 +1687,53 @@ fn harness_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn launcher_can_scrub_a_handoff_over_the_supervisor_socket() {
+        const SOCKET_ENV: &str = "YARD_TEST_SCRUB_SOCKET";
+        let secret = "launcher-test-secret-without-a-shape";
+        // hermetic: this variable is set only for the child by this test.
+        if let Some(path) = std::env::var_os(SOCKET_ENV) {
+            let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let redactor = session_log::Redactor::new(
+                &session_log::LogRules::default(),
+                vec![secret.into()],
+                None,
+            )
+            .unwrap();
+            // SAFETY: getppid has no preconditions.
+            let parent = unsafe { libc::getppid() };
+            serve(
+                stream,
+                &Handle::default(),
+                Senders::Any,
+                &AtomicU32::new(0),
+                &redactor,
+                parent,
+            );
+            return;
+        }
+        let dir = crate::testing::TempDir::new("builtin", "launcher-scrub");
+        let path = dir.join("ctl");
+        let mut child = crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", "ports::job_runner::builtin::tests::launcher_can_scrub_a_handoff_over_the_supervisor_socket"])
+            .env(SOCKET_ENV, &path).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "supervisor exited before listening"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let form = serde_json::json!({"blocked": {"command": secret}}).to_string();
+        let clean = scrub_handoff(&dir, &form).unwrap();
+        assert!(!clean.contains(secret));
+        assert!(clean.contains("[removed:secret]"));
+        assert!(child.wait().unwrap().success());
+    }
 
     #[test]
     fn job_cannot_use_control_socket_as_a_handoff_redaction_oracle() {

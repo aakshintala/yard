@@ -25,6 +25,44 @@ impl Drop for PositionGuard {
     }
 }
 
+// A stale append can mean another uploader advanced by a different batch.
+// Retry the new cursor, but stop if contention persists indefinitely.
+fn finish_session_log(
+    mut next: impl FnMut() -> Result<u64, StoreError>,
+    mut fetch: impl FnMut(u64) -> Option<(Vec<serde_json::Value>, bool)>,
+    mut append: impl FnMut(u64, &[serde_json::Value]) -> Result<u64, StoreError>,
+    mut whole: impl FnMut() -> Result<bool, StoreError>,
+    mut complete: impl FnMut() -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let mut collisions = 0;
+    while !whole()? {
+        let from = next()?;
+        let Some((events, ended)) = fetch(from) else {
+            break;
+        };
+        let expected = from + events.len() as u64;
+        let stored = append(from, &events)?;
+        if stored != expected {
+            collisions += 1;
+            if collisions >= 8 {
+                break;
+            }
+            continue;
+        }
+        if ended {
+            complete()?;
+            break;
+        }
+        if events.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod session_upload_tests;
+
 impl Conductor<'_> {
     /// Lays a save a reroot kept aside over the worktree of an author job.
     /// Apart from `run_job`, whose frame it would grow past the stack limit.
@@ -925,28 +963,18 @@ impl Conductor<'_> {
                 Some(row) => {
                     // The worker's regular log upload can lag behind the job's
                     // result. Read the ended log before relying on its evidence.
-                    if !self.store.session_log_whole(&row.key)? {
-                        loop {
-                            let next = self.store.log_next(&row.key)?;
-                            let Ok(Some((events, whole))) =
-                                self.jobs.ended_session_events(&row.key, next)
-                            else {
-                                break;
-                            };
-                            let expected = next + events.len() as u64;
-                            let stored = self.store.log_append(&row.key, next, &events)?;
-                            if stored != expected {
-                                break; // Another uploader moved the cursor; fail closed.
-                            }
-                            if whole {
-                                self.store.complete_session_log(&row.key)?;
-                                break;
-                            }
-                            if events.is_empty() {
-                                break;
-                            }
-                        }
-                    }
+                    finish_session_log(
+                        || self.store.log_next(&row.key),
+                        |next| {
+                            self.jobs
+                                .ended_session_events(&row.key, next)
+                                .ok()
+                                .flatten()
+                        },
+                        |next, events| self.store.log_append(&row.key, next, events),
+                        || self.store.session_log_whole(&row.key),
+                        || self.store.complete_session_log(&row.key),
+                    )?;
                     self.store
                         .refused_call(&row.key, blocked.command.as_deref())?
                 }

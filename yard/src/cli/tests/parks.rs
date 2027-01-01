@@ -2711,6 +2711,60 @@ fn a_secret_removed_from_a_refused_call_prevents_override() {
     assert!(why.contains("a secret was removed"), "{why}");
 }
 
+#[test]
+fn a_redacted_nested_refusal_is_not_skipped_for_an_earlier_call() {
+    use crate::ports::job_runner::{Blocked, BlockedKind};
+    use crate::session_log::{LogRules, Redactor, Writer};
+    let secret = "quoted\"secret\nwith-newline";
+    for earlier in [false, true] {
+        let world = World::new("nested-secret-denial");
+        world.new_ticket("Work", &[]);
+        let rules = LogRules::default();
+        let mut writer = Writer::new(
+            Redactor::new(&rules, vec![secret.into()], None).unwrap(),
+            rules,
+        );
+        let event = |command: &str| harness::Event::Tool {
+            name: "shell".into(),
+            input: json!({"command": command}).to_string(),
+            result: "The user doesn't want to proceed".into(),
+            failed: true,
+            action: None,
+        };
+        let nested = json!({"value": secret}).to_string();
+        let mut events = Vec::new();
+        if earlier {
+            events.push(writer.line(&event("echo unrelated"), 1).unwrap());
+        }
+        events.push(writer.line(&event(&nested), 2).unwrap());
+        assert!(!events.last().unwrap().to_string().contains("with-newline"));
+        world.jobs.script_session_events(JobKind::Build, events);
+        world.jobs.script(
+            JobKind::Build,
+            JobState::Failed,
+            JobOutput::Blocked(Blocked {
+                kind: BlockedKind::Denied,
+                text: "guard refused".into(),
+                command: Some("[edit script]".into()),
+                cwd: Some(".".into()),
+                refused: Some("refused".into()),
+                reading: None,
+            }),
+        );
+        let park = drive(&world);
+        let seen = park.value["report"]["seen"].as_str().unwrap();
+        if earlier {
+            assert!(
+                seen.contains("does not identify one refused call"),
+                "{seen}"
+            );
+            assert_ne!(crate::store::denied_command(seen), Some("echo unrelated"));
+        } else {
+            assert!(seen.contains("a secret was removed"), "{seen}");
+        }
+    }
+}
+
 /// Identities 18 end to end: a build refused a push parks `denied`; an
 /// override under a ratified decision sends the next build the command
 /// to run once; refused again, the park says so and only `--ran` is
