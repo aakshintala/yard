@@ -122,6 +122,8 @@ It replaces the part's own figures and `from`.
   So a day with no spend keeps its bar through a row with the day, NULL for the other texts and 0; a chart with `split` leaves that row out.
 - Summed columns hold numbers, and NULL adds nothing.
   Any other type, or a missing column, is an error in the parts that use it.
+- Shared rows hold text, finite numbers and NULL.
+  Filling puts `true` where a query gave a BLOB or an infinity, so every part that uses that column shows an error, also a table that only lists it.
 - Bars, lines and their points come in the order their value first appears in the rows.
   A pair of `by` and `split` values with no row is 0.
 - Donuts, and tables with `by`, come largest first by their first summed column, ties by name.

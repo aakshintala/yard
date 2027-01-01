@@ -497,6 +497,9 @@ impl SharedRows {
             match column.kind {
                 Some(ColumnKind::Number) => self.numbers(&column.id).map(|_| ())?,
                 Some(ColumnKind::Text) => self.texts(&column.id).map(|_| ())?,
+                None if self.column(&column.id)?.any(|c| matches!(c, Cell::Bool(_))) => {
+                    return Err(format!("column {} must hold text or numbers", column.id));
+                }
                 None => (),
             }
             for (row, cell) in rows.iter_mut().zip(self.column(&column.id)?) {

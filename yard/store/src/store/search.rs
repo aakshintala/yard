@@ -230,9 +230,11 @@ pub struct QueryRows {
     /// More rows matched than the query's limit ([`QUERY_ROWS`] for
     /// `yard query`); only the first are shown.
     pub more: bool,
-    /// A REAL with no JSON number (an infinity) reads as null in `rows`.
+    /// The row and column of each cell that `rows` cannot give as it is: a
+    /// REAL with no JSON number (an infinity) reads as null there, and a BLOB
+    /// as a text with its size.
     #[serde(skip)]
-    non_finite: bool,
+    pub inexact: Vec<(usize, usize)>,
 }
 
 /// One table `yard query` reads and its columns.
@@ -634,7 +636,7 @@ pub fn count_at(path: &Path, role: &str, sql: &str) -> Result<i64, StoreError> {
     )?;
     let number = match (result.rows.as_slice(), result.columns.len(), result.more) {
         ([row], 1, false) => match &row[0] {
-            serde_json::Value::Null if !result.non_finite => Some(0),
+            serde_json::Value::Null if result.inexact.is_empty() => Some(0),
             value => value.as_i64(),
         },
         _ => None,
@@ -986,7 +988,7 @@ fn run_query_try(
         let width = columns.len();
         let mut out = Vec::new();
         let mut more = false;
-        let mut non_finite = false;
+        let mut inexact = Vec::new();
         let mut rows = statement.query([]).map_err(refusal)?;
         while let Some(row) = rows.next().map_err(refusal)? {
             if out.len() == most {
@@ -996,7 +998,11 @@ fn run_query_try(
             let values = (0..width)
                 .map(|at| {
                     let value = row.get_ref(at)?;
-                    non_finite |= matches!(value, ValueRef::Real(x) if !x.is_finite());
+                    if matches!(value, ValueRef::Blob(_))
+                        || matches!(value, ValueRef::Real(x) if !x.is_finite())
+                    {
+                        inexact.push((out.len(), at));
+                    }
                     Ok::<_, rusqlite::Error>(json_value(value))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1008,7 +1014,7 @@ fn run_query_try(
             columns,
             rows: out,
             more,
-            non_finite,
+            inexact,
         })
     }
 }

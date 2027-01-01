@@ -273,9 +273,13 @@ fn a_query_read_with_of_may_return_2000_rows_and_16_columns() {
     assert_eq!(over["errors"]["runs"], reason);
     assert_eq!(over["parts"][0]["error"], reason);
     assert!(over.get("data").is_none());
-    let columns: Vec<String> = (0..16).map(|n| format!("{n} AS c{n}")).collect();
-    let wide = format!("SELECT 1 AS n, {}", columns.join(", "));
-    let wide = filled(&page("queries", json!(wide), stat));
+    let wide = |more: usize| {
+        let columns: Vec<String> = (0..more).map(|n| format!("{n} AS c{n}")).collect();
+        let sql = format!("SELECT 1 AS n, {}", columns.join(", "));
+        filled(&page("queries", json!(sql), stat.clone()))
+    };
+    assert_eq!(filled_text(wide(15)), "T\nn: 1", "16 columns");
+    let wide = wide(16);
     let error = wide["parts"][0]["error"].as_str().unwrap();
     assert!(error.contains("1 to 16 columns"), "{error}");
 }
@@ -302,4 +306,34 @@ fn a_wrong_column_fails_only_the_parts_that_use_it() {
         ]
     );
     assert_eq!(page["data"]["runs"]["rows"], json!([["a", 1, "x", 2]]));
+}
+
+#[test]
+fn an_infinity_or_a_blob_is_an_error_and_never_a_zero_or_a_made_up_name() {
+    let sql = "SELECT 'a' AS t, 1 AS n, 1e999 AS endless, x'4142' AS bytes";
+    let bar = |by: &str, sum: &str| json!({ "type": "bar_chart", "id": format!("{by}-{sum}"), "of": "runs", "by": by, "sum": sum });
+    let list = |id: &str| json!({ "type": "table", "id": id, "of": "runs", "columns": [{ "id": id, "title": "C" }] });
+    let parts = json!([
+        bar("t", "n"),
+        bar("t", "endless"),
+        bar("bytes", "n"),
+        bar("endless", "n"),
+        list("bytes"),
+        list("endless")
+    ]);
+    let page = filled(&page("queries", json!(sql), parts));
+    let errors: Vec<&Value> = (0..6).map(|n| &page["parts"][n]["error"]).collect();
+    assert_eq!(
+        errors,
+        [
+            &Value::Null,
+            &json!("column endless must hold numbers"),
+            &json!("column bytes must hold text"),
+            &json!("column endless must hold text"),
+            &json!("column bytes must hold text or numbers"),
+            &json!("column endless must hold text or numbers"),
+        ]
+    );
+    // Whoever groups the filled rows again meets the same refusal.
+    assert_eq!(page["data"]["runs"]["rows"], json!([["a", 1, true, true]]));
 }

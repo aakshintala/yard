@@ -108,7 +108,13 @@ fn share(
             data.insert(name.clone(), rows.clone());
             shown.insert(name.clone(), filled["data"][name].take());
         } else if let Some(Ok(rows)) = results.get(name) {
-            let rows = json!({ "columns": rows.columns, "rows": rows.rows });
+            let inexact = &rows.inexact;
+            let mut rows = json!({ "columns": rows.columns, "rows": rows.rows });
+            // Neither text, number nor NULL, so every part that uses the
+            // column refuses it, here and wherever the rows are grouped again.
+            for (row, column) in inexact {
+                rows["rows"][row][column] = json!(true);
+            }
             let read = serde_json::from_value(rows.clone()).map_err(|e| e.to_string())?;
             data.insert(name.clone(), read);
             shown.insert(name.clone(), rows);
