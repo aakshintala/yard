@@ -1001,14 +1001,13 @@ fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and
 
 /// Finding 5071: `yard --config candidate.toml config check` reads the file
 /// it is given and nothing else: no yardd (the config names a socket nobody
-/// listens on), no token, no store (the database file is never made). It
-/// exits 1 and names the route that moved.
+/// listens on), no token, no store (the database file is never made). A
+/// config that loads exits 0 and lists each repo's alert role.
 #[test]
 fn config_check_runs_locally_on_the_config_it_is_given() {
     let dir = temp_dir("config-check-local");
     let database = dir.join("yard.db");
-    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml")
-        .replace("parks = [\"merge_workflow\"]", "parks = []");
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
     let text = testing::own_roles(&format!(
         "{}\n{fixture}",
         testing::full(database.to_str().unwrap())
@@ -1024,19 +1023,8 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
     ])
     .unwrap();
     let output = crate::cli::run_in(&cli, &|_| None).unwrap();
-    assert_eq!(output.code, 1, "{}", output.text);
-    assert!(
-        output
-            .text
-            .contains("aakshintala/fiber merge_workflow: before coordinator, now flywheel"),
-        "{}",
-        output.text
-    );
-    assert!(
-        output.value["changed"]
-            .as_array()
-            .is_some_and(|each| !each.is_empty())
-    );
+    assert_eq!(output.code, 0, "{}", output.text);
+    assert!(output.text.starts_with("config ok: "), "{}", output.text);
     assert!(
         output
             .text
@@ -1052,11 +1040,10 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
         "{}",
         output.value
     );
-    // `--against` keeps the report, its facts and the exit 1, and adds after.
+    // `--against` keeps the report, its facts and the exit 0, and adds after.
     let against = check_file(&path, Some(&path)).unwrap();
-    assert_eq!(against.code, 1, "{}", against.text);
+    assert_eq!(against.code, 0, "{}", against.text);
     assert_eq!(against.text, format!("{}\nno change", output.text));
-    assert_eq!(against.value["changed"], output.value["changed"]);
     assert_eq!(against.value["alerts"], output.value["alerts"]);
     assert!(!database.exists(), "the check opened no store");
 }
@@ -1152,6 +1139,16 @@ fn check_file(new: &Path, live: Option<&Path>) -> Result<Output, CliError> {
     crate::cli::run_in(&Cli::try_parse_from(args).unwrap(), &|_| None)
 }
 
+#[test]
+fn config_check_accepts_repos_with_roles() {
+    let dir = temp_dir("config-check-repo-roles");
+    let path = dir.join("yard.toml");
+    let text = testing::full(dir.join("yard.db").to_str().unwrap());
+    std::fs::write(&path, text).unwrap();
+    let output = check_file(&path, None).unwrap();
+    assert_eq!(output.code, 0, "{}", output.text);
+}
+
 /// A loadable config whose one repo lists `workflows`, written to `name`.
 fn with_workflows(dir: &Path, name: &str, workflows: &[(&str, bool)]) -> std::path::PathBuf {
     let database = dir.join("yard.db");
@@ -1182,7 +1179,7 @@ fn config_check_against_shows_the_entry_a_line_moved_into() {
         &[("scheduled.yml", false), ("mutants-scheduled.yml", true)],
     );
     let output = check_file(&new, Some(&live)).unwrap();
-    // The differences leave the exit code as the park routes set it.
+    // The diff does not change the exit code.
     assert_eq!(output.code, check_file(&new, None).unwrap().code);
     let diff = "alert_workflows\n  \
         changed: { jobs = [\"mutants\"], workflow = \"scheduled.yml\" } -> \
@@ -1209,16 +1206,16 @@ fn config_check_without_against_is_unchanged_and_names_a_live_file_it_cannot_rea
     let dir = temp_dir("config-check-plain");
     let new = with_workflows(&dir, "new.toml", &[("a.yml", true)]);
     let config = Config::load(&new).unwrap();
-    let (mut expected, found) = crate::config::route_check::report(&config);
     let alerts = crate::config::route_check::repo_alerts(&config);
-    for alert in &alerts {
-        expected.push_str(&format!("\n{alert}"));
-    }
     let plain = check_file(&new, None).unwrap();
-    assert_eq!(plain.text, expected);
-    assert_eq!(plain.value, json!({ "changed": found, "alerts": alerts }));
+    assert_eq!(plain.code, 0, "{}", plain.text);
+    assert!(plain.text.starts_with("config ok: "), "{}", plain.text);
+    for alert in &alerts {
+        assert!(plain.text.contains(&format!("\n{alert}")), "{}", plain.text);
+    }
+    assert_eq!(plain.value, json!({ "alerts": alerts }));
     let same = check_file(&new, Some(&new)).unwrap();
-    assert_eq!(same.text, format!("{expected}\nno change"));
+    assert_eq!(same.text, format!("{}\nno change", plain.text));
 
     // A live file this build would refuse is still compared.
     let old = dir.join("old.toml");

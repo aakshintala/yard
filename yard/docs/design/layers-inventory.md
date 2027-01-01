@@ -581,7 +581,7 @@ search: "(merge_conflict|ci_failed|pass_failed|host_lost|too_big|round_limit)"
 | `config.rs` | `grouped` |
 | `conductor/drive/repair.rs` | `repairs_report` |
 | `conductor/drive/steps.rs` | `recover_placed_merge` |
-| `config/route_check.rs` | `before` (2) |
+| `config/route_check.rs` | `repo_alerts` |
 | `service/console/topics.rs` | `one` |
 | `service/console/topics/nav_legacy.rs` | `a_job_on_an_old_park_is_working` |
 | `service/console/topics/show.rs` | `ci_failed` |

@@ -168,7 +168,7 @@ This compatibility does not change the supported Ubuntu version above.
 
 The `yard.toml` it writes:
 
-- `[repos]` with no entry, which config load takes (checked: `config ok: 0 routes`).
+- `[repos]` with no entry, which config load takes (checked: `config ok: 0 repos`).
   Without the table at all, load fails.
 - `[identity] enforce = "on"`, from the first start, so there is no later switch to forget.
   `yardd` starts with a configured worker token whose file does not yet exist, and `admin` can issue the worker's and the chief's tokens.
