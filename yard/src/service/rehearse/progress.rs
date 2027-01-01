@@ -87,33 +87,41 @@ impl Patience {
     }
 }
 
-/// The processes under `root`, root included, each with the processor ticks it
-/// has used, in pid order. When `own_main`, `root` is the watcher itself: its
-/// main thread is the one doing the watching, so only its other threads count
-/// as its progress. Empty where `/proc` cannot be read.
+/// The processes under `root`, root included, in pid order, each with a count
+/// that grows as it uses the processor and as children of it end. A scan of a
+/// busy host is slower than a short-lived child, and may miss every one; the
+/// parent that waited for them still shows that they came and went.
+///
+/// When `own_main`, `root` is the watcher itself: its main thread is the one
+/// doing the watching, so only its other threads count as its progress. Empty
+/// where `/proc` cannot be read.
 pub(crate) fn tree(root: i32, own_main: bool) -> Vec<(i32, u64)> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     let mut children: HashMap<i32, Vec<(i32, u64)>> = HashMap::new();
     let mut found = Vec::new();
-    for (pid, parent, ticks) in entries.flatten().filter_map(|entry| {
+    for stat in entries.flatten().filter_map(|entry| {
         let text = std::fs::read_to_string(entry.path().join("stat")).ok()?;
         parse(&text)
     }) {
-        if pid == root {
+        let count = stat.ticks + stat.reaped;
+        if stat.pid == root {
             match own_main {
                 true => found.extend(other_threads(root)),
-                false => found.push((pid, ticks)),
+                false => found.push((root, count)),
             }
         }
-        children.entry(parent).or_default().push((pid, ticks));
+        children
+            .entry(stat.parent)
+            .or_default()
+            .push((stat.pid, count));
     }
     let mut parents = vec![root];
     while let Some(parent) = parents.pop() {
-        for &(pid, ticks) in children.get(&parent).into_iter().flatten() {
+        for &(pid, count) in children.get(&parent).into_iter().flatten() {
             parents.push(pid);
-            found.push((pid, ticks));
+            found.push((pid, count));
         }
     }
     found.sort_unstable();
@@ -133,8 +141,7 @@ fn other_threads(pid: i32) -> Vec<(i32, u64)> {
                 return None;
             }
             let text = std::fs::read_to_string(entry.path().join("stat")).ok()?;
-            let (_, _, ticks) = parse(&text)?;
-            Some((tid, ticks))
+            Some((tid, parse(&text)?.ticks))
         })
         .collect()
 }
@@ -147,7 +154,7 @@ pub(crate) fn thread(pid: i32, tid: i32) -> Vec<(i32, u64)> {
     }
     let text = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/stat")).ok();
     text.and_then(|text| parse(&text))
-        .map(|(tid, _, ticks)| vec![(tid, ticks)])
+        .map(|stat| vec![(stat.pid, stat.ticks)])
         .unwrap_or_default()
 }
 
@@ -166,9 +173,19 @@ pub(crate) fn this_thread() -> i32 {
     0
 }
 
-/// The pid, the parent and the processor ticks (user plus system) of a `stat`
-/// line.
-fn parse(text: &str) -> Option<(i32, i32, u64)> {
+/// What is read of a `stat` line.
+struct Stat {
+    pid: i32,
+    parent: i32,
+    /// The processor ticks used, user plus system.
+    ticks: u64,
+    /// The page faults of the children it has waited for (`cminflt`). Every
+    /// process that ran has some, where its ticks are often 0. The kernel gives
+    /// each thread its whole process's count, so it says nothing of one thread.
+    reaped: u64,
+}
+
+fn parse(text: &str) -> Option<Stat> {
     let (head, rest) = text.rsplit_once(')')?;
     let pid = head.split_once(' ')?.0.parse().ok()?;
     // The fields after the name, counted from the state (field 3 of the line).
@@ -176,12 +193,42 @@ fn parse(text: &str) -> Option<(i32, i32, u64)> {
     let parent = fields.get(1)?.parse().ok()?;
     let user: u64 = fields.get(11)?.parse().ok()?;
     let system: u64 = fields.get(12)?.parse().ok()?;
-    Some((pid, parent, user + system))
+    Some(Stat {
+        pid,
+        parent,
+        ticks: user + system,
+        reaped: fields.get(8)?.parse().ok()?,
+    })
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
     use super::tree;
+
+    #[test]
+    fn a_child_that_came_and_went_between_two_readings_is_progress() {
+        let mut shell = crate::testing::command("sh")
+            .args(["-c", "echo up; read go; sleep 0; echo done; read end"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let root = shell.id() as i32;
+        let mut said = BufReader::new(shell.stdout.take().unwrap()).lines();
+        assert_eq!(said.next().unwrap().unwrap(), "up");
+        let before = tree(root, false);
+        shell.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+        assert_eq!(said.next().unwrap().unwrap(), "done");
+        let after = tree(root, false);
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        // Neither reading saw the child.
+        assert_eq!((before.len(), after.len()), (1, 1));
+        assert_ne!(before, after);
+    }
 
     #[test]
     fn a_watchers_own_main_thread_is_left_out_of_what_counts_as_progress() {

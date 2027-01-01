@@ -334,7 +334,7 @@ impl Rehearsal {
                 &mut patience,
                 stop,
                 worker.load(Ordering::SeqCst),
-                "before its first step",
+                "while the start was prepared",
             ) {
                 break Err(failure);
             }
