@@ -441,11 +441,11 @@ Its role launch still checks the caller's Fiber home, so it passes only in an ac
 It needs a role account that `deploy/INSTALL.md`, "A role's Fiber", has set up, which needs the owner's yes.
 Then yard's role runs these as that account, from the root of a checkout of the commit to try, with no `reviewer.context` set yet.
 A role session has no job key, so `yard slot run` refuses it here; the build goes to a helper job (harness.md, "A role's helper jobs"), and the check runs in the role's own account with `--program-dir`, which builds nothing.
-A helper builds from a checkout of the base branch, not from this trial, so the Rust edit goes in its prompt.
+A helper builds the base branch's head, not this trial, so the Rust edit goes in its prompt, and the steps stop before the check unless that head is the trial's commit.
 UNVERIFIED: the helper's output transfer, as the steps below read it, has not yet been run from a role session (`--output` is in adapters.md, "Bounded helper output transfer").
 
 ```sh
-trial="$(mktemp -d)" && git archive HEAD | tar -x -C "$trial" && cd "$trial/yard"
+commit="$(git rev-parse HEAD)" && trial="$(mktemp -d)" && git archive "$commit" | tar -x -C "$trial" && cd "$trial/yard"
 sed -i -e 's/^CAN_RUN_A_ROLE = .*/CAN_RUN_A_ROLE = ("claude", "grok", "fiber")/' \
   -e '/^    "fiber": {"reviewer"/s/"reviewer": False/"reviewer": True/' eval/role_check.py
 fiber="$HOME/.local/bin/fiber"
@@ -456,12 +456,15 @@ cat > "$trial/helper-prompt.md" <<'EOF'
 In your checkout of the base branch, from yard/, run `sed -i '/Driver::Fiber => RoleCapabilities/,/}/s/reviewer: false/reviewer: true/' harness/src/lib.rs`; it changes the Fiber block's `reviewer` to true and nothing else.
 From yard/, build `yard` and `yardd` in release mode with `yard slot run -- cargo build --release`, then strip each binary.
 Gzip each to `yard.gz` and `yardd.gz`, split each gzip into parts small enough for the output limits this job was given, and base64 each part into a file in YARD_OUTPUT_DIR named `<bin>.<nn>.b64`.
-Write `parts.txt` there too: one line per part, `<bin> <part file>`, in order. Write nothing else there. Your final text is the list of parts.
+Write `parts.txt` there too: one line per part, `<bin> <part file>`, in order.
+Write `commit.txt` there too, holding the output of `git rev-parse HEAD` in your checkout.
+Write nothing else there. Your final text is the list of parts.
 EOF
 job="$(yard job run --model <MODEL> --prompt-file "$trial/helper-prompt.md" --slot --output)"
 yard job wait "$job"
 
-# 1. Fetch the parts and rebuild each binary in the program folder.
+# 1. Stop unless the helper built the trial's commit; otherwise fetch the parts and rebuild each binary in the program folder.
+test "$(yard job output "$job" --file commit.txt)" = "$commit" || { echo "the helper built another commit; the check does not run" >&2; exit 1; }
 yard job output "$job" --file parts.txt > "$programs/parts.txt"
 rm -f "$programs/yard.gz" "$programs/yardd.gz"
 while read -r bin part; do yard job output "$job" --file "$part" | base64 -d >> "$programs/$bin.gz"; done < "$programs/parts.txt"
