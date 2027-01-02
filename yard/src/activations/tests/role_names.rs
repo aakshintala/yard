@@ -53,6 +53,12 @@ fn role_briefs_show_current_access_without_guessing() {
         )),
         "{text}"
     );
+    let subject = h.row(id).subject;
+    let preview = super::standup::yard(
+        &h,
+        &["activation", "brief", "--role", ROLE, "--subject", &subject],
+    );
+    assert!(preview.text.contains(&format!("Preflight: authenticated gh repos: {repo}; workflows: not granted; table discovery: `yard query --schema`.")), "{}", preview.text);
 
     h.config.repos.clear();
     h.config.repos.insert(other.clone(), settings);

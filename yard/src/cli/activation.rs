@@ -638,7 +638,7 @@ pub(super) fn activation_command(
             crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
         }
         .map_err(CliError::Usage)?;
-        crate::activations::add_preflight(config, role, &mut brief);
+        crate::activations::add_preflight(config, role, subject.kind, false, &mut brief);
         let text = brief.text();
         let value = json!({
             "brief": text,
@@ -707,7 +707,7 @@ pub(super) fn activation_command(
         crate::activations::shared_layout(config, role, &charter, &mut brief)
             .map_err(CliError::Usage)?;
     }
-    crate::activations::add_preflight(config, role, &mut brief);
+    crate::activations::add_preflight(config, role, subject.kind, is_standup, &mut brief);
     // The owner's posts as a session is given them, after yard's text.
     let brief = crate::brief::with_thread_skills(store, subject, brief)
         .map_err(|error| CliError::Usage(error.to_string()))?;

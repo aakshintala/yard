@@ -118,24 +118,38 @@ fn brief_with_pack(
             Ok(brief)
         }
     }?;
-    add_preflight(config, name, &mut brief);
+    add_preflight(config, name, subject.kind, turn, &mut brief);
     Ok(brief)
 }
 
 /// Add live role access after the cached fixed frame, never to a job brief.
-pub(crate) fn add_preflight(config: &Config, name: &str, brief: &mut crate::brief::Brief) {
+pub(crate) fn add_preflight(
+    config: &Config,
+    name: &str,
+    kind: SubjectKind,
+    turn: bool,
+    brief: &mut crate::brief::Brief,
+) {
+    if kind == SubjectKind::Status {
+        return;
+    }
+    let restricted = kind == SubjectKind::Improve || turn;
     let repos: Vec<&str> = config
         .repos
         .keys()
         .filter(|repo| config.role_gh_repo(name, repo))
         .map(String::as_str)
         .collect();
-    let repos = if repos.is_empty() {
+    let repos = if restricted {
+        "none (unavailable in this activation)".to_string()
+    } else if repos.is_empty() {
         "none".to_string()
     } else {
         repos.join(", ")
     };
-    let workflows = if config
+    let workflows = if restricted {
+        "unavailable in this activation"
+    } else if config
         .grants(name)
         .is_some_and(|grants| grants.contains(&crate::config::Grant::Workflows))
     {
