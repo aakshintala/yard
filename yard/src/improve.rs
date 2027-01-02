@@ -286,6 +286,9 @@ pub(crate) fn refusal(store: &Store, role: &str, command: &Command, stdin: &str)
                 | ActivationCommand::Restore
                 | ActivationCommand::Restored { .. },
         } => true,
+        // A finder question, or a read of the recorded uses, as `yard query`
+        // is a read. Recording a use is a write, so it stays refused.
+        Command::Find(args) if args.asks() || args.only_reads() => true,
         Command::Miss(MissArgs { post, .. }) => {
             return match store.post(*post) {
                 Ok(post) if post.sender == role => None,

@@ -64,7 +64,7 @@ impl FindArgs {
 
     /// Whether this is a question the client answers, before anything is
     /// sent to yardd.
-    pub(super) fn asks(&self) -> bool {
+    pub(crate) fn asks(&self) -> bool {
         !self.uses && !self.may && self.record.is_none()
     }
 }
