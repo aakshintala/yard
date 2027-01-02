@@ -1611,15 +1611,16 @@ impl Server {
             }
             let by = new.by.as_deref().unwrap_or(crate::store::UNKNOWN_FILER);
             store.set_host_mark(id, Some(host), by)?;
-            Ok::<_, CliError>(store.ticket(id)?)
+            Ok::<_, CliError>((store.ticket(id)?, made.notes))
         })?;
+        let (ticket, notes) = ticket;
         let (value, text) = crate::cli::filed_output(store, &ticket)?;
         Ok(Output {
             value,
             text,
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes,
         })
     }
 

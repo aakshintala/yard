@@ -282,6 +282,7 @@ fn reads_work_and_writes_wait_until_the_deploy_is_kept() {
         "one",
         "--summary",
         "Adds one.",
+        "--as-is",
         "--body-file",
         "-",
     ];

@@ -39,9 +39,13 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
         "S",
         "--title",
         "T",
+        "--as-is",
     ];
     let write = |world: &World, token: &str| ask_as(world, &new, own() + 3, Some(token));
     let as_role = |world: &World, args: &[&str]| ask_as(world, args, role_uid(), Some(&role));
+    let error = refusal(ask_as(&world, &new[..new.len() - 1], own() + 3, Some(&old)));
+    assert!(error.contains("--as-is"), "{error}");
+    assert_eq!(world.store.list_tickets().unwrap().len(), 1);
     assert!(matches!(write(&world, &old), Response::Ok(_)));
 
     let stopped = as_role(&world, &["lane", "stop", "t-1", "--why", "misbehaving"]);
@@ -209,6 +213,7 @@ fn a_stopped_lanes_token_is_refused_under_off_and_warn() {
             "S",
             "--title",
             "T",
+            "--as-is",
         ];
         let write = || ask_as(&world, &new, own() + 3, Some(&lane));
         assert!(matches!(write(), Response::Ok(_)), "{mode}");
@@ -247,6 +252,7 @@ fn a_lane_token_is_listed_with_its_ticket_and_dies_at_ticket_close() {
         "S",
         "--title",
         "T",
+        "--as-is",
     ];
     assert!(matches!(
         ask_as(&world, &new, own() + 3, Some(&lane)),

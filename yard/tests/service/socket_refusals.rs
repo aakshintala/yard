@@ -723,6 +723,7 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
         "S",
         "--title",
         "T",
+        "--as-is",
     ];
     for kind in ["bug", "task", "sweep"] {
         let args: Vec<&str> = new.iter().copied().chain(["--kind", kind]).collect();
@@ -756,6 +757,7 @@ fn a_ticket_is_filed_by_its_caller_and_never_by_yardd() {
         "S",
         "--title",
         "T",
+        "--as-is",
     ];
     let with = |by: &str| -> Vec<String> {
         new.iter()

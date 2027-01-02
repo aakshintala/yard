@@ -154,6 +154,7 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
         "Widget",
         "--body-file",
         body.to_str().unwrap(),
+        "--as-is",
     ];
     let made = run_cli(&cli(path, &new)).unwrap();
     assert_eq!(made.value["body"], "Make the widget.");

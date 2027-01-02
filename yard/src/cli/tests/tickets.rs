@@ -466,6 +466,7 @@ fn a_ticket_takes_a_tier_at_creation_and_a_role_changes_it_on_the_record() {
         "S",
         "--title",
         "Typo",
+        "--as-is",
         "--tier",
         "small",
     ]);
@@ -533,6 +534,7 @@ fn a_role_sets_a_priority_on_the_record_and_show_and_ready_print_it() {
             "S",
             "--title",
             title,
+            "--as-is",
         ];
         args.extend(more);
         world.yard(&args)
@@ -664,6 +666,7 @@ fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
             "S",
             "--title",
             "fix",
+            "--as-is",
         ];
         args.extend(more);
         world.yard(&args)
@@ -1008,6 +1011,7 @@ fn ticket_new_names_a_milestone_or_says_it_has_none() {
                 "S",
                 "--title",
                 "B",
+                "--as-is",
             ][..],
             more,
         ]
@@ -1364,6 +1368,7 @@ fn a_body_of_dash_is_read_from_stdin() {
         "T",
         "--body-file",
         "-",
+        "--as-is",
     ];
     let ticket = world.yard_with_stdin(&new, "From stdin.\n").unwrap();
     assert_eq!(ticket.value["body"], "From stdin.\n");
@@ -1399,6 +1404,7 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
         "S",
         "--title",
         "Unfiled",
+        "--as-is",
     ];
     let cli = Cli::try_parse_from(args).unwrap();
     let Command::Ticket {
@@ -1472,7 +1478,15 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
 #[test]
 fn ticket_new_needs_a_summary_and_edit_changes_it_and_the_visible_mark() {
     let world = World::new("summary");
-    let bare = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let bare = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--as-is",
+    ];
     let full = ["yard", "--config", "unused.toml"].iter().chain(&bare);
     let error = Cli::try_parse_from(full).unwrap_err().to_string();
     assert!(error.contains("--summary"), "{error}");
@@ -3791,8 +3805,7 @@ fn a_split_slice_keeps_its_own_problem_apart_from_the_parents() {
     );
 }
 
-/// The filer is warned about a body's two opening parts and the ticket is
-/// filed each time; a ticket yardd filed from a failure is not warned.
+/// A filer can override opening warnings; editing still only warns.
 #[test]
 fn ticket_new_and_edit_warn_about_the_opening_parts() {
     let world = World::new("opening-warnings");
@@ -3813,22 +3826,60 @@ fn ticket_new_and_edit_warn_about_the_opening_parts() {
     ];
     let path = world.dir.join("body.md");
     let file = path.to_str().unwrap().to_string();
+    let faulty = "## Problem\n\nSee src/cli.rs.\n";
+    std::fs::write(&path, faulty).unwrap();
+    let args = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "t",
+        "--summary",
+        "s",
+        "--body-file",
+        &file,
+    ];
+    let error = world.yard(&args).unwrap_err().to_string();
+    assert!(
+        error.contains("`## Problem` holds code (src/cli.rs)"),
+        "{error}"
+    );
+    assert!(error.contains("`## After this` is missing"), "{error}");
+    assert!(error.contains("--as-is"), "{error}");
+    assert!(
+        world
+            .store
+            .list_tickets_where(&[], None)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(world.code_host.issue(IssueNumber(1)).is_none());
+    let mut overridden = args.to_vec();
+    overridden.push("--as-is");
+    let filed = world.yard(&overridden).unwrap();
+    assert_eq!(filed.notes.len(), 2, "{:?}", filed.notes);
+    let id: TicketId = filed.value["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(world.store.ticket(id).unwrap().body, faulty);
+
     for (body, warned) in cases {
         std::fs::write(&path, body).unwrap();
-        let out = world
-            .yard(&[
-                "ticket",
-                "new",
-                "--repo",
-                "example/widgets",
-                "--title",
-                "t",
-                "--summary",
-                "s",
-                "--body-file",
-                &file,
-            ])
-            .unwrap();
+        let mut args = vec![
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "t",
+            "--summary",
+            "s",
+            "--body-file",
+            &file,
+        ];
+        if warned.is_some() {
+            args.push("--as-is");
+        }
+        let out = world.yard(&args).unwrap();
         let id: TicketId = out.value["id"].as_str().unwrap().parse().unwrap();
         assert_eq!(world.store.ticket(id).unwrap().body, body);
         let edit = world

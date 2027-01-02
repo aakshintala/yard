@@ -748,6 +748,10 @@ pub struct NewArgs {
     /// A file holding the body, or `-` for stdin. No file means no body.
     #[arg(long)]
     pub(crate) body_file: Option<PathBuf>,
+    /// File even when the opening parts have warnings.
+    #[arg(long)]
+    #[serde(default)]
+    pub(crate) as_is: bool,
     /// task, bug or sweep.
     #[arg(long, default_value = "task", value_parser = parse_kind)]
     pub(crate) kind: TicketKind,
