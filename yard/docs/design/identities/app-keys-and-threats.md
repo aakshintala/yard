@@ -82,6 +82,9 @@ The review-trust and enforcement guards continue to cover in-process lane jobs, 
   Every write to GitHub through git, the push of a commit and the deletion of a branch, is made from a bare repository per repo that the worker owns and no job's user can write: the commit to push crosses from the worktree as a bundle file (`git bundle create`, run in the worktree with no write token), the worker fetches it from the bundle into its own repository, and pushes by refspec from there with its own token.
   A bundle is data: fetching from one runs nothing of the lane's.
   A bundle that holds a ref other than the expected commit is refused.
+  For a push, the worker checks the commit's object format against its bare repository.
+  If they differ, it fetches the remote into a new bare repository in that format before switching, and leaves the previous repository on disk for recovery.
+  It refuses the switch if the previous repository has refs or linked worktrees, so a format repair cannot hide locally held work.
   This binds from migration step 5; before it, jobs and `yardd` share a user and a job can already read the store.
   Turning off hooks and `fsmonitor` with `-c` on each command is not enough, since the list of settings that run a program is long and grows with git.
 - The reviewer key never leaves `yardd` and has no command.

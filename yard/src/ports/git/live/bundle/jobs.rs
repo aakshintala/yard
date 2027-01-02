@@ -19,7 +19,6 @@ impl LiveGit {
         }
         let relative = repo_path(repo)?;
         let _bare = self.lock_clone(&relative)?;
-        let bare = self.bare_repo(repo)?;
         let (pushed, data) = source()?;
         let Some(head) = &pushed.head else {
             if pushed.branch.is_some() || data.is_some() {
@@ -35,6 +34,7 @@ impl LiveGit {
                 "edit job {job} must push only {branch} at a commit"
             )));
         }
+        let bare = self.bare_repo_for_commit(repo, &head.0)?;
         let reference = format!("refs/heads/{branch}");
         let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
         self.fetch_bare(&bare, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
