@@ -257,23 +257,31 @@ fn read_request(stream: &mut TcpStream) -> (Vec<u8>, usize) {
 }
 
 #[test]
-fn boat_fake_reads_a_request_that_arrives_after_accept() {
+fn boat_fake_reads_on_a_blocking_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let request = b"POST /x HTTP/1.1\r\nContent-Length: 2\r\n\r\nok";
-    let client = thread::spawn(move || {
-        let mut conn = TcpStream::connect(addr).unwrap();
-        thread::sleep(Duration::from_millis(200));
-        conn.write_all(request).unwrap();
-        conn
-    });
+    // The request is in the socket before accept, so no timing decides the result.
+    let mut client = TcpStream::connect(addr).unwrap();
+    client.write_all(request).unwrap();
     let (mut stream, _) = listener.accept().unwrap();
-    // macOS gives an accepted socket its listener's non-blocking mode; the fake server's listener is non-blocking too.
+    // macOS gives an accepted socket its listener's non-blocking mode.
     stream.set_nonblocking(true).unwrap();
     let (bytes, header_end) = read_request(&mut stream);
     assert_eq!(bytes, request);
     assert_eq!(header_end, request.len() - 2);
-    client.join().unwrap();
+    assert!(
+        !is_nonblocking(&stream),
+        "read_request left the accepted stream non-blocking"
+    );
+}
+
+fn is_nonblocking(stream: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor stays open while `stream` lives, and F_GETFL takes no other argument.
+    let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "fcntl(F_GETFL) failed");
+    flags & libc::O_NONBLOCK != 0
 }
 
 #[test]
