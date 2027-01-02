@@ -203,7 +203,9 @@ fn hook(md: Markdown, t: &Tick, k: &Kit, mark: char, keep: bool) -> Markdown {
         InlineDecorations::new().with_inline_box(
             InlineBoxItem::replace(
                 start..at + mark.len_utf8(),
-                InlineBox::new(size + gap, size),
+                // The replacement is an inline box, so the no-break space alone cannot hold it
+                // to the word when the line wraps.
+                InlineBox::new(size + gap, size).keep_with_prev(true),
                 tick,
             )
             .copy_replaced(false)
@@ -383,6 +385,25 @@ mod tests {
             assert_eq!(ink_of(&blue), ink_of(&drawn(&mut rt, "tick-803")));
             compare(&mut rt, name);
         }
+    }
+
+    #[test]
+    fn narrow_thread_tick_stays_with_last_word() {
+        let fake = Arc::new(Fake::console());
+        let post = owner_post(
+            801,
+            0,
+            "A third text that is rather long so that it has to wrap onto more than one line in the channel list to see how it does",
+            false,
+        );
+        fake.serve("/api/topics/800", serde_json::json!({"id": 800, "title": "The rollout", "state": "open", "kind": "note", "to": "design", "members": ["owner", "design"], "posts": [post]}).to_string());
+        let rt = opened(&fake, (320.0, 568.0), 800);
+        let [bx, _, _, _] = rect(&rt, "body-801");
+        let [tx, _, _, _] = rect(&rt, "tick-801");
+        assert!(
+            tx > bx + 10.0,
+            "tick alone at start of line: body x={bx}, tick x={tx}"
+        );
     }
 
     #[test]
