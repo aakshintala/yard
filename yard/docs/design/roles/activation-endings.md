@@ -146,7 +146,7 @@ Whether a note is due is decided before this and does not change.
 - Table `status_preps` (migration `202612251121_status_prep`): `id`, `repo`, `role`, `by` (who the note is for), `at`, and `note`, the `status_notes` row its end queued, NULL until then.
 
 The facts pack.
-`yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts.
+`yardd` assembles it from the store when the brief is built, as the starting point for the activation's read-only investigation.
 Each section is a `###` heading, then one line per item, or "None.".
 A failed round or a repeat has its reasons on lines under its item.
 Every item is listed unless the byte limit below leaves it out:
@@ -175,7 +175,9 @@ Each section says how many it left out.
 What the owner is owed is never cut: when that section and the headings alone pass the limit, the pack goes over it.
 
 When cost is news (t-1589, D-1589-1).
-`yardd` decides, not the role, and the note writes about cost only then, giving the reason from the pack or saying the cause is not known:
+`yardd` decides when a rise in aggregate cost is news, and the note reports such a rise only then; the writer may also report spend its investigation finds bought nothing.
+For either, it investigates the reason and says what it checked if the cause is not known.
+The pack marks a rise as news by these rules:
 
 - Both against the daily average of the 7 days before: the last 24 hours' spend is at least 25% higher, and its spend per merged ticket is at least 25% higher.
   Spend alone would report a busy day; spend per merged ticket alone would report a quiet one.
@@ -188,7 +190,8 @@ When cost is news (t-1589, D-1589-1).
   A rise that shows only once such a job ends is therefore news to the next note.
 
 The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack keeps its own limit, above).
-It carries no lessons, commitments, headlines or factory lines, and of the journal only the lines above, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
+It carries no lessons, commitments, headlines or factory lines, and of the journal only the lines above, to keep a note under $0.50.
+Notes averaged $0.04 from 30 December 2026 to 2 January 2027 on Sonnet 5.6 at low effort, before this investigation was added.
 
 The template (t-3309, the chief's update of 2026-12-30, adopted for every status update).
 One post, its four headings always present in this order, each saying "None."
@@ -201,8 +204,10 @@ Each heading is a bold line, not a `##` title:
 2. **What changed**: the merged tickets grouped in plain words, `visible` ones first, and one line of milestone counts.
 3. **What's going right**: what works or got better, with a before and after figure when the pack gives one that shows the change; otherwise say what works without one.
    A lower or higher merge count is not news by itself: mention the pace of merging only when ready work is waiting to start or finished work is waiting to merge, and say what it waits for.
-4. **What's going wrong**: at most 3 items, each a problem someone should act on, with its cause (or "cause not known"), what it cost, and who is fixing it and whether that fix is live.
-   A change in a figure alone is not a problem.
+4. **What's going wrong**: at most 3 items, each a problem someone should act on, with its investigated cause, what it cost, who is fixing it and whether that fix is live.
+   Before writing an item the writer looks for its cause; when the cause is not known it says what it checked, and ordinary movements in figures are left out.
+   The writer names the ticket fixing the problem, says a ticket is needed if nobody is fixing it, or explains why none is needed.
+   It also looks once for a problem absent from the pack: work waiting too long, a repeated failure or spend that bought nothing.
 5. **What I'm doing next**: the role's actions, each with when its result will show, or "timing not known" when the pack gives no date for it (the pack gives a running ticket's step and elapsed time, not a date, so no date is guessed); running tickets only where they matter.
 6. **From you**: the owner's items, at most 3, each saying what, why it matters, what happens if the owner waits, and the one action.
    The status note has it; the stand-up summary does not, since it asks nothing.
@@ -226,7 +231,8 @@ The channel name and scope are limited to 140 bytes.
 
 How it ends.
 A clean exit ends `settled`, posted or not, since a note with nothing to say is a settled end; any other exit ends `failed`, and the usual restart and "second in a row" alert follow.
-A status activation's token may only read and post that one root (`yard post --to owner --kind post --work <repo-name>-status`); every other write is refused, naming this section.
+A status activation's token may read with `yard query`, `yard ticket show`, `yard job log`, `yard read`, `yard stats` and `yard events`, and post that one root (`yard post --to owner --kind post --work <repo-name>-status`); every other write is refused, naming this section.
+It may read the repo with its harness's tools; it cannot file a ticket itself, so it names a needed ticket when no one is fixing the problem.
 
 ### An activation delegates
 

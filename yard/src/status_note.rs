@@ -1,14 +1,14 @@
 //! A `status` activation's brief and what its token may run
 //! (`docs/design/roles.md`, section 3, "The status note"; t-1181):
 //! `briefs/status.md` filled for the repo, the authority file, the charter,
-//! then the facts pack `yardd` assembled, so the run needs no tool call to
-//! find a fact.
+//! then the facts pack `yardd` assembled as the starting point for the run's
+//! read-only investigation.
 //!
 //! Edit it for: the brief's parts and budgets, and the commands a status
 //! activation may run. What the pack holds is `store/status_notes.rs`'s.
 
 use crate::brief::{Brief, Part, whole};
-use crate::cli::{ActivationCommand, Command, PostArgs};
+use crate::cli::{ActivationCommand, Command, JobCommand, PostArgs, TicketCommand};
 use crate::config::Role;
 use crate::store::{OWNER, PostKind, StatusNote, Store, status_slug};
 
@@ -101,6 +101,14 @@ pub(crate) fn refusal(store: &Store, id: i64, command: &Command) -> Option<Strin
     match command {
         Command::Events(_)
         | Command::Read(_)
+        | Command::Query(_)
+        | Command::Ticket {
+            command: TicketCommand::Show(_),
+        }
+        | Command::Job {
+            command: JobCommand::Log { .. },
+        }
+        | Command::Stats { .. }
         | Command::Activation {
             command:
                 ActivationCommand::Show { .. }

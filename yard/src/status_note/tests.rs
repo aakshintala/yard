@@ -71,6 +71,12 @@ fn a_status_activation_reads_and_posts_only_its_note() {
     let (store, id) = noted();
     for allowed in [
         "read --for flywheel",
+        "query --schema",
+        "query SELECT",
+        "ticket show t-1",
+        "job log 1",
+        "stats speed",
+        "stats pipeline",
         "activation restore",
         "post --from flywheel --to owner --kind post --work widgets-status --text x",
     ] {
@@ -84,6 +90,7 @@ fn a_status_activation_reads_and_posts_only_its_note() {
         "status --note example/widgets",
         "unpark t-1",
         "ticket new --repo example/widgets --title x --summary x",
+        "job stop t-1 --why x",
     ] {
         assert!(
             refusal(&store, id, &command(refused)).is_some(),
