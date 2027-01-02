@@ -6,44 +6,6 @@ use std::time::Instant;
 use rune::ScrollPos;
 use serde_json::{Value, json};
 
-#[cfg(target_os = "ios")]
-use crate::platform::page_refresh::Request;
-#[cfg(all(test, not(target_os = "ios")))]
-struct Request;
-#[cfg(all(test, not(target_os = "ios")))]
-impl Request {
-    fn start() -> Option<Self> {
-        Some(Self)
-    }
-}
-
-// The request is attempted once, before the first scroll step, and is never remade.
-#[cfg(any(target_os = "ios", test))]
-#[derive(Default)]
-struct Steady {
-    attempted: bool,
-    held_throughout: bool,
-    request: Option<Request>,
-}
-
-#[cfg(any(target_os = "ios", test))]
-impl Steady {
-    fn begin(&mut self, start: impl FnOnce() -> Option<Request>) {
-        if !self.attempted {
-            self.attempted = true;
-            self.request = start();
-            self.held_throughout = self.request.is_some();
-        }
-    }
-
-    fn stop(&mut self, disturbed: bool) {
-        self.request = None;
-        if disturbed {
-            self.held_throughout = false;
-        }
-    }
-}
-
 pub(super) struct Measure {
     start: Instant,
     scrolling: bool,
@@ -63,8 +25,6 @@ pub(super) struct Measure {
     cpu_scroll: CpuScroll,
     #[cfg(any(target_os = "ios", test))]
     trace_scroll: TraceScroll,
-    #[cfg(any(target_os = "ios", test))]
-    steady: Steady,
     pub target: Option<f32>,
 }
 
@@ -92,8 +52,6 @@ impl Measure {
             cpu_scroll: CpuScroll::default(),
             #[cfg(any(target_os = "ios", test))]
             trace_scroll: TraceScroll::default(),
-            #[cfg(any(target_os = "ios", test))]
-            steady: Steady::default(),
             target: None,
         }
     }
@@ -234,7 +192,6 @@ impl Measure {
                 .is_none_or(|target| (offset - target).abs() > 0.5)
             {
                 self.disturbed = true;
-                self.steady.stop(true);
             } else if let Some(previous_ms) = self.previous_ms {
                 self.intervals
                     .push(json!({"ms": ms - previous_ms, "offset": offset}));
@@ -245,13 +202,8 @@ impl Measure {
         if offset >= pos.max[1] - 0.5 && !self.intervals.is_empty() {
             self.done = true;
             self.target = None;
-            self.steady.stop(self.disturbed);
             return vec![json!({"event": "scroll", "intervals": self.intervals,
-                "disturbed": self.disturbed, "signal": "ui_frame_poll",
-                "steady_120hz_held": self.steady.held_throughout})];
-        }
-        if !self.disturbed {
-            self.steady.begin(Request::start);
+                "disturbed": self.disturbed, "signal": "ui_frame_poll"})];
         }
         self.target = Some((offset + 40.0).min(pos.max[1]));
         Vec::new()
@@ -357,60 +309,6 @@ impl CpuScroll {
 mod tests {
     use super::*;
 
-    // Linux cannot compile the iOS-only module. These commas prevent objc2's deprecated
-    // comma-less syntax from breaking the inspection build's warnings-as-errors check on iOS.
-    #[test]
-    fn phone_display_link_messages_use_supported_objc_syntax() {
-        let source = include_str!("../../platform/page_refresh.rs");
-        assert!(source.contains("displayLinkWithTarget: &*target, selector:"));
-        assert!(source.contains("addToRunLoop: &*run_loop, forMode:"));
-    }
-
-    #[cfg(not(target_os = "ios"))]
-    #[test]
-    fn phone_request_lasts_only_for_an_undisturbed_scroll() {
-        for disturbed in [false, true] {
-            let mut m = Measure::new(true);
-            let mut pos = ScrollPos::default();
-            pos.max = [0.0, 80.0];
-            pos.viewport = [300.0, 200.0];
-            m.ready_at(0.0);
-            assert!(m.steady.request.is_none());
-            m.poll_frame_at(1.0, pos);
-            assert!(m.steady.request.is_some());
-            assert_eq!(m.take_target(), Some(40.0));
-            pos.offset[1] = if disturbed { 20.0 } else { 40.0 };
-            m.poll_frame_at(2.0, pos);
-            assert_eq!(m.steady.request.is_some(), !disturbed);
-            m.take_target();
-            pos.offset[1] = if disturbed { 60.0 } else { 80.0 };
-            let mut result = m.poll_frame_at(3.0, pos);
-            if disturbed {
-                assert!(m.steady.request.is_none());
-                m.take_target();
-                pos.offset[1] = 80.0;
-                result = m.poll_frame_at(4.0, pos);
-            }
-            assert!(m.steady.request.is_none());
-            assert_eq!(result[0]["steady_120hz_held"], !disturbed);
-        }
-        let mut unsupported = Measure::new(true);
-        unsupported.steady.begin(|| None);
-        let mut pos = ScrollPos::default();
-        pos.max = [0.0, 80.0];
-        pos.viewport = [300.0, 200.0];
-        unsupported.ready_at(0.0);
-        unsupported.poll_frame_at(1.0, pos);
-        assert_eq!(unsupported.take_target(), Some(40.0));
-        pos.offset[1] = 40.0;
-        unsupported.poll_frame_at(2.0, pos);
-        assert_eq!(unsupported.take_target(), Some(80.0));
-        pos.offset[1] = 80.0;
-        let result = unsupported.poll_frame_at(3.0, pos);
-        assert!(unsupported.steady.request.is_none());
-        assert_eq!(result[0]["steady_120hz_held"], false);
-    }
-
     #[test]
     fn phone_cpu_milestones_report_elapsed_or_unknown_and_view_only_once() {
         let mut m = Measure::new(false);
@@ -486,7 +384,7 @@ mod tests {
         assert_eq!(
             records,
             vec![
-                json!({"event": "scroll", "signal": "ui_frame_poll", "disturbed": true, "steady_120hz_held": false,
+                json!({"event": "scroll", "signal": "ui_frame_poll", "disturbed": true,
                 "intervals": [{"ms": 20.0, "offset": 40.0}, {"ms": 10.0, "offset": 100.0}, {"ms": 10.0, "offset": 140.0}]}),
                 json!({"event": "cpu_scroll", "disturbed": true, "steps": [
                     {"offset": 40.0, "cpu_ms": 3.5}, {"offset": 60.0, "cpu_ms": null},
@@ -577,7 +475,7 @@ mod tests {
         assert_eq!(
             m.poll_frame_with_trace_at(46.0, pos, Some(5_500_000), None),
             vec![
-                json!({"event": "scroll", "signal": "ui_frame_poll", "disturbed": false, "steady_120hz_held": true,
+                json!({"event": "scroll", "signal": "ui_frame_poll", "disturbed": false,
                     "intervals": [{"ms": 20.0, "offset": 40.0}, {"ms": 16.0, "offset": 80.0}]}),
                 json!({"event": "cpu_scroll", "disturbed": false, "steps": [
                     {"offset": 40.0, "cpu_ms": 3.5}, {"offset": 80.0, "cpu_ms": 1.0}
@@ -617,7 +515,7 @@ mod tests {
         assert_eq!(
             result[0],
             json!({"event": "scroll", "signal": "ui_frame_poll",
-            "disturbed": true, "steady_120hz_held": false, "intervals": [{"ms": 20.0, "offset": 40.0},
+            "disturbed": true, "intervals": [{"ms": 20.0, "offset": 40.0},
             {"ms": 10.0, "offset": 100.0}, {"ms": 20.0, "offset": 120.0}]})
         );
         assert!(!m.active());
