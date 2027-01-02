@@ -1091,6 +1091,29 @@ mod tests {
         assert!(error.contains("has refs or worktrees"), "{error}");
         assert_eq!(run(&bare, &["rev-parse", "refs/yard/parked/old"]), old_base);
         run(&bare, &["update-ref", "-d", "refs/yard/parked/old"]);
+        let linked = stand.dir.join("linked");
+        let linked_path = linked.to_str().unwrap();
+        run(
+            &bare,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                linked_path,
+                &old_base,
+            ],
+        );
+        assert_eq!(run(&bare, &["for-each-ref", "--format=%(refname)"]), "");
+        let error = stand.push(&commit, bundle.clone()).unwrap_err().to_string();
+        assert!(error.contains("has refs or worktrees"), "{error}");
+        assert_eq!(
+            run(&bare, &["rev-parse", "--show-object-format=storage"]),
+            "sha1"
+        );
+        assert_eq!(run(&linked, &["rev-parse", "HEAD"]), old_base);
+        assert_eq!(stand.remote_branch(), "");
+        run(&bare, &["worktree", "remove", linked_path]);
         stand.push(&commit, bundle).unwrap();
         assert_eq!(stand.remote_branch(), commit);
     }
