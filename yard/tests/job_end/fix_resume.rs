@@ -16,6 +16,30 @@ use yard::types::TicketId;
 
 use super::world::*;
 
+#[test]
+fn edited_during_questions_runs_questions_again_before_build() {
+    use yard::StoreConfig;
+    let world = World::new("questions-edited");
+    let ticket = world.ticket_of(TicketKind::Task);
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Questions, move |key| {
+        let store = open();
+        let at = store.ticket(ticket).unwrap().revision;
+        store.edit_ticket(ticket, &yard::store::TicketEdit {
+            at: Some(at), title: None, body: Some("The edited ticket"),
+            by: "owner", running: true,
+        }).unwrap();
+        store.end_job_with_form(ticket, Some(key), key, "done", &json!({"questions": [], "estimate": 100}).to_string()).unwrap();
+    });
+    world.no_questions(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- Done."));
+    world.reviews_approve(ticket);
+    let _ = world.run(ticket);
+    assert_eq!(world.store.ticket(ticket).unwrap().revision, 2);
+    assert_eq!(world.started(JobKind::Build), 1, "the build ran on the edited ticket");
+    assert_eq!(world.started(JobKind::Questions), 2, "the edited text must be questioned before build");
+}
+
 /// The harness session each job of `ticket` reported, with its kind.
 fn job_sessions(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
     world
