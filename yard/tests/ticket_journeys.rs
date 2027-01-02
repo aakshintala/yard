@@ -44,6 +44,7 @@ fn file(yard: &Yard) {
             "Build a widget",
             "--summary",
             "The widget is missing",
+            "--as-is",
         ],
     );
 }

@@ -651,7 +651,10 @@ class Run(unittest.TestCase):
         self.assertFalse([c for c in w.calls if c[:2] == ("real", "settings")])
         # Each ticket is filed as a new issue of this run and targets its number.
         self.assertTrue(all(c[3] == "r1" for c in w.kinds("file")))
-        issues = [c[c.index("--github-issue") + 1] for c in w.kinds("inst") if c[2:4] == ("ticket", "new")]
+        # Historical ticket text is replayed unchanged even when its opening warns.
+        filings = [c for c in w.kinds("inst") if c[2:4] == ("ticket", "new")]
+        self.assertTrue(all("--as-is" in c for c in filings))
+        issues = [c[c.index("--github-issue") + 1] for c in filings]
         self.assertEqual(sorted(issues), ["101", "102", "103", "104"])
         log = self.results()
         self.assertEqual(log["commit"], COMMIT)
