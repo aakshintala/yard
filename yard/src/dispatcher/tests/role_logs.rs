@@ -704,6 +704,8 @@ fn a_job_error_does_not_starve_another_job_on_the_same_runner() {
                 }
                 Err(error) => panic!("{error}"),
             };
+            // The listener is non-blocking; an accepted stream may inherit that (macOS), so reads would fail with WouldBlock.
+            stream.set_nonblocking(false).unwrap();
             let mut line = String::new();
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)

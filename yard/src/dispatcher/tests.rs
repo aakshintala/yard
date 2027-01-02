@@ -347,6 +347,8 @@ fn the_tick_stores_a_role_runners_session_log() {
         while !stopping.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // The listener is non-blocking; an accepted stream may inherit that (macOS), so reads would fail with WouldBlock.
+                    stream.set_nonblocking(false).unwrap();
                     called.fetch_add(1, Ordering::SeqCst);
                     let mut line = String::new();
                     BufReader::new(stream.try_clone().unwrap())
