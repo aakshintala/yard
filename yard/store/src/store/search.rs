@@ -1265,6 +1265,13 @@ mod tests {
             rows(&format!("SELECT id FROM tickets WHERE number = 't-{n}'")),
             [[serde_json::json!(n)]]
         );
+        // A result column named `number` is the query's own, as before.
+        assert_eq!(
+            rows(&format!(
+                "SELECT 't-{n}' AS number FROM tickets WHERE number = 't-{n}'"
+            )),
+            [[serde_json::json!(format!("t-{n}"))]]
+        );
     }
 
     #[test]
