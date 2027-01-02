@@ -217,6 +217,8 @@ fn fake_delete_requires_confirmation_and_removes_machine() {
 /// Reads one HTTP request, head and body, from an accepted connection.
 /// Returns the bytes read and where the body starts; 0 when the peer closed before a head arrived.
 fn read_request(stream: &mut TcpStream) -> (Vec<u8>, usize) {
+    // The listener is non-blocking; on macOS the accepted stream inherits that, and the read timeout does not apply.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
