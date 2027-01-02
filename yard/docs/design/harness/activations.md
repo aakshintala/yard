@@ -61,12 +61,13 @@ A role's cache warm-up (roles.md section 6, "Keeping the fixed part cached") is 
 
 ### A status activation's prompt: the facts pack
 
-A `status` activation (roles.md section 3, "The status note"; t-1181) launches like any other, stripped, and its prompt is built so the session needs no tool call to find its facts.
+A `status` activation (roles.md section 3, "The status note"; t-1181) launches like any other, stripped, with the facts pack as the starting point for a read-only investigation.
 Its fixed part, sent as `system.md`, is `briefs/status.md` (the rules and the template, 6,000 bytes at most), the authority file and the charter.
 Its prompt is the repo's facts pack, which `yardd` assembles from the store when the brief is built (`Store::status_facts`): parks owed to the owner, merge holds, parked tickets with their park line, open milestone gates, tickets that parked or failed the same way twice or more in 7 days with their newest reasons, whether the repo's cost is news and, when it is, its figures, every ticket merged since the last settled note with its summary (`visible` ones first), every running ticket with its step, time in it and failed rounds with their reasons, what the role did since the last settled note with its journal lines about the repo's tickets, and one line of counts per milestone (roles.md section 3, "The status note").
 The pack is at most 24,000 bytes; every list item is one line cut to a few hundred bytes, and when the whole would pass the limit entries are left out in the order roles.md gives, each with a count.
 What the owner is owed is never cut, so the pack passes the limit when that alone does.
-No lessons, commitments, headlines or factory lines are added, and of the journal only the role's lines about the repo's tickets: a note is one read and at most one post, so the role's other parts would be paid for and not used.
+No lessons, commitments, headlines or factory lines are added, and of the journal only the role's lines about the repo's tickets: the role investigates with read-only commands and posts at most one note.
 
 The repo's role writes one note per pack, so every pack is a fresh session (roles.md section 10, Sessions): a fixed part shared with the role's other activations is read from the cache, and the pack is the only part written.
-The status activation cost limit is $0.50.
+The status activation cost target is under $0.50; notes averaged $0.04 from 30 December 2026 to 2 January 2027 on Sonnet 5.6 at low effort, before investigation was added.
+It uses the role's normal `activation_max_minutes` (30 minutes by default) and tools; a restricted tools list must allow shell commands and reading the repo for this work.
