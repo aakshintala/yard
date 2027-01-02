@@ -85,10 +85,15 @@ pub(crate) fn adopt_prompt(run: i64, brief: &Brief) -> String {
         .iter()
         .find(|part| part.name == crate::brief::UNSTARTED_PART)
         .map_or("", |part| part.text.as_str());
+    let availability = brief
+        .parts
+        .iter()
+        .find(|part| part.name == "Owner availability")
+        .map_or("", |part| part.text.as_str());
     let standup = brief.parts.last().map_or("", |part| part.text.as_str());
     format!(
         "Your improve run A-{run} has ended and the stand-up has opened. This session goes on \
-         as your turn at it: what you read for the run is not sent again.\n\n{subject}{unstarted}{standup}"
+         as your turn at it: what you read for the run is not sent again.\n\n{subject}{unstarted}{availability}{standup}"
     )
 }
 

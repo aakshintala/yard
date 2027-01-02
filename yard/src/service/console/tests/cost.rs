@@ -314,6 +314,7 @@ impl Fixture {
             | Route::PauseScript
             | Route::Origin
             | Route::Push
+            | Route::OwnerAvailability
             | Route::Pages => route.name().into(),
         }
     }

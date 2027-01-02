@@ -19,6 +19,7 @@ macro_rules! fixture {
 
 // Each read's module is declared here as a plain item, not by the macro below: `cargo fmt`
 // does not follow a module that a macro declares, so its file would escape the format check.
+pub mod availability;
 pub mod direct;
 pub mod inbox;
 pub mod nav;
@@ -49,6 +50,7 @@ macro_rules! reads {
 }
 
 reads! {
+    availability,
     direct,
     inbox,
     nav,

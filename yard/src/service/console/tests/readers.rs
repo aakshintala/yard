@@ -320,10 +320,14 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log(part: usi
         // is its own (a 404 for a path no route has).
         for head in [&cookie, &owner_bearer, &role] {
             let answer = get_as(&world, &host, &path, head);
-            assert!(
-                !["401", "403"].contains(&status(&answer)),
-                "{head}{path}: {answer}"
-            );
+            if path == "/api/owner-availability" && head == &role {
+                assert_eq!(status(&answer), "403", "{head}{path}: {answer}");
+            } else {
+                assert!(
+                    !["401", "403"].contains(&status(&answer)),
+                    "{head}{path}: {answer}"
+                );
+            }
         }
         // A job's token is refused for its scope, not asked to sign in.
         if SESSION_READS.contains(&path.as_str())

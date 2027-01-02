@@ -24,6 +24,7 @@ yard-values = { path = "values" }
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
 libc = "0.2"
+jiff = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 harness = { path = "harness" }

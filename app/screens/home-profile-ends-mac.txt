@@ -1,44 +1,45 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
-home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
-profile-warning "" 16 117 157 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 3 days"
-- "Profile ends in 3 days" 28 119 133 20 bg=#e0e0e0 ink=#806000
-home-list "" 0 141 300 535 bg=#e0e0e0 ink=#202020
-recent "" 0 141 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
-- "Recent" 16 149 251 20 bg=#e0e0e0 ink=#202020
-- "4" 277 153 7 12 bg=#e0e0e0 ink=#806000
-- "Channels" 0 177 300 32 bg=#e0e0e0 ink=#808080
-- "General" 48 217 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 221 5 12 bg=#e0e0e0 ink=#202020
-- "Eval" 48 253 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 257 5 12 bg=#e0e0e0 ink=#202020
-- "Identities" 48 289 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 293 5 12 bg=#e0e0e0 ink=#202020
-- "Fiber cutover" 48 325 236 20 bg=#e0e0e0 ink=#202020
-- "Release notes" 48 361 236 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 48 397 236 20 bg=#e0e0e0 ink=#202020
-- "Direct" 0 425 300 32 bg=#e0e0e0 ink=#808080
-working-coordinator "" 30 479 11 11 bg=#e0e0e0 ink=#008020
-- "Coordinator" 48 466 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 470 5 12 bg=#e0e0e0 ink=#202020
-idle-surveyor "" 30 517 11 11 bg=#e0e0e0 ink=#208040
-- "Surveyor" 48 504 236 20 bg=#e0e0e0 ink=#202020
-working-flywheel "" 30 555 11 11 bg=#e0e0e0 ink=#008020
-- "Flywheel" 48 542 236 20 bg=#e0e0e0 ink=#202020
-stuck-switchyard "" 30 593 11 11 bg=#e0e0e0 ink=#008060
-- "Switchyard" 48 580 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 618 236 20 bg=#e0e0e0 ink=#202020
-- "Yard" 0 647 300 32 bg=#e0e0e0 ink=#808080
-home-tickets "" 0 679 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 687 249 20 bg=#e0e0e0 ink=#202020
-- "11" 275 691 9 12 bg=#e0e0e0 ink=#e0e0e0
-home-pages "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Pages"
-- "Pages" 16 723 268 20 empty
-home-system "" 0 751 300 36 empty label="System"
-- "System" 16 759 268 20 empty
+home-title "Yard" 16 42 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 45 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "Available" 194 44 46 16 bg=#e0e0e0 ink=#808080
+side-search "" 16 77 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 83 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 87 18 12 bg=#e0e0e0 ink=#808080
+profile-warning "" 16 125 157 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 3 days"
+- "Profile ends in 3 days" 28 127 133 20 bg=#e0e0e0 ink=#806000
+home-list "" 0 149 300 527 bg=#e0e0e0 ink=#202020
+recent "" 0 149 300 36 bg=#e0e0e0 ink=#202020 label="Recent, 4"
+- "Recent" 16 157 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 161 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 185 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 225 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 229 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 261 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 265 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 297 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 301 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 333 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 369 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 405 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 433 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 487 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 474 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 478 5 12 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 525 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 512 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 563 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 550 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 601 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 588 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 626 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 655 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 687 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 695 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 699 9 12 bg=#e0e0e0 ink=#e0e0e0
+home-pages "" 0 723 300 36 empty label="Pages"
+- "Pages" 16 731 268 20 empty
+home-system "" 0 759 300 36 empty label="System"
+- "System" 16 767 268 20 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 side-glance "" 49 676 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020

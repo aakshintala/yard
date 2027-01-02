@@ -50,6 +50,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         "nav",
         "needs-you",
         "inbox",
+        "owner-availability",
         "skills",
         "system",
         "topics?general=1&state=any&order=started",
@@ -239,7 +240,10 @@ impl GatedFirst {
 
 impl Fetch for GatedFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if !url.ends_with("/api/system") && !url.ends_with("/api/skills") {
+        if !url.ends_with("/api/system")
+            && !url.ends_with("/api/skills")
+            && !url.ends_with("/api/owner-availability")
+        {
             self.reads.fetch_add(1, Ordering::SeqCst);
         }
         if !url.ends_with("/api/nav") || self.nav_reads.fetch_add(1, Ordering::SeqCst) > 0 {

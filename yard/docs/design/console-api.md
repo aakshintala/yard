@@ -8,6 +8,14 @@ The console is a chat app over the board: channels and Direct conversations in a
 `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content, and shows each state when the address ends in that state's name after a `#`.
 Where a picture and this text disagree, the text decides.
 
+## Owner availability
+
+`GET /api/owner-availability` requires an owner session and returns `available` and `changed_at` (Unix milliseconds or null).
+`POST /api/owner-availability` is an owner-only session write with JSON `{"available":true}` or `{"available":false}`; its reply has `ok`, `available` and `changed_at`.
+The initial state is available with no change time; repeated writes of the same value do not change that time.
+An owner post, reply or answer, including a card answer, records the last-heard time and atomically changes away to available; role posts and reactions do neither.
+Nothing automatically changes the state to away.
+
 What it is for:
 
 - The owner works with every role in one place, by subject and not by role.

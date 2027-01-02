@@ -38,7 +38,7 @@ fn the_improve_run_starts_each_day_and_settles_by_its_report() {
     let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
     assert_eq!(
         prompt,
-        "Your improve report is not written yet: write it with the command your brief \
+        "Owner: available. Away is not approval; anything needing the owner's yes still waits.\n\nYour improve report is not written yet: write it with the command your brief \
          names, or post why you can't."
     );
     // The restart posts its report, and settles.

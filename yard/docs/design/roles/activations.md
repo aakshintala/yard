@@ -1,5 +1,10 @@
 ## 3. Activations
 
+Every role prompt, including a resume or restart, carries a line immediately above its ask stating the owner's availability, its change time if any, and the last time the owner posted or answered if any, in Pacific time.
+The line says away is not approval and anything needing the owner's yes still waits.
+It is outside the fixed part and every size budget; a change starts no activation and is not sent to a running session.
+`yard status` shows the same line read only; lane jobs do not receive it.
+
 A role can run `yard guide` to list the on-demand guides, or `yard guide <topic>` for `question`, `commands`, `decision`, `query`, `lesson`, `channel`, `merge`, `flake` or `release`.
 Each includes guidance and command forms; `question` includes the keep-list procedure and worked cards, and `query` names the tables and the command for their current schema.
 The guides are built into the CLI and need no service.

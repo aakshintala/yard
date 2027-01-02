@@ -3423,6 +3423,7 @@ dependencies = [
  "h2",
  "harness",
  "hpke",
+ "jiff 0.2.46",
  "lazy_static",
  "libc",
  "num-traits",

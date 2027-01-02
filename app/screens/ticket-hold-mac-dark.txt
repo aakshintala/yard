@@ -1,40 +1,41 @@
 home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
-home-title "Yard" 16 40 30 21 bg=#000000 ink=#c0c0c0
-home-health "" 54 44 14 14 bg=#20a060 ink=#000000 label="Yard running"
-side-search "" 16 69 268 32 bg=#202020 ink=#a0a0a0 label="Search"
-- "Search" 28 75 216 20 bg=#202020 ink=#a0a0a0
-- "⌘K" 254 79 18 12 bg=#202020 ink=#808080
-home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
-recent "" 0 109 300 36 bg=#000000 ink=#c0c0c0 label="Recent, 4"
-- "Recent" 16 117 251 20 bg=#000000 ink=#c0c0c0
-- "4" 277 121 7 12 bg=#000000 ink=#a06040
-- "Channels" 0 145 300 32 bg=#000000 ink=#808080
-- "General" 48 185 221 20 bg=#000000 ink=#c0c0c0
-- "1" 279 189 5 12 bg=#000000 ink=#c0c0c0
-- "Eval" 48 221 221 20 bg=#000000 ink=#c0c0c0
-- "1" 279 225 5 12 bg=#000000 ink=#c0c0c0
-- "Identities" 48 257 221 20 bg=#000000 ink=#c0c0c0
-- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#c0c0c0
-- "Release notes" 48 329 236 20 bg=#000000 ink=#c0c0c0
-- "Flaky tests" 48 365 236 20 bg=#000000 ink=#c0c0c0
-- "Direct" 0 393 300 32 bg=#000000 ink=#808080
-working-coordinator "" 30 447 11 11 bg=#000000 ink=#20a060
-- "Coordinator" 48 434 221 20 bg=#000000 ink=#c0c0c0
-idle-surveyor "" 30 485 11 11 bg=#000000 ink=#a0a0a0
-- "Surveyor" 48 472 236 20 bg=#000000 ink=#c0c0c0
-working-flywheel "" 30 523 11 11 bg=#000000 ink=#a04060
-- "Flywheel" 48 510 236 20 bg=#000000 ink=#c0c0c0
-stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#a06060
-- "Switchyard" 48 548 236 20 bg=#000000 ink=#c0c0c0
-- "Design" 48 586 236 20 bg=#000000 ink=#c0c0c0
-- "Yard" 0 615 300 32 bg=#000000 ink=#808080
-home-tickets "" 0 647 300 36 bg=#000000 ink=#c0c0c0 label="Tickets"
-- "Tickets" 16 655 249 20 bg=#000000 ink=#c0c0c0
-- "11" 275 659 9 12 bg=#000000 ink=#a0a0a0
-home-pages "" 0 683 300 36 bg=#000000 ink=#c0c0c0 label="Pages"
-- "Pages" 16 691 268 20 bg=#000000 ink=#c0c0c0
-home-system "" 0 719 300 36 bg=#000000 ink=#000000 label="System"
-- "System" 16 727 268 20 empty
+home-title "Yard" 16 42 30 21 bg=#000000 ink=#c0c0c0
+home-health "" 54 45 14 14 bg=#20a060 ink=#000000 label="Yard running"
+- "Available" 194 44 46 16 bg=#000000 ink=#808080
+side-search "" 16 77 268 32 bg=#202020 ink=#a0a0a0 label="Search"
+- "Search" 28 83 216 20 bg=#202020 ink=#a0a0a0
+- "⌘K" 254 87 18 12 bg=#202020 ink=#808080
+home-list "" 0 117 300 559 bg=#000000 ink=#e0e0e0
+recent "" 0 117 300 36 bg=#000000 ink=#c0c0c0 label="Recent, 4"
+- "Recent" 16 125 251 20 bg=#000000 ink=#c0c0c0
+- "4" 277 129 7 12 bg=#000000 ink=#a06040
+- "Channels" 0 153 300 32 bg=#000000 ink=#808080
+- "General" 48 193 221 20 bg=#000000 ink=#c0c0c0
+- "1" 279 197 5 12 bg=#000000 ink=#c0c0c0
+- "Eval" 48 229 221 20 bg=#000000 ink=#c0c0c0
+- "1" 279 233 5 12 bg=#202020 ink=#c0c0c0
+- "Identities" 48 265 221 20 bg=#000000 ink=#c0c0c0
+- "Fiber cutover" 48 301 236 20 bg=#000000 ink=#c0c0c0
+- "Release notes" 48 337 236 20 bg=#000000 ink=#c0c0c0
+- "Flaky tests" 48 373 236 20 bg=#000000 ink=#c0c0c0
+- "Direct" 0 401 300 32 bg=#000000 ink=#808080
+working-coordinator "" 30 455 11 11 bg=#000000 ink=#20a060
+- "Coordinator" 48 442 221 20 bg=#000000 ink=#c0c0c0
+idle-surveyor "" 30 493 11 11 bg=#000000 ink=#a0a0a0
+- "Surveyor" 48 480 236 20 bg=#000000 ink=#c0c0c0
+working-flywheel "" 30 531 11 11 bg=#000000 ink=#a04060
+- "Flywheel" 48 518 236 20 bg=#000000 ink=#c0c0c0
+stuck-switchyard "" 30 569 11 11 bg=#000000 ink=#a06060
+- "Switchyard" 48 556 236 20 bg=#000000 ink=#c0c0c0
+- "Design" 48 594 236 20 bg=#000000 ink=#c0c0c0
+- "Yard" 0 623 300 32 bg=#000000 ink=#808080
+home-tickets "" 0 655 300 36 bg=#000000 ink=#c0c0c0 label="Tickets"
+- "Tickets" 16 663 249 20 bg=#000000 ink=#c0c0c0
+- "11" 275 667 9 12 bg=#000000 ink=#a0a0a0
+home-pages "" 0 691 300 36 bg=#000000 ink=#c0c0c0 label="Pages"
+- "Pages" 16 699 268 20 bg=#000000 ink=#c0c0c0
+home-system "" 0 727 300 36 empty label="System"
+- "System" 16 735 268 20 empty
 side-settings "" 5 676 44 44 bg=#000000 ink=#c0c0c0 label="Settings"
 side-glance "" 49 676 44 44 bg=#000000 ink=#c0c0c0 label="System at a glance"
 main "" 300 28 800 692 bg=#000000 ink=#e0e0e0

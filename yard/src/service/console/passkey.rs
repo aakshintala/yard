@@ -357,7 +357,7 @@ impl Console {
     fn signed_tier(store: &Store, path: &str, _body: &[u8]) -> Result<bool, StoreError> {
         // Notifications (Amendment (9)) change what reaches the owner's
         // devices, like a mute: a session's write.
-        if super::push::routed(path) {
+        if super::push::routed(path) || path == "/api/owner-availability" {
             return Ok(false);
         }
         let id = match Target::of(path) {

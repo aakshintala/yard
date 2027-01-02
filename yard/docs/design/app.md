@@ -13,6 +13,12 @@ The page in the browser takes no new work and is deleted once the app covers it,
 - [app/threads.md](app/threads.md): How a channel draws its list · Thread and post controls · Editing a post · Links in a post · A stand-up · Dialog surfaces · Glyphs and words on buttons
 - [app/platforms.md](app/platforms.md): On the Mac · Theme · Text size · Skills · Tables · Code blocks · Accessibility · Where the code lives · How it is checked · Platforms · Linux desktop · Android and Windows · Budget
 
+## Owner availability
+
+On the right of Home's title row on iPhone and Mac, after a successful read, a labelled switch shows Available or Away; on iPhone it precedes the System and Settings controls.
+The switch has a 44-point target, wraps at large text sizes and sends each change without a dialog.
+A failed write shows an error and keeps the last stored state; Home polls for changes made on another device or by an owner post.
+
 ## Daily speed figures
 
 The app times its own ordinary use on the Mac and the iPhone, sums up each day and sends the finished days to the signed-in console.

@@ -328,7 +328,9 @@ fn an_unsettled_end_resumes_its_session_once_with_one_line_then_alerts() {
     assert_eq!(Some(from.0), h.row(first).handle);
     assert_eq!(
         prompt,
-        format!("{t1}'s park is still open: unpark it, answer it, or post why you can't.")
+        format!(
+            "Owner: available. Away is not approval; anything needing the owner's yes still waits.\n\n{t1}'s park is still open: unpark it, answer it, or post why you can't."
+        )
     );
     let row = h.row(retry);
     assert_eq!(

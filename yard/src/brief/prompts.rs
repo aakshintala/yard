@@ -322,7 +322,7 @@ pub(crate) fn resume_prompt_shown(
     let rendered = part("Subject").to_string() + &brief.owners.texts().join("\n");
     text += &changed_lessons(store, name, role, subject, &rendered, &written)?;
     text += &met_part(store, name, role)?;
-    for part_name in ["The factory now", "The ask"] {
+    for part_name in ["The factory now", "Owner availability", "The ask"] {
         text += part(part_name);
     }
     Ok((text, shown_event, owners))

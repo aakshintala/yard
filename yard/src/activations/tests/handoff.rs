@@ -145,7 +145,7 @@ fn a_timeout_or_failed_end_restarts_by_resuming_its_session_with_one_line() {
         assert_eq!(
             prompt,
             format!(
-                "Your last session stopped ({why}) before {ticket}'s park was unparked or \
+                "Owner: available. Away is not approval; anything needing the owner's yes still waits.\n\nYour last session stopped ({why}) before {ticket}'s park was unparked or \
                  answered; carry on."
             ),
             "{end:?}"
@@ -297,7 +297,7 @@ fn a_timeout_or_failed_ticketless_firing_restarts_by_resuming_its_job() {
         let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
         assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
         assert!(
-            prompt.starts_with("Your last session stopped ("),
+            prompt.starts_with("Owner: available. Away is not approval; anything needing the owner's yes still waits.\n\nYour last session stopped ("),
             "{prompt}"
         );
         assert!(

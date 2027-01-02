@@ -146,6 +146,8 @@ mod migration_checks;
 mod milestones;
 mod overrides;
 mod owner;
+mod owner_availability;
+pub use owner_availability::OwnerAvailability;
 mod owner_rulings;
 #[cfg(test)]
 mod unread_marks_tests;

@@ -299,6 +299,7 @@ fn reread(st: &mut State) {
         needs_landed,
     );
     crate::ui::part(st, origin, inbox::get, unread_landed);
+    super::availability::poll(st);
 }
 
 /// Clear a pull only when every read in its pass has landed or failed.

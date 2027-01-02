@@ -118,6 +118,20 @@ fn brief_with_pack(
             Ok(brief)
         }
     }?;
+    let line = crate::owner_availability::line(store).map_err(|error| error.to_string())?;
+    let at = brief
+        .parts
+        .iter()
+        .position(|part| part.name == "The ask")
+        .unwrap_or_else(|| brief.parts.len().saturating_sub(1));
+    brief.parts.insert(
+        at,
+        crate::brief::Part {
+            name: "Owner availability",
+            budget: line.len() + 2,
+            text: format!("{line}\n\n"),
+        },
+    );
     add_preflight(config, name, subject.kind, turn, &mut brief);
     Ok(brief)
 }

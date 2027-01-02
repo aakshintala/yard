@@ -7,6 +7,7 @@
 
 // The reads. A new read adds one line here.
 pub(crate) mod auth;
+pub(crate) mod availability;
 pub(crate) mod direct;
 pub(crate) mod edits;
 pub(crate) mod files;

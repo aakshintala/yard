@@ -559,6 +559,9 @@ impl Console {
         if path == FILES || path.starts_with(FILES_ONE) {
             return self.files(request, by.as_ref());
         }
+        if path == "/api/owner-availability" {
+            return self.owner_availability(request, by.as_ref());
+        }
         if push::routed(path) {
             return self.push(request, by.as_ref());
         }
@@ -976,6 +979,7 @@ fn routed(path: &str) -> bool {
         || sessions::Route::of(path).is_some()
         || path == PICTURE
         || push::routed(path)
+        || path == "/api/owner-availability"
         || READS.contains(&path)
         || path
             .strip_prefix("/api/actions/")
@@ -1010,6 +1014,7 @@ mod fuel;
 mod get;
 pub(super) mod heavy;
 mod http;
+mod owner_availability;
 pub(super) mod pages;
 mod passkey;
 mod phases;

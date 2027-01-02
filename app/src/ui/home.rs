@@ -23,6 +23,7 @@ use crate::client::topics::Channel;
 use crate::client::works::Change;
 use crate::profile;
 
+mod availability;
 mod capsule;
 mod health;
 mod lists;
@@ -54,6 +55,11 @@ pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row, with
 pub(crate) struct Home {
     pub(crate) origin: String,
     pub(crate) read: Read,
+    availability: Option<bool>,
+    availability_busy: bool,
+    availability_reading: bool,
+    availability_epoch: u64,
+    availability_error: Option<String>,
     /// The attempt of the read started last, until its answer lands.
     reading: Option<u64>,
     /// The frame clock when that read started, to give it up after
@@ -132,6 +138,11 @@ impl Home {
         Home {
             origin,
             read,
+            availability: None,
+            availability_busy: false,
+            availability_reading: false,
+            availability_epoch: 0,
+            availability_error: None,
             reading: None,
             since: 0.0,
             skipped: 0,
@@ -206,7 +217,7 @@ pub(super) fn first_lists_landed(st: &State) -> bool {
 /// Whether every Home read in this pass has landed.
 #[cfg(test)]
 pub(crate) fn settled(st: &State) -> bool {
-    st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
+    st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending || h.availability_reading))
 }
 
 /// The nav Home last read, when it has one.
@@ -432,14 +443,17 @@ fn header(home: &Home, narrow: Option<&Device>, k: &Kit) -> El {
     if home.down || matches!(home.read, Read::Ready(_)) {
         top = top.child(health_dot(health_of(home), k));
     }
+    let mut controls = row()
+        .grow(1.0)
+        .gap(8.0)
+        .center_y()
+        .justify_end()
+        .flex_wrap();
+    if let Some(on) = home.availability {
+        controls = controls.child(availability::control(on, home.availability_busy, k));
+    }
     if let Some(device) = narrow {
-        // The two glyphs stay together at the right, on a line of their own when the largest text
-        // sizes leave no room beside the title.
-        let glyphs = row()
-            .grow(1.0)
-            .gap(8.0)
-            .center_y()
-            .justify_end()
+        controls = controls
             .child(system_panel::control(
                 device.system_panel,
                 system_panel::HOME,
@@ -451,12 +465,31 @@ fn header(home: &Home, narrow: Option<&Device>, k: &Kit) -> El {
                     .build(k)
                     .key("home-settings"),
             );
-        top = top.flex_wrap().child(glyphs);
     }
+    top = top.flex_wrap().child(controls);
     // The gear's 44 point target is taller than the title's line: its padding comes off the top,
     // so the title stays where it was.
-    let pt = if phone { 2.0 } else { 12.0 };
-    col().w_full().px(16.0).pt(pt).pb(8.0).child(top)
+    let pt = if phone || home.availability.is_some() {
+        2.0
+    } else {
+        12.0
+    };
+    let pb = if !phone && home.availability.is_some() {
+        3.0
+    } else {
+        8.0
+    };
+    let mut header = col().w_full().px(16.0).pt(pt).pb(pb).child(top.flex_wrap());
+    if let Some(error) = &home.availability_error {
+        header = header.child(
+            text(error.clone())
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .wrap()
+                .key("availability-error"),
+        );
+    }
+    header
 }
 
 /// Needs you when its read has failed and none has landed: not an empty inbox.

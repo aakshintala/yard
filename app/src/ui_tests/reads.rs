@@ -22,7 +22,11 @@ fn the_lists_are_read_again_every_ten_seconds() {
     let home_reads = || {
         fake.asked()
             .iter()
-            .filter(|url| !url.ends_with("/api/system") && !url.ends_with("/api/skills"))
+            .filter(|url| {
+                !url.ends_with("/api/system")
+                    && !url.ends_with("/api/skills")
+                    && !url.ends_with("/api/owner-availability")
+            })
             .count()
     };
     let before = home_reads();
@@ -44,7 +48,11 @@ fn a_pull_past_the_top_reads_again() {
     let home_reads = || {
         fake.asked()
             .iter()
-            .filter(|url| !url.ends_with("/api/system") && !url.ends_with("/api/skills"))
+            .filter(|url| {
+                !url.ends_with("/api/system")
+                    && !url.ends_with("/api/skills")
+                    && !url.ends_with("/api/owner-availability")
+            })
             .count()
     };
     let before = home_reads();
@@ -280,7 +288,10 @@ impl SlowFirst {
 
 impl Fetch for SlowFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if !url.ends_with("/api/system") && !url.ends_with("/api/skills") {
+        if !url.ends_with("/api/system")
+            && !url.ends_with("/api/skills")
+            && !url.ends_with("/api/owner-availability")
+        {
             self.reads.fetch_add(1, Ordering::SeqCst);
         }
         if url.ends_with("/api/nav") && self.nav_reads.fetch_add(1, Ordering::SeqCst) == 0 {

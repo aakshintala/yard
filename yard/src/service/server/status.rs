@@ -3,6 +3,8 @@
 mod backup;
 mod gh_record;
 mod github;
+#[cfg(test)]
+mod owner_availability_tests;
 use crate::StoreConfig;
 #[cfg(test)]
 mod machine_tests;
@@ -1118,6 +1120,9 @@ pub(crate) fn status(
     let (work_value, work_text) = work_status(config, &store, &parks)?;
     value["work_in_progress"] = work_value;
     text += &work_text;
+    let owner_line = crate::owner_availability::line(&store)?;
+    value["owner_availability"] = json!(owner_line);
+    text += &format!("\n{owner_line}");
     Ok((value, text))
 }
 

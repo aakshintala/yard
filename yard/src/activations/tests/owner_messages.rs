@@ -696,7 +696,7 @@ fn a_one_line_restart_gives_the_owner_message_the_run_did_not_take() {
         assert_eq!(h.jobs.resumed().len(), 1);
         let (text, messages) = resumed(&h);
         assert!(
-            text.starts_with(&format!("P-{root} is not answered yet")),
+            text.starts_with(&format!("Owner: available; last posted or answered 1969-12-31 16:01 PST. Away is not approval; anything needing the owner's yes still waits.\n\nP-{root} is not answered yet")),
             "{text}"
         );
         assert!(!text.contains("## "), "{text}");

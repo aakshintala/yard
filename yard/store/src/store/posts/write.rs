@@ -741,6 +741,14 @@ impl Store {
         self.fire_on_post(&post)?;
         self.outside_handoff(&post)?;
         self.machine_ask_handoff(&post)?;
+        if post.sender == OWNER
+            && matches!(
+                post.kind,
+                PostKind::Post | PostKind::Question | PostKind::Answer
+            )
+        {
+            self.owner_heard(post.at.0)?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }

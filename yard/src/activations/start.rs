@@ -948,6 +948,9 @@ pub(super) fn start(
             // A one-line prompt still carries the met commitments no cleanly
             // ended run was told of (section 2a, D-1475-1).
             let with_met = |line: String| -> Result<String, String> {
+                let availability =
+                    crate::owner_availability::line(store).map_err(|error| error.to_string())?;
+                let line = format!("{availability}\n\n{line}");
                 let met = crate::brief::met_part(store, &row.role, &role)
                     .map_err(|error| error.to_string())?;
                 Ok(match met.is_empty() {

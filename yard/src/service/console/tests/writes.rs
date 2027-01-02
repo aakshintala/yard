@@ -2283,6 +2283,7 @@ pub(super) fn card_question(world: &World, sender: &str, body: &str, card: &Valu
 fn a_press_writes_the_buttons_says_the_changed_fields_and_card_answer() {
     let (world, phone) = enrolled("w-card-press");
     let question = card_question(&world, "surveyor", Q95, &example_card());
+    world.store.set_owner_availability(false).unwrap();
     let path = format!("/api/questions/{question}/answer");
     let body = json!({"source": "go", "values": {
         "day": "2026-12-10", "hosts": ["box"], "note": "the review lane on t-231"}});
@@ -2291,6 +2292,10 @@ fn a_press_writes_the_buttons_says_the_changed_fields_and_card_answer() {
     let answered = topic(&world, question);
     assert!(!answered.open, "the answer closes the question");
     let answer = &answered.replies[0];
+    let availability = world.store.owner_availability().unwrap();
+    assert!(availability.available);
+    assert_eq!(availability.changed_at, Some(answer.at.0));
+    assert_eq!(world.store.owner_last_heard().unwrap(), Some(answer.at.0));
     assert_eq!(
         (
             answer.sender.as_str(),
