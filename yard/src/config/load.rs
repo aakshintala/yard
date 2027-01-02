@@ -652,6 +652,19 @@ impl Config {
         table.cloned().unwrap_or_default()
     }
 
+    /// Whether a role may request the standard GitHub token for this repo.
+    pub(crate) fn role_gh_repo(&self, role: &str, repo: &str) -> bool {
+        self.repos.get(repo).is_some_and(|settings| {
+            self.role(role).chief
+                || settings.role.as_deref() == Some(role)
+                || settings.import.triage.as_deref() == Some(role)
+                || settings
+                    .second_review
+                    .as_ref()
+                    .is_some_and(|second| second.role == role)
+        })
+    }
+
     /// The grants of role `name`: its `may`, less its `may_not`. None for a
     /// name with no `[roles.<name>]` table: no role.
     pub(crate) fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {

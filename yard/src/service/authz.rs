@@ -1042,15 +1042,7 @@ pub(crate) fn authorize(
             ..
         }) => match who {
             Who::Role(role) => {
-                let named = config.repos.get(repo).is_some_and(|settings| {
-                    config.role(role).chief
-                        || settings.role.as_deref() == Some(role)
-                        || settings.import.triage.as_deref() == Some(role)
-                        || settings
-                            .second_review
-                            .as_ref()
-                            .is_some_and(|second| second.role == role)
-                });
+                let named = config.role_gh_repo(role, repo);
                 if !named && !(*read_only && !*workflows && config.repos.contains_key(repo)) {
                     refuse(&format!(
                         "get a GitHub token for {repo}: role is not named for this repo; a \

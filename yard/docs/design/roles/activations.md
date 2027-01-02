@@ -228,6 +228,11 @@ The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert
 
 `yardd` assembles the brief from the store.
 It is the session's first prompt.
+Each ordinary role brief and its preview includes a compact preflight after the cached fixed frame: the canonical configured repos for which the role may request a standard authenticated GitHub token, or none; whether its current grants include `workflows`; and `yard query --schema` for current table discovery.
+Improve and stand-up briefs and previews instead mark GitHub token access and workflows unavailable for that activation, while keeping the query guidance.
+Status briefs and previews omit the preflight because neither command is allowed.
+The repo list follows the same mapping as token authorization, including the chief, import triage and second review, and is rebuilt from current config for each brief.
+This is guidance only: it grants nothing, gives no secret, and does not appear in restricted job briefs.
 Budgets, order within each part and cuts are in section 6.
 
 1. `briefs/activation.md`: how an activation works, which commands it uses, what it posts and does not post, and when to stop.

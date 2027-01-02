@@ -19,6 +19,10 @@ fn repair_brief_does_not_advertise_an_unavailable_full_log() {
     };
     let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
     assert!(
+        !prompt.contains("yard query --schema"),
+        "ticket jobs must not be advised to query the store: {prompt}"
+    );
+    assert!(
         !prompt.contains(missing.to_str().unwrap()),
         "repair brief advertises a full log that cannot be read: {prompt}"
     );

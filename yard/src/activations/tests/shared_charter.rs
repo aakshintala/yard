@@ -184,6 +184,7 @@ fn shared_members_keep_common_rules_in_single_frame_sessions_and_previews() {
     );
     assert!(preview.text.contains("shared test rules"));
     assert!(preview.text.contains("Land tickets."));
+    assert!(preview.text.contains("Preflight: authenticated gh repos: none (unavailable in this activation); workflows: unavailable in this activation; table discovery: `yard query --schema`."), "{}", preview.text);
     let mut h = harness("max_tokens_per_day = 100000000\n");
     let common = h._dir.join("common.md");
     std::fs::write(&common, "shared test rules").unwrap();
@@ -211,6 +212,12 @@ fn shared_members_keep_common_rules_in_single_frame_sessions_and_previews() {
         .unwrap();
     assert!(started.brief.contains("shared test rules"));
     assert!(started.brief.contains("Land tickets."));
+    assert!(!started.brief.contains("Preflight:"), "{}", started.brief);
+    assert!(
+        !started.brief.contains("yard query --schema"),
+        "{}",
+        started.brief
+    );
     let preview = super::standup::yard(
         &h,
         &[
@@ -224,6 +231,12 @@ fn shared_members_keep_common_rules_in_single_frame_sessions_and_previews() {
     );
     assert!(preview.text.contains("shared test rules"));
     assert!(preview.text.contains("Land tickets."));
+    assert!(!preview.text.contains("Preflight:"), "{}", preview.text);
+    assert!(
+        !preview.text.contains("yard query --schema"),
+        "{}",
+        preview.text
+    );
 }
 
 #[test]
@@ -269,6 +282,7 @@ fn shared_rules_reach_improve_and_standup_fake_harness_runs_and_preview() {
         assert!(spec.brief.contains("shared test rules"), "{}", spec.brief);
         assert!(spec.brief.contains("Land tickets."), "{}", spec.brief);
         assert!(!spec.brief.contains("other member rules"), "{}", spec.brief);
+        assert!(spec.brief.contains("Preflight: authenticated gh repos: none (unavailable in this activation); workflows: unavailable in this activation; table discovery: `yard query --schema`."), "{}", spec.brief);
     }
     let preview = super::standup::yard(
         &h,
@@ -284,6 +298,7 @@ fn shared_rules_reach_improve_and_standup_fake_harness_runs_and_preview() {
     assert!(preview.text.contains("shared test rules"));
     assert!(preview.text.contains("Land tickets."));
     assert!(!preview.text.contains("other member rules"));
+    assert!(preview.text.contains("Preflight: authenticated gh repos: none (unavailable in this activation); workflows: unavailable in this activation; table discovery: `yard query --schema`."), "{}", preview.text);
     assert!(own.exists());
 }
 

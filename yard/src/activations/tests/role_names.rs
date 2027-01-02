@@ -29,6 +29,105 @@ fn fixed(brief: &str) -> &str {
 }
 
 #[test]
+fn role_briefs_show_current_access_without_guessing() {
+    let mut h = harness("");
+    let repo = h.config.repos.keys().next().unwrap().clone();
+    let other = "example/changed".to_string();
+    let mut settings = h.config.repos.remove(&repo).unwrap();
+    settings.role = None;
+    settings.import.triage = None;
+    settings.second_review = None;
+    h.config.repos.clear();
+    h.config.repos.insert(repo.clone(), settings.clone());
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let text = h.fresh(id).text();
+    assert!(text.contains("Preflight: authenticated gh repos: none; workflows: not granted; table discovery: `yard query --schema`."), "{text}");
+
+    settings.role = Some(ROLE.into());
+    h.config.repos.insert(repo.clone(), settings.clone());
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains(&format!(
+            "Preflight: authenticated gh repos: {repo}; workflows: not granted;"
+        )),
+        "{text}"
+    );
+    let subject = h.row(id).subject;
+    let preview = super::standup::yard(
+        &h,
+        &["activation", "brief", "--role", ROLE, "--subject", &subject],
+    );
+    assert!(preview.text.contains(&format!("Preflight: authenticated gh repos: {repo}; workflows: not granted; table discovery: `yard query --schema`.")), "{}", preview.text);
+
+    h.config.repos.clear();
+    h.config.repos.insert(other.clone(), settings);
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .may
+        .push(crate::config::Grant::Workflows);
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains(&format!(
+            "Preflight: authenticated gh repos: {other}; workflows: granted;"
+        )),
+        "{text}"
+    );
+    assert!(
+        !text.contains(&format!("authenticated gh repos: {repo};")),
+        "{text}"
+    );
+
+    let mut mapped = h.config.repos.remove(&other).unwrap();
+    mapped.role = None;
+    mapped.import.triage = Some(ROLE.into());
+    let mut unrelated = mapped.clone();
+    unrelated.import.triage = None;
+    h.config.repos.insert(other.clone(), mapped.clone());
+    h.config
+        .repos
+        .insert("example/unrelated".into(), unrelated.clone());
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains("authenticated gh repos: example/changed; workflows: granted;"),
+        "triage: {text}"
+    );
+
+    mapped.import.triage = None;
+    mapped.second_review = Some(crate::config::SecondReview {
+        role: ROLE.into(),
+        paths: vec![],
+        check_paths: vec![],
+    });
+    h.config.repos.insert(other.clone(), mapped);
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains("authenticated gh repos: example/changed; workflows: granted;"),
+        "second review: {text}"
+    );
+
+    h.config.repos.insert(other, unrelated);
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .chief = true;
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains(
+            "authenticated gh repos: example/changed, example/unrelated; workflows: granted;"
+        ),
+        "chief: {text}"
+    );
+}
+
+#[test]
 fn a_session_start_brief_carries_the_list_in_its_fixed_part() {
     let h = harness("");
     name_the_role(&h);

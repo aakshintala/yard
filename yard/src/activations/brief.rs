@@ -73,7 +73,7 @@ fn brief_with_pack(
         .iter()
         .map(|(id, name)| (id.as_str(), name.as_str()))
         .collect();
-    match subject.kind {
+    let mut brief = match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
             let preamble = crate::briefs::with_role_names(
@@ -117,7 +117,69 @@ fn brief_with_pack(
             }
             Ok(brief)
         }
+    }?;
+    add_preflight(config, name, subject.kind, turn, &mut brief);
+    Ok(brief)
+}
+
+/// Add live role access after the cached fixed frame, never to a job brief.
+pub(crate) fn add_preflight(
+    config: &Config,
+    name: &str,
+    kind: SubjectKind,
+    turn: bool,
+    brief: &mut crate::brief::Brief,
+) {
+    if kind == SubjectKind::Status {
+        return;
     }
+    let restricted = kind == SubjectKind::Improve || turn;
+    let repos: Vec<&str> = config
+        .repos
+        .keys()
+        .filter(|repo| config.role_gh_repo(name, repo))
+        .map(String::as_str)
+        .collect();
+    let repos = if restricted {
+        "none (unavailable in this activation)".to_string()
+    } else if repos.is_empty() {
+        "none".to_string()
+    } else {
+        repos.join(", ")
+    };
+    let workflows = if restricted {
+        "unavailable in this activation"
+    } else if config
+        .grants(name)
+        .is_some_and(|grants| grants.contains(&crate::config::Grant::Workflows))
+    {
+        "granted"
+    } else {
+        "not granted"
+    };
+    let text = format!(
+        "\nPreflight: authenticated gh repos: {repos}; workflows: {workflows}; table discovery: `yard query --schema`.\n\n"
+    );
+    let mut bytes = 0;
+    let at = brief
+        .parts
+        .iter()
+        .position(|part| {
+            if bytes == brief.stable_bytes {
+                return true;
+            }
+            bytes += part.text.len();
+            false
+        })
+        .unwrap_or(brief.parts.len());
+    brief.parts.insert(
+        at,
+        crate::brief::Part {
+            name: "Preflight",
+            budget: text.len(),
+            text,
+        },
+    );
 }
 
 /// Apply the shared layout to an ordinary activation or its preview.
