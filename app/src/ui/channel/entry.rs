@@ -576,13 +576,19 @@ mod tests {
     #[test]
     fn narrow_channel_tick_stays_with_last_word() {
         let fake = Arc::new(Fake::console());
-        serve_rows(&fake, &[(801, &|row| {
-            row["root_text"] = "A third text that is rather long so that it has to wrap onto more than one line in the channel list to see how it does".into();
-        })]);
+        serve_rows(
+            &fake,
+            &[(801, &|row| {
+                row["root_text"] = "A third text that is rather long so that it has to wrap onto more than one line in the channel list to see how it does".into();
+            })],
+        );
         let rt = opened(&fake, (320.0, 568.0), "channel-eval");
         let body = element(&rt, "body-801").unwrap().rect;
         let tick = element(&rt, "tick-801").unwrap().rect;
-        assert!(tick[0] > body[0] + 10.0, "tick alone at start of line: body {body:?}, tick {tick:?}");
+        assert!(
+            tick[0] > body[0] + 10.0,
+            "tick alone at start of line: body {body:?}, tick {tick:?}"
+        );
     }
 
     fn picked(row: &mut Value) {
