@@ -110,6 +110,16 @@ pub(super) fn post_command(
     };
     // A role says whether a role it names must act or only know (t-1466).
     let roles = config.park_routing().roles;
+    // `all` is no role, so `--ask all` and `--fyi all` name nobody: on a reply
+    // leaving the flag out reaches everyone, and on a root `--to all` does (t-3576).
+    for (flag, names) in [("ask", ask), ("fyi", fyi)] {
+        if names.iter().any(|name| name == "all") {
+            store.discard_uploads(&file_ids[..], from)?;
+            return Err(CliError::Usage(format!(
+                "--{flag} all is refused: leave the flag out on a reply, or use --to all on a root"
+            )));
+        }
+    }
     // A converted answer names its recipient as an answer does (t-3268).
     if *kind == PostKind::Post
         && !plain_reply
@@ -369,7 +379,8 @@ pub(super) fn post_command(
 
 /// The addressee and tags a post's `--to` names come to (console-api.md,
 /// "Recipients"), with the line `--tag` prints while it is deprecated.
-/// On a reply every name is a tag; on an answer the one name, if any, is
+/// On a reply every name is a tag, except `all`, which leaves the reply as
+/// it would be with no `--to` (t-3576); on an answer the one name, if any, is
 /// the addressee; on any other post one name is its addressee, and with
 /// several the first is the addressee for older readers and every one is
 /// a tag, so each is subscribed and the tag rules hold for each. `all`
@@ -402,7 +413,10 @@ pub(super) fn recipients(
         ));
     }
     let (addressee, tags) = match kind {
-        PostKind::Post if reply_to.is_some() => (None, names),
+        PostKind::Post if reply_to.is_some() => (
+            None,
+            names.into_iter().filter(|name| name != "all").collect(),
+        ),
         // On an answer `--to` is the question's writer, whether it came as
         // `--to` or as the deprecated `--tag`.
         PostKind::Answer => match names.as_slice() {

@@ -221,6 +221,9 @@ A role's plain post names a role with `--ask`, never `--to` (Who gets a post).
   With several, `posts.addressee` holds the first, for older readers, and `posts.tags` holds every one, so each is a tag and the rules below hold for each.
   `all` stands alone.
 - On a reply each `--to` or `--ask` name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing.
+  `--to all` on a reply is no tag and no addressee: the reply is stored and sent as the same reply with no `--to` (t-3576).
+  `--to all` with another name is refused on a root and on a reply.
+  `all` is no role, so `--ask all` and `--fyi all` are refused on any post, with the advice to leave the flag out on a reply or to use `--to all` on a root.
   A tag brings someone in, and on a role's reply it also starts the named role: `--ask` only one that must act or answer (Who gets a post).
   A reply to a role's question reaches it unnamed.
 - On an answer `--to` is unchanged: the question's writer, or omitted.

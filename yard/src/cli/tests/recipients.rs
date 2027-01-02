@@ -242,6 +242,92 @@ fn all_stands_alone() {
             .addressee,
         "all"
     );
+    let root = post(
+        &world,
+        &[
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
+        ],
+    )
+    .unwrap()
+    .text;
+    let reply_refused = post(
+        &world,
+        &[
+            "--from",
+            "owner",
+            "--to",
+            "all",
+            "--to",
+            "flywheel",
+            "--kind",
+            "post",
+            "--reply-to",
+            root.as_str(),
+            "--text",
+            "look",
+        ],
+    )
+    .unwrap_err();
+    assert!(
+        reply_refused.to_string().contains("--to all stands alone"),
+        "{reply_refused}"
+    );
+}
+
+#[test]
+fn ask_and_fyi_all_are_refused_with_how_to_name_everyone() {
+    let world = World::new("ask-all");
+    let root = post(
+        &world,
+        &[
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
+        ],
+    )
+    .unwrap()
+    .text;
+    for flag in ["--ask", "--fyi"] {
+        for reply in [None, Some(root.as_str())] {
+            let mut args = vec![
+                "--from", "surveyor", "--kind", "post", flag, "all", "--text", "look",
+            ];
+            if let Some(id) = reply {
+                args.extend(["--reply-to", id]);
+            }
+            let refused = post(&world, &args).unwrap_err().to_string();
+            assert!(
+                refused.contains(&format!("{flag} all is refused")),
+                "{refused}"
+            );
+            assert!(
+                refused.contains("leave the flag out on a reply, or use --to all on a root"),
+                "{refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reply_to_all_matches_an_unnamed_reply() {
+    let world = World::new("reply-all");
+    let root = post(
+        &world,
+        &[
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
+        ],
+    )
+    .unwrap()
+    .text;
+    let reply = |to: &[&str]| {
+        let mut args = vec!["--from", "surveyor", "--kind", "post", "--reply-to", &root];
+        args.extend_from_slice(to);
+        args.extend(["--text", "more"]);
+        post(&world, &args).unwrap()
+    };
+    let unnamed = reply(&[]);
+    let all = reply(&["--to", "all"]);
+    let unnamed = world.store.post(unnamed.text.parse().unwrap()).unwrap();
+    let all = world.store.post(all.text.parse().unwrap()).unwrap();
+    assert_eq!((all.addressee, all.tags), (unnamed.addressee, unnamed.tags));
 }
 
 #[test]
