@@ -504,11 +504,14 @@ A subsequent ten-page run recorded 14 late intervals of 338.
 Its system trace found the main thread waiting in `-[CAMetalLayer nextDrawable]` (`semaphore_timedwait`) for an average 11.5 ms of those intervals, against 5.2 ms of app work; at 760 and 840 points each took 8 ms, and at 880 points the app took 14 ms against 4 ms waiting.
 Ten late intervals between 160 and 840 points coincided with 60 Hz screen frames averaging 16.68 ms, arriving 14 then 19 ms apart, while UIKit repeatedly dropped and remade its frame-rate request; from 960 points this rarely happened.
 The other four were isolated 21 to 23 ms misses at 120 Hz, of unknown cause.
-The hypothesis that repeatedly remaking the request keeps the screen at 60 Hz is unproven.
-
-To test that hypothesis, the iOS inspection-only ten-page scroll holds a single 120 Hz display-link request from its first step until completion or disturbance, without changing the ordinary app or Mac.
-The completed scroll event's `steady_120hz_held` is false if the request could not be made, the screen does not support 120 Hz, or the scroll was disturbed; true means the request was held, not that 120 Hz was achieved.
-The request's effect remains unmeasured until a phone run compares late frames and the 160 to 840 point average with the 14 of 338 and 16.68 ms baseline.
+A phone run of build 39577c49a, with no trace taken, held one steady 120 Hz display-link request from the first scroll step through the ten-page case in both rounds; the screen still dropped to 60 Hz for a stretch early on.
+Round 1 recorded 12 late frames of 338, round 2 recorded 17; the 160 to 840 point averages were 15.47 and 15.75 ms, against 16.68 ms in the recorded run.
+The slowest frames were 27.9 ms at 800 points and 24.1 ms at 1,000, against 23.7 ms at 880 in the recorded run.
+The 14 and 19 ms stretch ran from 280 to 800 points in round 1 and from 240 to 1,000 in round 2, against 160 to 920 in the recorded run: its start moved 2 or 3 frames later, and the frames inside it still alternated between 14 and 19 ms.
+The lower average is therefore not a gain.
+Counted apart from the 338, the first interval was 31.8 ms in round 1 and 10.4 ms in round 2; later single misses were 5 in round 1 and 7 in round 2, mostly 21 to 23 ms.
+The steady request did not stop the early late frames, so the app remaking its request is ruled out as the cause of the 60 Hz stretch.
+What holds the screen at 60 Hz there is unknown, and the cause of the later single misses is unknown too.
 
 The iOS inspection meter records a `trace_scroll` event after a completed scroll, with each reached offset's elapsed milliseconds from source loading and its phone wall-clock Unix time in milliseconds, including the initial offset; repeated polls at the same offset are not anchors.
 A missing wall-clock reading is null, not zero, and the event carries the scroll's disturbance flag.
