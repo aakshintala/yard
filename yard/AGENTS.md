@@ -31,7 +31,7 @@ From the repo root (the directory holding `yard/`), not `yard/`:
 sh yard/scripts/repo-checks.sh leak-scan deploy briefs fixtures hermetic
 ```
 
-Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A change to files in `yard/console/` also runs the one script there that covers it, as `docs/design/pipeline/checks.md` says, not all of `console/check.sh`; a change only to Rust in `yard/src/service/console/` needs only its Rust tests. CI runs the whole `console/check.sh` on every code pull request, and the sandbox refusal of a local listener is named in the handoff and left to CI.
+Run the tests of the modules you touched; tests run in-process against the fakes for GitHub and the job runner. A change to files in `yard/console/` also runs the one script there that covers it, as `docs/design/pipeline/checks.md` says, not all of `console/check.sh`; a change only to Rust in `yard/src/service/console/` needs only its Rust tests. CI runs the whole `console/check.sh` on every code pull request. A refused test counts as left out only under the Unix-socket exception in `docs/design/pipeline/jobs-and-sessions.md`: its only failure is the sandbox refusing a Unix socket and a dry run of the local check lists its suite; any other refused test ends the job `denied`.
 
 After its tests pass, a job that writes code runs these last on its finished work and fixes failures in its own change:
 
