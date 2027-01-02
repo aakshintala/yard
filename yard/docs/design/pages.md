@@ -500,6 +500,16 @@ They then recurred every 160 points from 1,320 to about 2,120, with intervals of
 Median CPU per step was 5.7 ms; at most five of 301 steps exceeded 8.3 ms, and the first step took 15 to 16 ms in two rounds.
 These CPU and interval figures do not name the wait or prove a frame reached the screen.
 
+A subsequent ten-page run recorded 14 late intervals of 338.
+Its system trace found the main thread waiting in `-[CAMetalLayer nextDrawable]` (`semaphore_timedwait`) for an average 11.5 ms of those intervals, against 5.2 ms of app work; at 760 and 840 points each took 8 ms, and at 880 points the app took 14 ms against 4 ms waiting.
+Ten late intervals between 160 and 840 points coincided with 60 Hz screen frames averaging 16.68 ms, arriving 14 then 19 ms apart, while UIKit repeatedly dropped and remade its frame-rate request; from 960 points this rarely happened.
+The other four were isolated 21 to 23 ms misses at 120 Hz, of unknown cause.
+The hypothesis that repeatedly remaking the request keeps the screen at 60 Hz is unproven.
+
+To test that hypothesis, the iOS inspection-only ten-page scroll holds a single 120 Hz display-link request from its first step until completion or disturbance, without changing the ordinary app or Mac.
+The completed scroll event's `steady_120hz_held` is false if the request could not be made, the screen does not support 120 Hz, or the scroll was disturbed; true means the request was held, not that 120 Hz was achieved.
+The request's effect remains unmeasured until a phone run compares late frames and the 160 to 840 point average with the 14 of 338 and 16.68 ms baseline.
+
 The iOS inspection meter records a `trace_scroll` event after a completed scroll, with each reached offset's elapsed milliseconds from source loading and its phone wall-clock Unix time in milliseconds, including the initial offset; repeated polls at the same offset are not anchors.
 A missing wall-clock reading is null, not zero, and the event carries the scroll's disturbance flag.
 To investigate a late interval, capture an Instruments System Trace of the phone while running the ten-page inspection case, retain the raw meter output and trace, align their absolute times after checking phone and trace clock agreement, and inspect the main thread's state and call stacks between the two anchors around the late offset.
