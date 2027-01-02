@@ -28,6 +28,7 @@ use crate::ports::PortError;
 use crate::ports::git::{Git, Worktree, kept_ref, parked_ref};
 use crate::types::{CommitSha, TicketId};
 
+mod format;
 mod jobs;
 
 pub use crate::values::git::Outgoing;
@@ -361,11 +362,11 @@ impl LiveGit {
     ) -> Result<Option<CommitSha>, PortError> {
         let relative = repo_path(repo)?;
         let _bare = self.lock_clone(&relative)?;
-        let bare = self.bare_repo(repo)?;
         let Some((bundled, to)) = source()? else {
             return Ok(None);
         };
         let commit = &bundled.commit.0;
+        let bare = self.bare_repo_for_commit(repo, commit)?;
         // The remote's heads first: the bundle leaves out what the base
         // branch holds, and a push to a branch checks against its head now.
         let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
@@ -1033,17 +1034,63 @@ mod tests {
     #[test]
     fn pushes_bundle_to_sha256_remote_with_existing_sha1_clone() {
         let mut stand = Stand::new("sha256-remote");
+        let bare = stand.dir.join("bare/example/widgets");
+        let old_commit = stand.commits[1].clone();
+        let old_bundle = stand.bundle(&[("refs/yard/bundle/t-1", &old_commit)]);
+        assert!(stand.push(&"a".repeat(64), old_bundle).is_err());
+        assert_eq!(
+            run(&bare, &["rev-parse", "--show-object-format=storage"]),
+            "sha1"
+        );
+        run(&bare, &["fetch", "--quiet", "origin", "main"]);
+        run(&bare, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        run(&bare, &["update-ref", "refs/yard/parked/old", &stand.base]);
+        let old_base = stand.base.clone();
         let remote = stand.dir.join("remote.git");
         fs::remove_dir_all(&remote).unwrap();
         fs::remove_dir_all(&stand.lane).unwrap();
-        run(&stand.dir, &["init", "--quiet", "--bare", "--object-format=sha256", "-b", "main", remote.to_str().unwrap()]);
-        run(&stand.dir, &["init", "--quiet", "--object-format=sha256", "-b", "main", stand.lane.to_str().unwrap()]);
-        run(&stand.lane, &["commit", "--quiet", "--allow-empty", "-m", "base"]);
-        run(&stand.lane, &["push", "--quiet", remote.to_str().unwrap(), "main"]);
+        run(
+            &stand.dir,
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "--object-format=sha256",
+                "-b",
+                "main",
+                remote.to_str().unwrap(),
+            ],
+        );
+        run(
+            &stand.dir,
+            &[
+                "init",
+                "--quiet",
+                "--object-format=sha256",
+                "-b",
+                "main",
+                stand.lane.to_str().unwrap(),
+            ],
+        );
+        run(
+            &stand.lane,
+            &["commit", "--quiet", "--allow-empty", "-m", "base"],
+        );
+        run(
+            &stand.lane,
+            &["push", "--quiet", remote.to_str().unwrap(), "main"],
+        );
         stand.base = run(&stand.lane, &["rev-parse", "HEAD"]);
-        run(&stand.lane, &["commit", "--quiet", "--allow-empty", "-m", "work"]);
+        run(
+            &stand.lane,
+            &["commit", "--quiet", "--allow-empty", "-m", "work"],
+        );
         let commit = run(&stand.lane, &["rev-parse", "HEAD"]);
         let bundle = stand.bundle(&[("refs/yard/bundle/t-1", &commit)]);
+        let error = stand.push(&commit, bundle.clone()).unwrap_err().to_string();
+        assert!(error.contains("has refs or worktrees"), "{error}");
+        assert_eq!(run(&bare, &["rev-parse", "refs/yard/parked/old"]), old_base);
+        run(&bare, &["update-ref", "-d", "refs/yard/parked/old"]);
         stand.push(&commit, bundle).unwrap();
         assert_eq!(stand.remote_branch(), commit);
     }
