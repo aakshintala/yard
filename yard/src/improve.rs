@@ -246,6 +246,9 @@ pub(crate) fn refusal(store: &Store, role: &str, command: &Command, stdin: &str)
         // `yard search` are for a stand-up.
         | Command::Query(_)
         | Command::Search(_)
+        // A finder question: its may check before the finder runs, and the
+        // record of the use the client sends after its answer.
+        | Command::Find(_)
         | Command::Improve { .. }
         | Command::Ticket {
             command: TicketCommand::Show(_)
@@ -286,9 +289,6 @@ pub(crate) fn refusal(store: &Store, role: &str, command: &Command, stdin: &str)
                 | ActivationCommand::Restore
                 | ActivationCommand::Restored { .. },
         } => true,
-        // A finder question, or a read of the recorded uses, as `yard query`
-        // is a read. Recording a use is a write, so it stays refused.
-        Command::Find(args) if args.asks() || args.only_reads() => true,
         Command::Miss(MissArgs { post, .. }) => {
             return match store.post(*post) {
                 Ok(post) if post.sender == role => None,
@@ -391,9 +391,38 @@ mod tests {
         refusal(&store, ROLE, &cli.command, "")
     }
 
+    /// `yard find` runs as the wire commands its client sends, so the tests
+    /// deserialize them as yardd receives them.
+    fn refused_command(command: serde_json::Value) -> Option<String> {
+        let (store, _) = crate::store::testing::store();
+        let command: Command = serde_json::from_value(command).unwrap();
+        refusal(&store, ROLE, &command, "")
+    }
+
     #[test]
     fn improve_allows_find() {
         assert_eq!(refused(&["find", "where is the code?"]), None);
+    }
+
+    #[test]
+    fn improve_allows_the_finds_may_check_and_its_record() {
+        // The check before the finder runs, with each option the finder takes.
+        let may = serde_json::json!({"find": {
+            "question": "where is the code?", "ticket": "t-1",
+            "repo": "example/widgets", "uses": false, "may": true,
+        }});
+        // The record the client sends once it has its answer.
+        let record = serde_json::json!({"find": {
+            "question": "where is the code?", "ticket": null, "repo": null,
+            "uses": false, "may": false,
+            "record": {
+                "session": null, "activation": null, "ticket": null, "repo": null,
+                "question": "where is the code?", "answer": "in src/lib.rs",
+                "cost_micro_usd": null, "ms": 12, "sources": [],
+            },
+        }});
+        assert_eq!(refused_command(may), None);
+        assert_eq!(refused_command(record), None);
     }
 
     #[test]
