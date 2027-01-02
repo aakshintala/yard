@@ -523,6 +523,16 @@ mod tests {
     }
 
     #[test]
+    fn status_brief_does_not_require_merge_counts_as_news() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/status.md");
+        let text = std::fs::read_to_string(shipped).unwrap();
+        assert!(
+            !text.contains("use those two figures"),
+            "status brief requires the merge counts as before-and-after news"
+        );
+    }
+
+    #[test]
     fn the_status_and_stand_up_briefs_give_the_four_headings_in_order() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let headings = [
