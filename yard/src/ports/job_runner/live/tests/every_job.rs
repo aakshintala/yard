@@ -89,6 +89,19 @@ fn every_model_sessions_order_carries_the_foreground_rule() {
 }
 
 #[test]
+fn verify_is_told_to_correct_rejected_arguments() {
+    let setup = Setup::new("verify-argument-errors");
+    let mut config = setup.harnessed(&[]);
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config.models.insert((JobKind::Verify, Tier::Normal), reviewer);
+    let order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Verify))
+        .unwrap();
+    let section = order.every_job.unwrap();
+    assert!(section.contains("unknown target"), "verify lacks argument-error guidance: {section}");
+}
+
+#[test]
 fn fiber_role_gets_network_instruction_without_changing_other_sessions() {
     let setup = Setup::new("fiber-role-network");
     let mut config = setup.harnessed(&[]);
