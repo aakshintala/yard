@@ -532,7 +532,7 @@ impl Parsed {
                 })
                 .collect();
             if !tables.is_empty() {
-                let is_id = name == "id" && tables.contains(&"tickets");
+                let is_id = (name == "id" || name == "number") && tables.contains(&"tickets");
                 // `jobs.ticket` is a query-only fallback, not a stored
                 // column. SQLite resolves a SELECT alias first when the
                 // original jobs table has no column of that name.
