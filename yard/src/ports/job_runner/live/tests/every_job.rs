@@ -93,12 +93,31 @@ fn verify_is_told_to_correct_rejected_arguments() {
     let setup = Setup::new("verify-argument-errors");
     let mut config = setup.harnessed(&[]);
     let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
-    config.models.insert((JobKind::Verify, Tier::Normal), reviewer);
+    config
+        .models
+        .insert((JobKind::Verify, Tier::Normal), reviewer);
     let order = LiveJobRunner::new(config)
         .prepare(&setup.spec(JobKind::Verify))
         .unwrap();
     let section = order.every_job.unwrap();
-    assert!(section.contains("unknown target"), "verify lacks argument-error guidance: {section}");
+    assert!(
+        section.contains("unknown target"),
+        "verify lacks argument-error guidance: {section}"
+    );
+    assert!(
+        section.contains(
+            "The no-retry rule is for a permission guard, the sandbox or a reviewer saying no."
+        ),
+        "verify lacks the guard distinction: {section}"
+    );
+    assert!(
+        section.contains("correct the name or option and run the command again"),
+        "verify is not told to correct and rerun: {section}"
+    );
+    assert!(
+        section.contains("Never report such a mistake as `environment` or `denied`."),
+        "verify may report an argument error as a stop: {section}"
+    );
 }
 
 #[test]
