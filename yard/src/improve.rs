@@ -389,6 +389,11 @@ mod tests {
     }
 
     #[test]
+    fn improve_allows_find() {
+        assert_eq!(refused(&["find", "where is the code?"]), None);
+    }
+
+    #[test]
     fn improve_allows_query_and_search_reads() {
         let results = [
             refused(&["query", "SELECT 1"]),
