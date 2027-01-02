@@ -89,6 +89,7 @@ const QUERY_ALIASES: &[(&str, &str, &str)] = &[
     ("events", "kind", "name"),
     ("events", "type", "name"),
     ("events", "data", "payload"),
+    ("events", "body", "payload"),
     ("events", "ts", "at"),
     ("events", "created_at", "at"),
     (
@@ -105,6 +106,12 @@ const QUERY_ALIASES: &[(&str, &str, &str)] = &[
     ("jobs", "finished_at", "ended_at"),
     ("tickets", "status", "state"),
     ("tickets", "issue", "github_issue"),
+    ("tickets", "number", "id"),
+    (
+        "activations",
+        "subject",
+        "subject_kind || CASE WHEN subject_id IS NULL THEN '' ELSE ':' || subject_id END",
+    ),
     ("decisions", "ticket", "ticket_id"),
     ("decisions", "body", "text"),
     ("decisions", "created_at", "at"),
@@ -747,16 +754,23 @@ fn schema_on(conn: &Connection, reader: Option<&str>) -> Result<Vec<QueryTable>,
         };
         let mut columns = columns;
         for (_, alias, source) in QUERY_ALIASES.iter().filter(|(table, _, _)| *table == *name) {
-            let description = if source.starts_with("CASE ") {
-                "key"
+            // The stored columns an alias reads: its source's names, or the
+            // `key` of a CASE over it.
+            let described: Vec<&str> = if source.starts_with("CASE ") {
+                vec!["key"]
             } else {
                 source
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .collect()
             };
-            if let Some(at) = columns
-                .iter()
-                .position(|c| c == description || c.starts_with(&format!("{description} (")))
-            {
-                columns[at].push_str(&format!(" ({alias})"));
+            for description in described {
+                if let Some(at) = columns
+                    .iter()
+                    .position(|c| c == description || c.starts_with(&format!("{description} (")))
+                {
+                    columns[at].push_str(&format!(" ({alias})"));
+                }
             }
         }
         tables.push(QueryTable {
@@ -862,6 +876,7 @@ fn run_query_try(
                 "events",
                 "jobs",
                 "tickets",
+                "activations",
                 "decisions",
                 "findings",
                 "reviews",
@@ -1201,6 +1216,62 @@ mod tests {
             );
             assert!(refusal(&store, "SELECT text FROM posts, tokens").contains("no such column"));
         }
+    }
+
+    #[test]
+    fn the_new_aliases_read_their_stored_columns() {
+        let (store, _files) = on_disk("new-aliases");
+        let t = ticket(&store, "a", &[]);
+        let n = t.id.0;
+        store
+            .conn
+            .execute_batch(&format!(
+                "INSERT INTO sessions (role, kind, key, created_at)
+                     VALUES ('surveyor', 'dm', 'dm:surveyor', 0);
+                 INSERT INTO activations (role, subject_kind, subject_id, state, key, queued_at, session_id)
+                     VALUES ('surveyor', 'improve', NULL, 'queued', 'improve-alias', 0, last_insert_rowid()),
+                            ('surveyor', 'due', 'S-1', 'queued', 'due-alias', 0, last_insert_rowid());
+                 INSERT INTO events (ticket_id, at, name, payload)
+                     VALUES ({n}, 0, 'probe', '{{\"n\":1}}');"
+            ))
+            .unwrap();
+        let rows = |sql: &str| {
+            store
+                .query(sql)
+                .unwrap_or_else(|e| panic!("{sql}: {e:?}"))
+                .rows
+        };
+        assert_eq!(
+            rows("SELECT subject FROM activations WHERE subject='improve'").len(),
+            1
+        );
+        assert_eq!(
+            rows("SELECT subject FROM activations WHERE subject='due:S-1'").len(),
+            1
+        );
+        assert_eq!(
+            rows("SELECT subject FROM activations WHERE subject='due'").len(),
+            0
+        );
+        assert_eq!(
+            rows("SELECT body ->> 'n' FROM events"),
+            [[serde_json::json!(1)]]
+        );
+        assert_eq!(
+            rows(&format!("SELECT id FROM tickets WHERE number = {n}")),
+            [[serde_json::json!(n)]]
+        );
+        assert_eq!(
+            rows(&format!("SELECT id FROM tickets WHERE number = 't-{n}'")),
+            [[serde_json::json!(n)]]
+        );
+        // A result column named `number` is the query's own, as before.
+        assert_eq!(
+            rows(&format!(
+                "SELECT 't-{n}' AS number FROM tickets WHERE number = 't-{n}'"
+            )),
+            [[serde_json::json!(format!("t-{n}"))]]
+        );
     }
 
     #[test]

@@ -532,7 +532,15 @@ impl Parsed {
                 })
                 .collect();
             if !tables.is_empty() {
-                let is_id = name == "id" && tables.contains(&"tickets");
+                // A result column named `number` in this SELECT is the name
+                // the query reads, as it is without the alias: it is no
+                // ticket id, and it keeps its own reading.
+                let named = self.selected(scope).into_iter().find(|(n, (from, to))| {
+                    *n == Some(name) && !self.column(*from, *to).is_some_and(|at| self.is(at, name))
+                });
+                let number_is_select = name == "number" && qualifier.is_none() && named.is_some();
+                let is_id = (name == "id" || (name == "number" && !number_is_select))
+                    && tables.contains(&"tickets");
                 // `jobs.ticket` is a query-only fallback, not a stored
                 // column. SQLite resolves a SELECT alias first when the
                 // original jobs table has no column of that name.
@@ -552,12 +560,10 @@ impl Parsed {
                     return Some(Holds::TicketId);
                 }
                 // A result column's own name, used in the same `SELECT`.
-                let real = QUERY_ALIASES
-                    .iter()
-                    .any(|(table, alias, _)| *alias == name && tables.contains(table));
-                let named = self.selected(scope).into_iter().find(|(n, (from, to))| {
-                    *n == Some(name) && !self.column(*from, *to).is_some_and(|at| self.is(at, name))
-                });
+                let real = !number_is_select
+                    && QUERY_ALIASES
+                        .iter()
+                        .any(|(table, alias, _)| *alias == name && tables.contains(table));
                 return match named {
                     Some((_, (from, to))) if !real && qualifier.is_none() => {
                         self.holds(scope, from, to, depth + 1)
