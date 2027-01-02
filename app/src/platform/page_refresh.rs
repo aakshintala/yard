@@ -51,7 +51,7 @@ impl Request {
             }
             let target: Retained<AnyObject> = msg_send![target_class(), new];
             let link: Option<Retained<AnyObject>> =
-                msg_send![link_class, displayLinkWithTarget: &*target selector: sel!(tick:)];
+                msg_send![link_class, displayLinkWithTarget: &*target, selector: sel!(tick:)];
             let link = link?;
             let supports: bool =
                 msg_send![&*link, respondsToSelector: sel!(setPreferredFrameRateRange:)];
@@ -66,7 +66,7 @@ impl Request {
             let _: () = msg_send![&*link, setPreferredFrameRateRange: range];
             let run_loop: Option<Retained<AnyObject>> = msg_send![loop_class, mainRunLoop];
             let run_loop = run_loop?;
-            let _: () = msg_send![&*link, addToRunLoop: &*run_loop forMode: NSRunLoopCommonModes];
+            let _: () = msg_send![&*link, addToRunLoop: &*run_loop, forMode: NSRunLoopCommonModes];
             Some(Self(link))
         }
     }

@@ -357,6 +357,15 @@ impl CpuScroll {
 mod tests {
     use super::*;
 
+    // Linux cannot compile the iOS-only module. These commas prevent objc2's deprecated
+    // comma-less syntax from breaking the inspection build's warnings-as-errors check on iOS.
+    #[test]
+    fn phone_display_link_messages_use_supported_objc_syntax() {
+        let source = include_str!("../../platform/page_refresh.rs");
+        assert!(source.contains("displayLinkWithTarget: &*target, selector:"));
+        assert!(source.contains("addToRunLoop: &*run_loop, forMode:"));
+    }
+
     #[cfg(not(target_os = "ios"))]
     #[test]
     fn phone_request_lasts_only_for_an_undisturbed_scroll() {
