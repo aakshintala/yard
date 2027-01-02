@@ -245,6 +245,28 @@ fn all_stands_alone() {
 }
 
 #[test]
+fn reply_to_all_matches_an_unnamed_reply() {
+    let world = World::new("reply-all");
+    let root = post(
+        &world,
+        &["--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi"],
+    )
+    .unwrap()
+    .text;
+    let reply = |to: &[&str]| {
+        let mut args = vec!["--from", "surveyor", "--kind", "post", "--reply-to", &root];
+        args.extend_from_slice(to);
+        args.extend(["--text", "more"]);
+        post(&world, &args).unwrap()
+    };
+    let unnamed = reply(&[]);
+    let all = reply(&["--to", "all"]);
+    let unnamed = world.store.post(unnamed.text.parse().unwrap()).unwrap();
+    let all = world.store.post(all.text.parse().unwrap()).unwrap();
+    assert_eq!((all.addressee, all.tags), (unnamed.addressee, unnamed.tags));
+}
+
+#[test]
 fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
     let world = World::new("reply-to");
     let root = post(
