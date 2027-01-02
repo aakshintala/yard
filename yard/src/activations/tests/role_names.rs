@@ -81,6 +81,50 @@ fn role_briefs_show_current_access_without_guessing() {
         !text.contains(&format!("authenticated gh repos: {repo};")),
         "{text}"
     );
+
+    let mut mapped = h.config.repos.remove(&other).unwrap();
+    mapped.role = None;
+    mapped.import.triage = Some(ROLE.into());
+    let mut unrelated = mapped.clone();
+    unrelated.import.triage = None;
+    h.config.repos.insert(other.clone(), mapped.clone());
+    h.config
+        .repos
+        .insert("example/unrelated".into(), unrelated.clone());
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains("authenticated gh repos: example/changed; workflows: granted;"),
+        "triage: {text}"
+    );
+
+    mapped.import.triage = None;
+    mapped.second_review = Some(crate::config::SecondReview {
+        role: ROLE.into(),
+        paths: vec![],
+        check_paths: vec![],
+    });
+    h.config.repos.insert(other.clone(), mapped);
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains("authenticated gh repos: example/changed; workflows: granted;"),
+        "second review: {text}"
+    );
+
+    h.config.repos.insert(other, unrelated);
+    h.config
+        .roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .chief = true;
+    let text = h.fresh(id).text();
+    assert!(
+        text.contains(
+            "authenticated gh repos: example/changed, example/unrelated; workflows: granted;"
+        ),
+        "chief: {text}"
+    );
 }
 
 #[test]
