@@ -543,6 +543,21 @@ mod tests {
         ];
         for name in ["status.md", "standup.md"] {
             let text = std::fs::read_to_string(shipped.join(name)).unwrap();
+            assert!(
+                text.contains("A lower or higher merge count is not news by itself"),
+                "{name}"
+            );
+            assert!(
+                text.contains(
+                    "ready work is waiting to start or finished work is waiting to merge"
+                ),
+                "{name}"
+            );
+            assert!(text.contains("say what it waits for"), "{name}");
+            assert!(
+                text.contains("cause not known") || text.contains("cause is not known"),
+                "{name}"
+            );
             let mut from = 0;
             for heading in headings {
                 let at = text[from..]
