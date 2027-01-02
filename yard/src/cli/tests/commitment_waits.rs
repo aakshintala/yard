@@ -100,6 +100,7 @@ fn a_wait_on_a_run_is_refused_once_it_ended_or_cannot_be_read_and_never_holds_a_
         "S",
         "--title",
         "T",
+        "--as-is",
     ]);
     let error = world
         .yard(&[

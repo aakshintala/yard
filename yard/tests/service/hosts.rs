@@ -727,7 +727,7 @@ fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
             "--title",
             "T",
         ];
-        [&args[..], &["--internal", "--host", host]].concat()
+        [&args[..], &["--internal", "--as-is", "--host", host]].concat()
     }
     let filed = || world.store.list_tickets().unwrap().len();
 
@@ -758,7 +758,13 @@ fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
 
     // A host that takes only marked tickets is marked for an inside ticket.
     let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let mut without_override = new("far-host");
+    without_override.retain(|arg| *arg != "--as-is");
+    let error = refused(&world, &without_override);
+    assert!(error.contains("--as-is"), "{error}");
+    assert_eq!(filed(), 0);
     let made = world.ask(&new("far-host"));
+    assert_eq!(made.notes.len(), 2, "{:?}", made.notes);
     assert_eq!(made.value["host_mark"], "far-host", "{}", made.value);
     let id: TicketId = serde_json::from_value(made.value["id"].clone()).unwrap();
     assert_eq!(
@@ -828,6 +834,7 @@ fn ticket_new_with_a_host_leaves_no_unmarked_ticket_when_the_mark_fails() {
         "--title",
         "T",
         "--internal",
+        "--as-is",
         "--host",
         "lane-host",
     ];

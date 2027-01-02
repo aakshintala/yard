@@ -235,6 +235,7 @@ impl World {
             "S",
             "--title",
             title,
+            "--as-is",
         ];
         self.value(&[&new[..], more].concat())
     }
@@ -799,6 +800,7 @@ fn run_wires_the_live_adapters_from_the_config() {
         "S",
         "--title",
         "Add the widget",
+        "--as-is",
     ];
     run(&cli(&new)).unwrap();
 

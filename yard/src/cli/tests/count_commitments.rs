@@ -126,6 +126,7 @@ fn a_count_commitment_is_refused_writing_nothing() {
         "S",
         "--title",
         "T",
+        "--as-is",
     ]);
     let hold = [
         "ticket",

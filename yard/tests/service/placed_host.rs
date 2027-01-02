@@ -627,6 +627,7 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
         "S",
         "--title",
         "A defect",
+        "--as-is",
     ]);
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     let ticket = world

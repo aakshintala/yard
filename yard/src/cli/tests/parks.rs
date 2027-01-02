@@ -1868,6 +1868,7 @@ fn a_ruling_with_a_body_replaces_the_body_every_later_brief_is_built_from() {
                 "S",
                 "--title",
                 "Work",
+                "--as-is",
                 "--body-file",
                 "-",
             ],

@@ -45,13 +45,15 @@ The rule covers tickets a role or a person writes.
 
 ## 3. Who checks it, and what a miss costs
 
-Nothing refuses, parks or holds a ticket because of what its body leaves out, with the one exception of a job's own form, below.
+A ticket already filed is not parked or held because of what its body leaves out.
+`yard ticket new` checks before filing and `yard job end` checks a split form, as below.
 A missing part is reported, counted and shown; it never stops a build.
 
 | Where | What happens |
 |---|---|
 | The filer | Writes the two parts, as `yard ticket template` prints them (section 5). Each role's charter points at the command |
-| `yard ticket new`, `yard ticket edit --body-file` | File the ticket and print a warning on stderr for each part that is missing, over 600 characters, or holds code, naming the part and saying that such text goes further down. None for a ticket `yardd` filed from a failure. `yard ticket close --split` prints the same for each slice; yard moves and fills nothing |
+| `yard ticket new` | Before filing, print every warning on stderr and refuse, creating neither a ticket nor a GitHub issue, if a part is missing, over 600 characters, or holds code. Name `--as-is`, which files unchanged and prints the warnings. A lane filing a follow-up has the same check. With no warnings filing is unchanged. Tickets yardd files itself and filing from the app or console are unchanged |
+| `yard ticket edit --body-file` | Print the same warnings after editing; none for a ticket `yardd` filed from a failure. `yard ticket close --split` prints the same for each slice; yard moves and fills nothing |
 | `yard job end` on a split | The exception: it refuses a slice whose body does not open with `## Problem` then `## After this`, each with text, naming the slice and the part. The job is still running and fixes its own form, as for an empty title; nothing parks. Length and code are warnings in the answer |
 | The question pass | Already reads every ticket before a build (`briefs/questions.md`, `briefs/questions-task.md`). Its brief gains one check, below. When the check fails, `yardd` sends the filer one notice naming the ticket and the missing part, in no thread, which wakes a role it is to (console-api.md, What `yardd` posts; t-697), and the pass carries on to the build. It asks no question for it and parks nothing |
 | The count | Each such note is counted against the filer in the rounds report (review-rounds.md), beside its other figures |
@@ -72,7 +74,7 @@ A product repo that yard serves may rule that no check refuses or blocks on what
 A park here would also come at the worst moment, after a lane has a slot.
 The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 
-Nor does `yard ticket create` refuse a body without the two headings: a heading with nothing useful under it would pass such a check, an issue with the meaning under other headings would fail it, and an imported issue (move.md) cannot be refused.
+A role can still file a body without the two headings with `yard ticket new --as-is`: a heading with nothing useful under it would pass such a check, an issue with the meaning under other headings would fail it, and an imported issue (move.md) cannot be refused.
 
 Who the filer is.
 A ticket records `filed_by`, and `yard ticket show` prints it:

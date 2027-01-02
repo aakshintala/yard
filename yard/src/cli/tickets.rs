@@ -287,6 +287,13 @@ pub(super) fn ticket_command(
                 )));
             }
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
+            let warnings = crate::ticket_body::warnings("ticket", &body);
+            if !new.as_is && !warnings.is_empty() {
+                return Err(CliError::Usage(format!(
+                    "{}\nCorrect the opening text or use --as-is to file it unchanged.",
+                    warnings.join("\n")
+                )));
+            }
             let fields = NewTicket {
                 github_issue: new.github_issue.map(IssueNumber),
                 repo: new.repo.clone(),
