@@ -29,6 +29,8 @@ mod keychain;
 mod mac;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 mod metrickit;
+#[cfg(all(target_os = "ios", feature = "page-viewer"))]
+pub(crate) mod page_refresh;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(crate) mod process_start;
 // A test sets a fake passkey in its place.
