@@ -4,7 +4,10 @@ A ticket has a `revision`, 1 when filed and raised by each `yard ticket edit <id
 Every configured role and admin may edit any open ticket, whoever filed it; the console owner may edit title and body through the session route, but a lane and a worker may not.
 `filed_by` decides only who hears first of a missing part.
 An edit whose `--at` is missing or is not the ticket's revision is refused, naming the current revision, so two edits from one revision cannot both win.
-While a job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text.
+While the only unfinished job is `questions`, title and body edits need no `--running` (which remains accepted), and the edit says the questions step will read the new text.
+The running job is not stopped: if it succeeds on an older ticket revision, its entire result is dropped and questions runs again on the new revision before any build, with the comparison and result write atomic with edits.
+Failed or stopped questions jobs park as before; edits that do not raise the revision cause no rerun.
+While any other job of the ticket has not ended an edit is refused, naming the job and `--running`; with `--running` it goes through, the running job keeps the brief it started with, and the next job reads the new text.
 An edit changes text only: blockers, tiers, holds and marks keep their own commands.
 Tickets belong to no channel; `yard post --work` and `yard topic place --work` place threads, not tickets.
 `yard ticket show` prints `revision:` and its JSON and `GET /api/tickets/{id}` carry `revision`.
@@ -33,7 +36,7 @@ A named file not at the base branch's head as last fetched is left out and logge
 With nothing named and no `rule`, `{{docs}}` is empty.
 The check job gets none.
 
-- The question pass (`questions`) runs once after the claim.
+- The question pass (`questions`) runs after the claim, and again when its successful result was for a ticket revision edited during that job.
   Questions park the ticket with `questions` until `questions.answered`.
   The pass gives its questions in its form's `questions`, a list that may be empty.
 - `[models] review_family` (models.md section 1) says whether the family rule of a review is a bar (`"different"`, the default) or a preference (`"prefer_different"`).

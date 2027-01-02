@@ -656,11 +656,14 @@ pub(super) fn ticket_command(
                 store.label(*ticket, label, false)?;
             }
             mark()?;
-            let text = format!(
+            let mut text = format!(
                 "{ticket} edited by {}: now at revision {}",
                 named(by)?,
                 edited.revision
             );
+            if row.payload["questions_rerun"] == true {
+                text.push_str("; the questions step will read the new text");
+            }
             let notes = body
                 .as_deref()
                 .map(|body| opening_warnings(&edited, body))

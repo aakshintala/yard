@@ -116,6 +116,47 @@ fn a_question_pass_running_when_yardd_dies_outlives_the_restart() {
 }
 
 #[test]
+fn an_edit_during_questions_survives_a_yardd_restart() {
+    use yard::ports::job_runner::JobKind;
+    use yard::store::TicketEdit;
+
+    let (mut pass, ticket, _) = holding("questions-edited-restart", Held::Questions);
+    let store = pass.rig.yard.store();
+    let revision = store.ticket(ticket).unwrap().revision;
+    store
+        .edit_ticket(
+            ticket,
+            &TicketEdit {
+                at: Some(revision),
+                title: Some("Build the revised widget"),
+                body: None,
+                by: "owner",
+                running: false,
+            },
+        )
+        .unwrap();
+    drop(store);
+    pass.rig.yard.kill();
+    pass.restart_yardd();
+    pass.open();
+    assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
+    assert_eq!(
+        pass.jobs(ticket, JobKind::Questions).len(),
+        2,
+        "{}",
+        pass.report(ticket)
+    );
+    let events = pass.names(ticket);
+    let questions = events
+        .iter()
+        .position(|name| name == "questions.done")
+        .unwrap();
+    let build = events.iter().position(|name| name == "build.done").unwrap();
+    assert!(questions < build, "{events:?}");
+    assert_eq!(pass.count(ticket, "questions.done"), 1);
+}
+
+#[test]
 fn a_question_pass_running_when_its_worker_dies_outlives_the_restart() {
     worker_dies(Held::Questions, "questions-worker");
 }

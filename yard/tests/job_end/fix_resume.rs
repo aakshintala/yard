@@ -25,19 +25,138 @@ fn edited_during_questions_runs_questions_again_before_build() {
     world.jobs.on_start(JobKind::Questions, move |key| {
         let store = open();
         let at = store.ticket(ticket).unwrap().revision;
-        store.edit_ticket(ticket, &yard::store::TicketEdit {
-            at: Some(at), title: None, body: Some("The edited ticket"),
-            by: "owner", running: true,
-        }).unwrap();
-        store.end_job_with_form(ticket, Some(key), key, "done", &json!({"questions": [], "estimate": 100}).to_string()).unwrap();
+        store
+            .edit_ticket(
+                ticket,
+                &yard::store::TicketEdit {
+                    at: Some(at),
+                    title: None,
+                    body: Some("The edited ticket"),
+                    by: "owner",
+                    running: true,
+                },
+            )
+            .unwrap();
+        store
+            .end_job_with_form(
+                ticket,
+                Some(key),
+                key,
+                "done",
+                &json!({"questions": [], "estimate": 100}).to_string(),
+            )
+            .unwrap();
     });
     world.no_questions(ticket);
     world.ends_with(JobKind::Build, ticket, "done", done_form("- Done."));
     world.reviews_approve(ticket);
     let _ = world.run(ticket);
     assert_eq!(world.store.ticket(ticket).unwrap().revision, 2);
-    assert_eq!(world.started(JobKind::Build), 1, "the build ran on the edited ticket");
-    assert_eq!(world.started(JobKind::Questions), 2, "the edited text must be questioned before build");
+    assert_eq!(
+        world.started(JobKind::Build),
+        1,
+        "the build ran on the edited ticket"
+    );
+    assert_eq!(
+        world.started(JobKind::Questions),
+        2,
+        "the edited text must be questioned before build"
+    );
+    let specs = world.jobs.started();
+    let second = specs
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Questions)
+        .nth(1)
+        .unwrap();
+    assert_eq!(second.revision, 2);
+    assert!(
+        second.brief.contains("The edited ticket"),
+        "{}",
+        second.brief
+    );
+}
+
+/// An obsolete question must not park the ticket or leave a misleading note.
+#[test]
+fn edited_questions_cannot_park_or_report_a_missing_description() {
+    use yard::StoreConfig;
+    let world = World::new("questions-edited-asked");
+    let ticket = world.ticket_of(TicketKind::Task);
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Questions, move |key| {
+        let store = open();
+        let at = store.ticket(ticket).unwrap().revision;
+        store
+            .edit_ticket(
+                ticket,
+                &yard::store::TicketEdit {
+                    at: Some(at),
+                    title: Some("A revised title"),
+                    body: None,
+                    by: "owner",
+                    running: false,
+                },
+            )
+            .unwrap();
+        store.end_job_with_form(ticket, Some(key), key, "done", &json!({
+            "questions": ["An obsolete question?"], "description": "problem", "estimate": 100
+        }).to_string()).unwrap();
+    });
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Questions, move |key| {
+        let store = open();
+        let at = store.ticket(ticket).unwrap().revision;
+        store
+            .edit_ticket(
+                ticket,
+                &yard::store::TicketEdit {
+                    at: Some(at),
+                    title: None,
+                    body: Some("A second revision of the body"),
+                    by: "owner",
+                    running: false,
+                },
+            )
+            .unwrap();
+        store
+            .end_job_with_form(
+                ticket,
+                Some(key),
+                key,
+                "done",
+                &json!({
+                    "questions": [], "estimate": 100
+                })
+                .to_string(),
+            )
+            .unwrap();
+    });
+    let open = world.opener();
+    world.jobs.on_start(JobKind::Questions, move |key| {
+        let store = open();
+        store.label(ticket, "updated", false).unwrap();
+        store
+            .end_job_with_form(
+                ticket,
+                Some(key),
+                key,
+                "done",
+                &json!({
+                    "questions": [], "estimate": 100
+                })
+                .to_string(),
+            )
+            .unwrap();
+    });
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- Done."));
+    world.reviews_approve(ticket);
+    let report = world.run(ticket);
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.started(JobKind::Questions), 3);
+    let done = world.named(ticket, "questions.done");
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["questions"], json!([]));
+    assert!(world.named(ticket, "parked").is_empty());
 }
 
 /// The harness session each job of `ticket` reported, with its kind.

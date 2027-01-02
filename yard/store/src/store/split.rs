@@ -315,7 +315,7 @@ impl Store {
     }
 
     /// The filing of [`Store::file_split`], inside the caller's transaction.
-    fn file_slices(
+    pub(super) fn file_slices(
         &self,
         parent: TicketId,
         rows: &[(String, Value)],

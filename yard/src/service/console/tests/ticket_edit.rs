@@ -139,6 +139,30 @@ fn owner_edits_with_revision_and_noops_without_an_event() {
 }
 
 #[test]
+fn owner_edits_during_questions_without_confirming_old_text() {
+    let (world, phone) = enrolled_with("ticket-edit-questions", true);
+    let id = ticket(&world, "o/r", "Before", "Old", None);
+    let run = world.store.start_run(id, "test").unwrap();
+    world
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Questions)
+        .unwrap();
+    let result = ok(
+        &world,
+        &phone,
+        &format!("/api/tickets/{id}/edit"),
+        json!({"at":1,"body":"New"}),
+    );
+    assert_eq!(result["revision"], 2);
+    assert!(
+        result["text"]
+            .as_str()
+            .unwrap()
+            .contains("questions step will read the new text")
+    );
+}
+
+#[test]
 fn owner_changes_ticket_fields_atomically_and_closed_tickets_refuse() {
     let (world, phone) = enrolled_with("ticket-fields", false);
     let id = ticket(&world, "example/widgets", "A", "", None);
