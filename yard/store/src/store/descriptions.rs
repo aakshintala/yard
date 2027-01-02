@@ -3,12 +3,13 @@
 //! (`docs/design/descriptions.md`, section 3). The note is written with the
 //! pass's `questions.done`, in one transaction, and parks nothing.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use super::commitments::YARDD;
 use super::{Held, NewPost, ParkRouting, Post, PostKind, Store, StoreError};
-use crate::values::ids::Timestamp;
+use crate::values::ids::{JobId, TicketId, Timestamp};
+use crate::values::runner::Slice;
 
 impl ParkRouting {
     /// Who the missing-part note of a ticket `filed_by` filed goes to: the
@@ -45,23 +46,65 @@ impl Store {
         events: &[(String, Value)],
         note: Option<&str>,
     ) -> Result<Option<Post>, StoreError> {
+        self.while_held(held, || self.note_questions(held.ticket, events, note))
+    }
+
+    fn note_questions(
+        &self,
+        ticket: TicketId,
+        events: &[(String, Value)],
+        note: Option<&str>,
+    ) -> Result<Option<Post>, StoreError> {
+        for (name, payload) in events {
+            self.append_event(ticket, name, payload)?;
+        }
+        let filer = self.ticket(ticket)?.filed_by;
+        let (Some(body), Some(to)) = (note, self.routing.note_to(&filer)) else {
+            return Ok(None);
+        };
+        self.yardd_notice(&NewPost {
+            sender: YARDD.to_string(),
+            addressee: Some(to),
+            kind: PostKind::Post,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: body.to_string(),
+        })
+        .map(Some)
+    }
+
+    /// Accept a questions result only if its start revision still matches.
+    /// The comparison, its effects and the pending job end share the claim's
+    /// write transaction, so an edit cannot land between the check and write.
+    pub fn finish_questions(
+        &self,
+        held: Held<'_>,
+        job: JobId,
+        events: &[(String, Value)],
+        note: Option<&str>,
+        proposal: (&[Slice], u32),
+        close: impl FnOnce(&[TicketId]) -> Vec<(String, Value)>,
+    ) -> Result<bool, StoreError> {
         self.while_held(held, || {
-            for (name, payload) in events {
-                self.append_event(held.ticket, name, payload)?;
+            let revision: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT coalesce(json_extract(payload, '$.revision'), 1) FROM events
+                 WHERE ticket_id = ?1 AND json_extract(payload, '$.job') = ?2
+                 AND name IN ('job.started', 'job.model_picked') ORDER BY seq DESC LIMIT 1",
+                    params![held.ticket.0, job.0],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if revision.unwrap_or(1) < self.ticket(held.ticket)?.revision {
+                return Ok(false);
             }
-            let filer = self.ticket(held.ticket)?.filed_by;
-            let (Some(body), Some(to)) = (note, self.routing.note_to(&filer)) else {
-                return Ok(None);
-            };
-            let post = self.yardd_notice(&NewPost {
-                sender: YARDD.to_string(),
-                addressee: Some(to),
-                kind: PostKind::Post,
-                ticket: Some(held.ticket),
-                reply_to: None,
-                body: body.to_string(),
-            })?;
-            Ok(Some(post))
+            if proposal.0.is_empty() {
+                self.note_questions(held.ticket, events, note)?;
+            } else {
+                self.file_slices(held.ticket, events, proposal.0, proposal.1, close)?;
+            }
+            Ok(true)
         })
     }
 
@@ -92,6 +135,78 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::{new_ticket, store};
+
+    #[test]
+    fn an_obsolete_questions_split_cannot_close_or_split_the_edited_ticket() {
+        use crate::store::TicketEdit;
+        use crate::values::runner::{JobKind, JobState, Slice, Usage};
+        use std::time::Duration;
+        let (store, _) = store();
+        let ticket = store.new_ticket(&new_ticket("parent", &[])).unwrap().id;
+        let lease = Duration::from_secs(60);
+        store.claim(ticket, "lane", lease).unwrap();
+        let run = store.start_run(ticket, "test").unwrap();
+        let job = store.new_job(run, ticket, JobKind::Questions).unwrap();
+        store
+            .append_event(
+                ticket,
+                "job.started",
+                &serde_json::json!({"job":job.id,"revision":1}),
+            )
+            .unwrap();
+        store
+            .edit_ticket(
+                ticket,
+                &TicketEdit {
+                    at: Some(1),
+                    title: Some("new"),
+                    body: None,
+                    by: "owner",
+                    running: false,
+                },
+            )
+            .unwrap();
+        store.end_job_with_next_write(
+            ticket,
+            job.id,
+            JobState::Succeeded,
+            "done",
+            (None, Usage::default()),
+        );
+        let split = [Slice {
+            title: "obsolete slice".into(),
+            body: "obsolete".into(),
+            leaves: "green".into(),
+        }];
+        let held = Held {
+            ticket,
+            holder: "lane",
+            lease,
+        };
+        let accepted = store
+            .finish_questions(
+                held,
+                job.id,
+                &[("questions.done".into(), serde_json::json!({}))],
+                Some("obsolete note"),
+                (&split, 2000),
+                |_| vec![("close.requested".into(), serde_json::json!({}))],
+            )
+            .unwrap();
+        assert!(!accepted);
+        assert!(!store.is_split_work(ticket).unwrap());
+        assert!(!store.close_requested().unwrap().contains(&ticket));
+        assert!(
+            store
+                .last_event_named(ticket, "questions.done")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.jobs(ticket).unwrap()[0].state,
+            Some(JobState::Succeeded)
+        );
+    }
 
     #[test]
     fn a_note_goes_to_a_filer_that_is_a_role_else_to_the_unknown_filer_and_never_for_yardd() {

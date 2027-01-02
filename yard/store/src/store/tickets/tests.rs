@@ -612,6 +612,29 @@ fn an_edit_while_a_job_runs_needs_running_and_one_with_none_in_flight_does_not()
             .revision,
         4
     );
+    let questions = store.new_job(run, id, JobKind::Questions).unwrap();
+    let (edited, event) = store.edit_ticket(id, &edit(4, "surveyor")).unwrap();
+    assert_eq!(edited.revision, 5);
+    assert_eq!(event.payload["questions_rerun"], true);
+    let other = store.new_job(run, id, JobKind::Build).unwrap();
+    assert!(
+        store
+            .edit_ticket(id, &edit(5, "surveyor"))
+            .unwrap_err()
+            .to_string()
+            .contains("--running")
+    );
+    store
+        .finish_job(other.id, JobState::Succeeded, "log", None)
+        .unwrap();
+    let running = TicketEdit {
+        running: true,
+        ..edit(5, "surveyor")
+    };
+    assert_eq!(store.edit_ticket(id, &running).unwrap().0.revision, 6);
+    store
+        .finish_job(questions.id, JobState::Succeeded, "log", None)
+        .unwrap();
 }
 
 #[test]

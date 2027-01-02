@@ -85,12 +85,15 @@ pub(super) fn edit(
             None,
         ));
     }
-    if !edit.running && !store.unfinished_jobs(id)?.is_empty() {
+    if !edit.running
+        && !store.unfinished_jobs(id)?.is_empty()
+        && !store.questions_only_unfinished(id)?
+    {
         return Err(Refusal::confirm(vec![
             "The running job keeps the old text".to_string(),
         ]));
     }
-    let (ticket, _) = store.edit_ticket(
+    let (ticket, row) = store.edit_ticket(
         id,
         &TicketEdit {
             at: Some(edit.at),
@@ -101,7 +104,7 @@ pub(super) fn edit(
         },
     )?;
     Ok((
-        json!({"ok": true, "revision": ticket.revision, "text": "Ticket edited"}),
+        json!({"ok": true, "revision": ticket.revision, "text": if row.payload["questions_rerun"] == true { "Ticket edited; the questions step will read the new text" } else { "Ticket edited" }}),
         None,
     ))
 }

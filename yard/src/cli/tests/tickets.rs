@@ -1587,6 +1587,17 @@ fn ticket_edit_changes_the_text_at_the_revision_shown_and_show_prints_the_new_on
         "yard", "--config", "c", "ticket", "edit", "t-1", "--at", "2",
     ];
     assert!(Cli::try_parse_from(bare).is_err());
+    let id = TicketId(1);
+    let run = world.store.start_run(id, "test").unwrap();
+    world.store.new_job(run, id, JobKind::Questions).unwrap();
+    let edited = edit(&["--at", "2", "--title", "Revised", "--by", "flywheel"], "").unwrap();
+    assert!(
+        edited
+            .text
+            .contains("questions step will read the new text"),
+        "{}",
+        edited.text
+    );
 }
 
 #[test]

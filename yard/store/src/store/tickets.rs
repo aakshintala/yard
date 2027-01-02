@@ -17,6 +17,7 @@ use crate::values::ids::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 use crate::values::limits::Limits;
 use crate::values::pipeline::Pipeline;
 use crate::values::position::Shape;
+use crate::values::runner::JobKind;
 
 mod close;
 mod external;
@@ -174,7 +175,8 @@ pub const PRIORITY_WHY_MAX: usize = 200;
 
 /// The event `yard ticket edit` appends: `ticket`, `by`, `revision` (the one
 /// the edit made) and the `title` and `body` it replaced (both, whichever
-/// changed). It writes the new text and revision on the ticket in the same
+/// changed). `questions_rerun: true` is present when its only unfinished job
+/// is questions. It writes the new text and revision on the ticket in the same
 /// transaction. Not a conductor event; like `park.moved`, it annotates the
 /// record and is never its last record.
 pub const TICKET_EDITED: &str = "ticket.edited";
@@ -680,9 +682,9 @@ impl Store {
     /// Change an open ticket's title or body, raise its revision and append
     /// [`TICKET_EDITED`] holding the text it replaced, in one transaction.
     /// Refused when `edit.at` is not the ticket's revision, and while a job
-    /// of the ticket has not ended unless `edit.running`: that job's brief
-    /// was built from the old text. Blockers, holds and marks are not text
-    /// and keep their own commands.
+    /// of the ticket has not ended unless it is the only job and is questions,
+    /// or `edit.running` is set: that job's brief was built from the old text.
+    /// Blockers, holds and marks are not text and keep their own commands.
     pub fn edit_ticket(
         &self,
         id: TicketId,
@@ -705,7 +707,10 @@ impl Store {
                 before.revision, before.revision
             )));
         }
-        if let Some(job) = self.unfinished_jobs(id)?.first()
+        let unfinished = self.unfinished_jobs(id)?;
+        let questions_rerun = unfinished.len() == 1 && unfinished[0].kind == JobKind::Questions;
+        if let Some(job) = unfinished.first()
+            && !questions_rerun
             && !edit.running
         {
             return Err(refuse(format!(
@@ -722,22 +727,29 @@ impl Store {
             "UPDATE tickets SET title = ?1, body = ?2, revision = ?3 WHERE id = ?4",
             params![title, body, revision, id.0],
         )?;
-        let row = self.append_event(
-            id,
-            TICKET_EDITED,
-            &serde_json::json!({
-                "ticket": id,
-                "by": edit.by,
-                "revision": revision,
-                "title": before.title,
-                "body": before.body,
-            }),
-        )?;
+        let mut payload = serde_json::json!({
+            "ticket": id,
+            "by": edit.by,
+            "revision": revision,
+            "title": before.title,
+            "body": before.body,
+        });
+        if questions_rerun {
+            payload["questions_rerun"] = true.into();
+        }
+        let row = self.append_event(id, TICKET_EDITED, &payload)?;
         let ticket = self.ticket(id)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok((ticket, row))
+    }
+
+    /// Whether the only unfinished job is a questions job, which permits a
+    /// text edit without confirming a running job.
+    pub fn questions_only_unfinished(&self, id: TicketId) -> Result<bool, StoreError> {
+        let jobs = self.unfinished_jobs(id)?;
+        Ok(jobs.len() == 1 && jobs[0].kind == JobKind::Questions)
     }
 
     /// Give a ticket just filed its summary and visible mark, with no event:

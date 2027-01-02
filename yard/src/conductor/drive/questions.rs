@@ -43,41 +43,38 @@ impl Conductor<'_> {
             warning,
             node: self.job_node(ticket, facts, step, Brief::Questions),
         };
-        // A split files its slices and closes the ticket, all in
-        // one write: the close request moves the position to the
-        // close (pipeline.md, "Splitting a big ticket").
-        if !split.is_empty() {
-            let rows = vec![asked.to_record().map_err(StoreError::Json)?];
-            self.store.file_split(
-                self.held(ticket.id),
-                &rows,
-                &split,
-                estimate.unwrap_or_default(),
-                |slices| {
-                    let named: Vec<String> = slices.iter().map(ToString::to_string).collect();
-                    let close = Event::CloseRequested {
-                        reason: format!("split into {}", named.join(", ")),
-                        by: crate::store::YARDD.to_string(),
-                    };
-                    close.to_record().into_iter().collect()
-                },
-            )?;
-            return Ok(());
-        }
-        // Questions park the ticket. `questions.done` and the park go
-        // in together, so an answer cannot land between them and be
-        // parked over. A missing part of the body parks nothing: the
-        // filer's note goes in with them.
+        // Prepare the park, but write it only if the result is still current.
+        // The store also fences split filing and the missing-description note.
         let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-        let parked = match self.placed_park(ticket, &asked)? {
-            Some(mut report) => {
-                rows.push(self.parked_row(&mut report)?);
-                Some(report)
+        let parked = if split.is_empty() {
+            match self.placed_park(ticket, &asked)? {
+                Some(mut report) => {
+                    rows.push(self.parked_row(&mut report)?);
+                    Some(report)
+                }
+                None => None,
             }
-            None => None,
+        } else {
+            None
         };
-        self.store
-            .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
+        let accepted = self.store.finish_questions(
+            self.held(ticket.id),
+            job,
+            &rows,
+            note.as_deref(),
+            (&split, estimate.unwrap_or_default()),
+            |slices| {
+                let named: Vec<String> = slices.iter().map(ToString::to_string).collect();
+                let close = Event::CloseRequested {
+                    reason: format!("split into {}", named.join(", ")),
+                    by: crate::store::YARDD.to_string(),
+                };
+                close.to_record().into_iter().collect()
+            },
+        )?;
+        if !accepted {
+            return Err(Halt::Superseded);
+        }
         match parked {
             Some(report) => Err(Halt::Parked(report)),
             None => Ok(()),
