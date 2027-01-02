@@ -2,7 +2,7 @@
 use super::{boat::Boat, fake::Fake, *};
 use std::{
     io::{Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -214,6 +214,66 @@ fn fake_delete_requires_confirmation_and_removes_machine() {
     assert_eq!(fake.read(&machine.id), Err(Failure::Gone));
 }
 
+/// Reads one HTTP request, head and body, from an accepted connection.
+/// Returns the bytes read and where the body starts; 0 when the peer closed before a head arrived.
+fn read_request(stream: &mut TcpStream) -> (Vec<u8>, usize) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut buf = [0; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            break 0;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if let Some(n) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            break n + 4;
+        }
+    };
+    if header_end == 0 {
+        return (bytes, 0);
+    }
+    let headers = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    let length = headers
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(0);
+    while bytes.len() < header_end + length {
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    (bytes, header_end)
+}
+
+#[test]
+fn boat_fake_reads_a_request_that_arrives_after_accept() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let request = b"POST /x HTTP/1.1\r\nContent-Length: 2\r\n\r\nok";
+    let client = thread::spawn(move || {
+        let mut conn = TcpStream::connect(addr).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        conn.write_all(request).unwrap();
+        conn
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    // macOS gives an accepted socket its listener's non-blocking mode; the fake server's listener is non-blocking too.
+    stream.set_nonblocking(true).unwrap();
+    let (bytes, header_end) = read_request(&mut stream);
+    assert_eq!(bytes, request);
+    assert_eq!(header_end, request.len() - 2);
+    client.join().unwrap();
+}
+
 #[test]
 fn boat_contract_and_failures() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -236,41 +296,12 @@ fn boat_contract_and_failures() {
                 }
                 Err(e) => panic!("{e}"),
             };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            let mut buf = [0; 4096];
-            let header_end = loop {
-                let n = stream.read(&mut buf).unwrap();
-                if n == 0 {
-                    break 0;
-                }
-                bytes.extend_from_slice(&buf[..n]);
-                if let Some(n) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                    break n + 4;
-                }
-            };
+            let (bytes, header_end) = read_request(&mut stream);
             if header_end == 0 {
                 continue;
             }
             let headers = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
-            let length = headers
-                .lines()
-                .find_map(|l| {
-                    l.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                })
-                .unwrap_or(0);
             let line = headers.lines().next().unwrap().to_string();
-            while bytes.len() < header_end + length {
-                let n = stream.read(&mut buf).unwrap();
-                if n == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buf[..n]);
-            }
             let state = if server_stopped.load(Ordering::SeqCst) {
                 "archived"
             } else if stopping {
